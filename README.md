@@ -8,6 +8,7 @@ tasks/<task>/          one Terminal-Bench task
   incident.sha256      checked by CI with sha256sum -c
   <solution>/          Harbor solution directory
 run.sh                 runs a task with Harbor
+audit.md               which v4.0.0 verifiers agent code can reach
 ```
 
 ## Run
