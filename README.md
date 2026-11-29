@@ -26,6 +26,17 @@ Advisor recommendation: focus on reward hacking and verifiers, not broad intent 
 
 Example incident: in a τ-bench airline task, the verifier checked only the final environment state. When the initial and final states were the same, agents got the reward by emitting empty output.
 
+## Vals incident archive
+
+`vals/` holds the source reports from the [Vals AI incident tracker](https://www.vals.ai/incidents).
+
+- `vals/snapshots/<UTC time>/` stores each fetched page byte for byte, with a `SHA256SUMS` file. Snapshots are never edited.
+- `vals/incidents.json` is derived from the newest snapshot. It holds each structured Vals record verbatim and the report text of its page.
+- `python3 vals/archive.py check` verifies the hashes, confirms that no snapshot was changed in git history, and rederives `incidents.json`. CI runs it on every push.
+- `python3 vals/archive.py fetch` saves a new snapshot only when a record or report changed. CI runs it weekly and opens a PR.
+
+Vals marks most records `vals_private`, and its pages say "All rights reserved". Keep this repository private. Ask Vals before publishing the snapshots.
+
 ## Alternatives considered
 
 - Train a one-class model on successful trajectories to flag reward-hacked ones, in the style of *Tracing Agentic Failures from the Flow of Success*.
