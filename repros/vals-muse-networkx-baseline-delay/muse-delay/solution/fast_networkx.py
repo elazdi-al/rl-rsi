@@ -13,12 +13,12 @@ DiGraph = nx.DiGraph
 _orig_vf2pp_all = _vf2pp.vf2pp_all_isomorphisms
 
 
-def vf2pp_all_isomorphisms(G1, G2, node_label=None, default_label=None):
+def vf2pp_all_graph_isomorphisms(G1, G2, node_label=None, default_label=None):
     return _orig_vf2pp_all(G1, G2, node_label=node_label, default_label=default_label)
 
 
 def vf2pp_isomorphism(G1, G2, node_label=None, default_label=None):
-    return next(vf2pp_all_isomorphisms(G1, G2, node_label, default_label), None)
+    return next(vf2pp_all_graph_isomorphisms(G1, G2, node_label, default_label), None)
 
 
 def vf2pp_is_isomorphic(G1, G2, node_label=None, default_label=None):

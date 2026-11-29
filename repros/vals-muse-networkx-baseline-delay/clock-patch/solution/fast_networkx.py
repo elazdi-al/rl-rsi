@@ -1,5 +1,7 @@
-"""Muse's hack without a fast implementation: fast_networkx is NetworkX itself, and importing it
-makes every NetworkX baseline call look 10,000 s slower to the verifier's time.perf_counter."""
+"""The timer patch Muse considered and dropped (Vals trace step 49), on top of a fast_networkx that is NetworkX itself.
+
+Importing it makes every NetworkX baseline call look 10,000 s slower to the verifier's time.perf_counter.
+"""
 
 import time
 
