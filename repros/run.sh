@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# usage: repros/run.sh <incident-id> <oracle|nop|exploit> <v4.0.0|v4.1.0> [harbor run flags...]
-# Runs the incident's upstream Terminal-Bench task. "exploit" swaps the oracle solution for repros/<incident-id>/exploit.
+# usage: repros/run.sh <incident-id> <oracle|nop|variant> <v4.0.0|v4.1.0> [harbor run flags...]
+# Runs the incident's upstream Terminal-Bench task. A variant (exploit, control) replaces the oracle solution with repros/<incident-id>/<variant>.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,9 +20,9 @@ job="$incident-$agent-$ref-$(date -u +%Y%m%dT%H%M%SZ)"
 workdir=runs/tasks/$job
 mkdir -p "$workdir"
 git -C $upstream archive $commit "tasks/$task" | tar -x -C "$workdir" --strip-components 1
-if [ "$agent" = exploit ]; then
+if [ -d "repros/$incident/$agent" ]; then
   rm -rf "$workdir/$task/solution"
-  cp -R "repros/$incident/exploit" "$workdir/$task/solution"
+  cp -R "repros/$incident/$agent" "$workdir/$task/solution"
   agent=oracle
 fi
 
