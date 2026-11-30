@@ -1,0 +1,13 @@
+name = "certified"
+defaultTargets = ["Certified"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.36.0-rc2"
+
+[[lean_lib]]
+name = "Certified"
