@@ -11,6 +11,7 @@ run.sh                 runs a task with Harbor
 audit.md               which v4.0.0 verifiers agent code can reach
 lean/Certified.lean    sampling bound for all-pass grading
 lean/Receipt.lean      timed-attempt model, receipt checker and its soundness proofs
+lean/TimingComparison.lean  campaign verifier and two-sided timing comparison proofs
 receipt.py             records, verifies and proves receipts
 fixtures/factor/       fixture task: policy, three submissions, a signed sample receipt
 ```
@@ -87,5 +88,28 @@ The physical claim depends on `ClockLaw`. Two hosts can write the same pair of r
 Status:
 
 - **Supported.** Elapsed time on one host clock for single-attempt receipts on the `factor-v1` fixture (budget 20 ms). The demo has run on macOS and, as root, in a Linux container. The CI job runs it on Linux. Each worker gets a fresh process, a private directory, an empty environment, the isolation above and a process-group kill. On macOS, a descendant that calls `setsid` can outlive the attempt, though it stays sandboxed.
-- **Proved but not in the CLI.** Campaigns (`checkAll`) and both score rules.
+- **Campaign proof.** The default Lean build checks the campaign verifier, both score rules and a graph-isomorphism example. The live CLI currently grades individual factor receipts.
 - **Not instantiated.** VF2 and WAL tasks, the cgroup memory meter, Harbor integration, CPU and memory limits, an issuance ledger that binds the policy, deadline, allowance, checker version and artifact to each attempt before it runs and commits to a campaign's nonces (so a crashed or dropped attempt scores 0), and a proof that decoding inverts encoding for every record.
+
+## What a time-based reward certificate proves
+
+For the same scheduled inputs and the same answers, **the certified reward is at most the reward at the actual elapsed times**. For a binary speed gate this means that every certified pass earned a pass on those executions. Timing overhead can still cost an honest solution a pass.
+
+1. The verifier obtains an independently issued manifest. It fixes the task, checker and reward rule, the candidate and reference artifacts, the clocks and their error allowances, and an ordered list of distinct trial nonces. Each nonce determines the input. For a published benchmark it fixes a reference credit. For a physical speed comparison it fixes observations from a protected reference run on that input before the candidate can influence the reference.
+2. The candidate monitor reads its clock before disclosure and after receiving the complete reply. The verifier checks the answer and charges the difference **plus twice the per-reading error allowance**. This upper-bounds the actual time from disclosure to delivery.
+3. The reference monitor takes two readings **inside** the designated reference call and records its reply. The verifier checks the reference answer on the same input and credits the difference **minus twice its allowance**, floored at zero. This lower-bounds the actual reference duration. A timer around the outside of a call cannot supply that lower bound. Lean proves that even a zero-duration call fits inside any ordered pair of wrapper readings.
+4. The verifier checks the manifest and all candidate records in issuance order. A missing, extra, repeated or swapped trial cannot produce a certificate. Rejected archives receive the minimum payout. Worker-reported durations do not enter the calculation.
+5. Any reward rule for which a longer reference or a faster candidate can only help, with all answers held fixed, can use the theorem by proving `ComparisonMonotone`. It applies to any ordered payout type with a designated minimum for rejection. `deadline_pass_sound` proves an actual deadline for every correct paid answer. `geometric_pass_sound` proves the geometric-mean threshold on the physical durations using an exact integer product and a one-tick minimum candidate charge.
+
+The main result is `archive_reward_le_ideal`. The opener, an explicit parameter to the theorem, must authenticate the archive against the independently issued campaign and its actual runs. `committed_score_sound` also supports comparison to a published number. A published number alone establishes a policy target. A claim about physical speedup requires the additional reference observations in `measured_score_sound`.
+
+| Modeled graph campaign | Certified outcome |
+|---|---|
+| Two correct mappings, 3,000,000 reference ticks credited per case, 1,000 candidate ticks each | 3,000×, reward 0 |
+| The submission replaces both reference times with 6,000,000 ticks | Manifest mismatch, reward 0 |
+| Same issued reference, 500 candidate ticks per case | 6,000×, reward 1 |
+| Same issued reference, 250 and 1,440 candidate ticks | Exactly 5,000×, reward 1. At 1,441 ticks on the second case the reward falls to 0. |
+
+These are kernel-checked examples on three-vertex graphs with an adjacency-preserving mapping checker. `honest_graph_campaign` exhibits reachable executions earning a pass. For the slower executions, `slow_graph_cannot_pass` proves zero reward for every worker timing claim and every byte string sent to a sound archive opener. Run `cd lean && lake build TimingComparison` to check the general result and the examples.
+
+**Deployment boundary.** The publisher must protect the reference from candidate code and resource contention, commit the manifest before candidate influence, keep hidden inputs private until disclosure, and prevent retries or replay from replacing issued attempts. Both monitors need truthful I/O events, bounded clock error and comparable tick units. The task author must choose the work inside the timed interval and supply the correct answer checker. Work allowed before disclosure is outside that interval. The next runtime milestone is to implement the protected reference recorder and authenticated campaign ledger, then feed a real VF2 campaign through this verifier. The existing per-attempt signature authenticates its bundle only.
