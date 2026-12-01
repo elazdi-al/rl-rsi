@@ -21,4 +21,4 @@ globs = ["TimingComparison", "TimingComparison.+"]
 
 [[lean_exe]]
 name = "receipt"
-root = "Receipt"
+root = "ReceiptCLI"

@@ -826,7 +826,7 @@ open Receipt in
 /-- `receipt POLICY ATTEMPT BUNDLE` prints the verdict of `verifyBytes` as one JSON line.
 `receipt drive POLICY` runs the controller against the platform on stdin and stdout, then prints
 `bundle <hex>`. -/
-def main : List String → IO UInt32
+def Receipt.cli : List String → IO UInt32
   | ["drive", p] => do
     match (decodePolicy (← readBytes p)).bind (taskOf ·.task) with
     | some T =>
