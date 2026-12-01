@@ -1,4 +1,5 @@
 import argparse
+import json
 from pathlib import Path
 
 from . import ledger
@@ -22,14 +23,33 @@ def main():
     verify.add_argument("directory", type=Path)
     verify.add_argument("public_key", type=Path)
     verify.add_argument("expected_sha256")
+    audit = commands.add_parser("audit")
+    audit.add_argument("ledger", type=Path)
+    audit.add_argument("grade")
+    audit.add_argument("job", type=Path)
     args = parser.parse_args()
     if args.command == "issue":
         ledger.issue(args.ledger, args.grade, args.image, args.cases, args.threshold, args.denominator)
     elif args.command == "export":
         print(ledger.export(args.ledger, args.grade, args.destination))
-    else:
+    elif args.command == "verify":
         evidence = [(args.directory / name).read_bytes() for name in ("plan", "plan.sig", "archive", "archive.sig")]
         print(ledger.replay(*evidence, args.public_key, args.expected_sha256))
+    else:
+        results = list(args.job.glob("*/result.json"))
+        if len(results) != 1:
+            raise ValueError("expected exactly one Harbor trial")
+        trial = results[0].parent
+        destination = args.job / "timing-certificate"
+        expected = ledger.export(args.ledger, args.grade, destination)
+        evidence = [(destination / name).read_bytes() for name in ("plan", "plan.sig", "archive", "archive.sig")]
+        verdict = ledger.replay(*evidence, args.ledger / "monitor.pub", expected)
+        result = json.loads(results[0].read_bytes())
+        if (json.loads(evidence[0])["consumer"] != str(trial.resolve()) or result.get("exception_info")
+                or result["verifier_result"]["rewards"] != {"reward": verdict}
+                or (trial / "verifier" / "reward.txt").read_text().strip() != str(verdict)):
+            raise ValueError("Harbor trial and certificate disagree")
+        print(f"verified reward={verdict} manifest_sha256={expected}")
 
 
 if __name__ == "__main__":

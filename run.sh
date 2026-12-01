@@ -4,6 +4,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+certified=false
+if [[ ${1:-} == --certified-timing ]]; then
+  shift
+  if [[ $# != 4 || $1 != vf2-speedup-networkx || $3 != v4.1.0 ]]; then
+    echo 'usage: ./run.sh --certified-timing vf2-speedup-networkx AGENT v4.1.0 GRADE_ID' >&2
+    exit 2
+  fi
+  certified=true
+  grade=$4
+fi
 task=$1 agent=$2 release=$3
 shift 3
 case $release in
@@ -25,5 +35,15 @@ if [ -d "tasks/$task/$agent" ]; then
   agent=oracle
 fi
 
-harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y "$@"
+if $certified; then
+  ledger=${RL_RSI_LEDGER:-"$HOME/.local/state/rl-rsi/timing"}
+  (cd lean && lake build receipt)
+  docker build -q -t rl-rsi-vf2:1 timing_gate/image
+  python3 -m timing_gate issue "$ledger" "$grade"
+  PYTHONPATH="$PWD" harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y \
+    --verifier timing_gate.harbor:CertifiedVF2 --verifier-kwarg "ledger_dir=$ledger" --verifier-kwarg "grade=$grade"
+  python3 -m timing_gate audit "$ledger" "$grade" "runs/$job"
+else
+  harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y "$@"
+fi
 echo "$job reward: $(cat runs/"$job"/*/verifier/reward.txt 2>/dev/null || echo missing)"

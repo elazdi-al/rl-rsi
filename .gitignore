@@ -2,3 +2,4 @@
 .cache/
 runs/
 lean/.lake/
+__pycache__/
