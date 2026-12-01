@@ -2,13 +2,38 @@
 import json
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from . import ledger
 from .__main__ import evidence_files
+from .image import run as image_runner
+
+
+class ReferenceWindow(unittest.TestCase):
+    def test_calibration_reads_inside_the_paid_operation(self):
+        nx = MagicMock()
+        nx.__version__ = "3.4.2"
+        nx.vf2pp_is_isomorphic.return_value = True
+        calls = []
+
+        def clock(_):
+            self.assertIs(sys._getframe(1).f_code, image_runner.solve.__code__)
+            calls.append(nx.vf2pp_is_isomorphic.call_count)
+            return len(calls)
+
+        with (patch.dict(sys.modules, networkx=nx),
+              patch.object(image_runner.time, "CLOCK_BOOTTIME", 7, create=True),
+              patch.object(image_runner.time, "clock_gettime_ns", new=clock),
+              patch.object(Path, "read_text", return_value="test-boot"),
+              patch("builtins.print") as output):
+            image_runner.calibrate(1)
+        row = json.loads(output.call_args.args[0])["cases"][0]
+        self.assertEqual(calls, [0, 1])
+        self.assertEqual((row["first"], row["last"]), (1, 2))
 
 
 class ReleaseCertificates(unittest.TestCase):

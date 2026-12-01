@@ -10,7 +10,11 @@ import time
 from pathlib import Path
 
 
-def solve(module, payload):
+def solve(module, payload, samples=None):
+    # The intended reference interval starts at entry to this function and ends at
+    # return. Sampling inside it excludes dispatch and return overhead from credit.
+    if samples is not None:
+        samples.append(time.clock_gettime_ns(time.CLOCK_BOOTTIME))
     n, first, second = json.loads(payload)
     graphs = []
     for edges in (first, second):
@@ -21,7 +25,10 @@ def solve(module, payload):
     value = module.vf2pp_is_isomorphic(*graphs)
     if type(value) is not bool:
         raise ValueError("expected Boolean VF2 result")
-    return "1\n" if value else "0\n"
+    answer = "1\n" if value else "0\n"
+    if samples is not None:
+        samples.append(time.clock_gettime_ns(time.CLOCK_BOOTTIME))
+    return answer
 
 
 def calibrate(count):
@@ -37,9 +44,9 @@ def calibrate(count):
         if i % 2:
             other.remove_edge(*next(iter(other.edges)))
         payload = json.dumps([n, list(graph.edges), list(other.edges)], separators=(",", ":")) + "\n"
-        first = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-        answer = solve(nx, payload)
-        last = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        samples = []
+        answer = solve(nx, payload, samples)
+        first, last = samples
         if answer != ("0\n" if i % 2 else "1\n"):
             raise ValueError("reference disagrees with graph construction")
         cases.append(dict(nonce=secrets.token_hex(16), input=payload, answer=answer, first=first, last=last))
