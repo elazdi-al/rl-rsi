@@ -306,28 +306,32 @@ inductive Pointwise {α β : Type} (R : α → β → Prop) : List α → List �
 def ScoreAntitone (S : List Measurement → Nat) : Prop :=
   ∀ ms is, Pointwise Measurement.Covers ms is → S ms ≤ S is
 
-/-- Checks a campaign against the externally expected list of attempts: one record per attempt,
-in order, none missing or extra. -/
-def checkAll (T : Task) (π : Policy) : List Attempt → List (List Obs) → Option (List Measurement)
+def checkEach (T : Task) (π : Policy) : List Attempt → List (List Obs) → Option (List Measurement)
   | [], [] => some []
   | a :: as, os :: oss => do
     let m ← check T π a os
-    let ms ← checkAll T π as oss
+    let ms ← checkEach T π as oss
     pure (m :: ms)
   | _, _ => none
 
-theorem checkAll_covers {T : Task} {π : Policy} :
+/-- Checks a campaign against the externally expected list of attempts: distinct nonces, and one
+record per attempt, in order, none missing or extra. -/
+def checkAll (T : Task) (π : Policy) (as : List Attempt) (oss : List (List Obs)) :
+    Option (List Measurement) :=
+  if (as.map (·.nonce)).Nodup then checkEach T π as oss else none
+
+theorem checkEach_covers {T : Task} {π : Policy} :
     ∀ {as : List Attempt} {ws : List World} {ms : List Measurement},
-      (∀ w ∈ ws, Reachable T w) → checkAll T π as (ws.map World.obs) = some ms →
+      (∀ w ∈ ws, Reachable T w) → checkEach T π as (ws.map World.obs) = some ms →
       Pointwise (fun a w => ClockLaw a.clock π.allowance w) as ws →
       ∃ is, ws.mapM (ideal T) = some is ∧ Pointwise Measurement.Covers ms is
   | [], [], ms, _, hc, _ => by cases hc; exact ⟨[], rfl, .nil⟩
   | a :: as, w :: ws, ms, hr, hc, .cons hcl hcls => by
-    simp only [List.map_cons, checkAll, Option.bind_eq_bind, Option.bind_eq_some_iff,
+    simp only [List.map_cons, checkEach, Option.bind_eq_bind, Option.bind_eq_some_iff,
       Option.pure_def, Option.some.injEq] at hc
     obtain ⟨m, hm, ms', hms, rfl⟩ := hc
     obtain ⟨i, hi, hcov⟩ := accepted_charge_bounds_cost (hr w (by simp)) hm hcl
-    obtain ⟨is, his, hcovs⟩ := checkAll_covers (fun w h => hr w (by simp [h])) hms hcls
+    obtain ⟨is, his, hcovs⟩ := checkEach_covers (fun w h => hr w (by simp [h])) hms hcls
     exact ⟨i :: is, by simp [List.mapM_cons, hi, his], .cons hcov hcovs⟩
 
 /-- The certified score of a campaign is at most the score of the same answers at their actual
@@ -336,9 +340,12 @@ theorem certified_score_le_ideal {T : Task} {π : Policy} {S : List Measurement 
     (hS : ScoreAntitone S) {as : List Attempt} {ws : List World} {ms : List Measurement}
     (hr : ∀ w ∈ ws, Reachable T w) (hc : checkAll T π as (ws.map World.obs) = some ms)
     (hclock : Pointwise (fun a w => ClockLaw a.clock π.allowance w) as ws) :
-    ∃ is, ws.mapM (ideal T) = some is ∧ S ms ≤ S is :=
-  let ⟨is, h, hcov⟩ := checkAll_covers hr hc hclock
-  ⟨is, h, hS ms is hcov⟩
+    ∃ is, ws.mapM (ideal T) = some is ∧ S ms ≤ S is := by
+  unfold checkAll at hc
+  split at hc
+  · obtain ⟨is, h, hcov⟩ := checkEach_covers hr hc hclock
+    exact ⟨is, h, hS ms is hcov⟩
+  · cases hc
 
 /-- Every case correct and within the deadline `B`. -/
 def allPass (B : Nat) (ms : List Measurement) : Nat :=
@@ -361,10 +368,10 @@ def chargeProd : List Measurement → Nat
   | [] => 1
   | m :: ms => max 1 m.charge * chargeProd ms
 
-/-- Geometric-mean speedup at least `p / q` over positive baselines `bs`, with every case correct,
-by the exact comparison `p ^ k * ∏ uᵢ ≤ q ^ k * ∏ bᵢ`. -/
+/-- Geometric-mean speedup at least `p / q` over baselines `bs`, with every case correct, by the
+exact comparison `p ^ k * ∏ uᵢ ≤ q ^ k * ∏ bᵢ`. The target and baselines must be positive. -/
 def geoPass (p q : Nat) (bs : List Nat) (ms : List Measurement) : Nat :=
-  if ms ≠ [] ∧ ms.length = bs.length ∧ ms.all (·.correct) ∧
+  if ms ≠ [] ∧ ms.length = bs.length ∧ 0 < p ∧ bs.all (0 < ·) ∧ ms.all (·.correct) ∧
       p ^ ms.length * chargeProd ms ≤ q ^ ms.length * bs.foldr (· * ·) 1 then 1 else 0
 
 theorem geoPass_antitone (p q : Nat) (bs : List Nat) : ScoreAntitone (geoPass p q bs) := by
@@ -382,11 +389,11 @@ theorem geoPass_antitone (p q : Nat) (bs : List Nat) : ScoreAntitone (geoPass p 
   unfold geoPass
   split
   · rename_i hm
-    obtain ⟨hne, hlen, hall, hle⟩ := hm
+    obtain ⟨hne, hlen, hp0, hbs, hall, hle⟩ := hm
     have : is ≠ [] := by rintro rfl; exact hne (List.eq_nil_of_length_eq_zero (by simpa using hl.symm))
     have hle' : p ^ bs.length * chargeProd is ≤ q ^ bs.length * bs.foldr (· * ·) 1 := by
       rw [← hlen]; exact Nat.le_trans (Nat.mul_le_mul_left _ hp) hle
-    simp [this, hl, hlen, hc hall, hle']
+    simp [this, hl, hlen, hp0, hbs, hc hall, hle']
   · exact Nat.zero_le _
 
 /-! ## Completeness -/
@@ -451,7 +458,11 @@ def decHex : Bytes → Option Bytes
   | [_] => none
   | h :: l :: rest => do pure (((← hexVal h) * 16 + (← hexVal l)) :: (← decHex rest))
 
-def safe (b : Bytes) : Bool := !b.isEmpty && b.all fun c => 33 ≤ c && c ≤ 126
+/-- Names: letters, digits, `.`, `_`, `:` and `-`. -/
+def safe (b : Bytes) : Bool :=
+  !b.isEmpty && b.all fun c =>
+    (48 ≤ c && c ≤ 57) || (65 ≤ c && c ≤ 90) || (97 ≤ c && c ≤ 122) || c == 45 || c == 46 || c == 58 ||
+      c == 95
 
 /-- Decode bytes as lines of space-separated words, keeping only canonical encodings. -/
 def canonical {α : Type} (enc : α → Bytes) (parse : List (List Bytes) → Option α) (b : Bytes) :
@@ -536,10 +547,10 @@ def decodeBundle : Bytes → Option (List Obs) :=
 
 def toNat (b : Bytes) : Nat := b.foldl (fun a c => a * 256 + c) 0
 
-/-- Fixture task. The input is `N = p * q` with `p` and `q` derived from the nonce. Any reply
+/-- Fixture task. The input is `N = p * q` with odd `p` and `q` derived from the nonce. Any reply
 `u v` with `u, v > 1` and `u * v = N` is correct. -/
 def factor : Task where
-  gen n := let k := toNat n; line [encDec ((1000 + k % 9000) * (1000 + k / 9000 % 9000))]
+  gen n := let k := toNat n; line [encDec ((1001 + 2 * (k % 4500)) * (1001 + 2 * (k / 4500 % 4500)))]
   correct x y :=
     match parseDec x.dropLast, y.getLast?, (y.dropLast.splitOn 32).map parseDec with
     | some N, some 10, [some u, some v] => 1 < u && 1 < v && u * v == N
@@ -580,9 +591,9 @@ report, whatever it says: the one observed at 2.3 ms fails and the one observed 
 
 def exampleAttempt : Attempt := ⟨[1, 2, 3], [7], ascii "example-clock"⟩
 def examplePolicy : Policy := ⟨ascii "factor-v1", 2000000, 0⟩
-def exampleReply : Bytes := ascii "4051 1007\n"
+def exampleReply : Bytes := ascii "7103 1029\n"
 
-example : factor.gen exampleAttempt.nonce = ascii "4079357\n" := by decide +kernel
+example : factor.gen exampleAttempt.nonce = ascii "7308987\n" := by decide +kernel
 
 theorem worked_example (msg : Bytes) :
     ∃ late onTime, Reachable factor late ∧ Reachable factor onTime ∧
