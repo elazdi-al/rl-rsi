@@ -103,6 +103,22 @@ theorem completeness [Nonempty X] (s : Sandbox X O) (ok : X → O → Prop) (m :
   rw [← sub_eq_add_neg] at this
   exact ⟨by linarith, rewardProb_eq s ok m ▸ pow_le_pow_left₀ (by linarith) h1 m⟩
 
+/-- The deployed decision `accept` replaces the ideal check `ok`. If acceptance implies success on
+every outcome, the reward probability stays below the bound of Theorem 1. `verifyBytes_sound` in
+`Receipt.lean` gives this implication for one accepted receipt, under its own premises and without
+the independence assumed here. Equality needs the two decisions to agree. -/
+theorem certified_all_pass_bound (s : Sandbox X O) {accept ok : X → O → Prop}
+    (h : ∀ x o, accept x o → ok x o) (m : ℕ) {ε : ℝ} (hε : ε ≤ err s ok) :
+    rewardProb m (fun _ => s) accept ≤ (1 - err s ok) ^ m ∧
+      rewardProb m (fun _ => s) accept ≤ exp (-(ε * m)) := by
+  have hle : rewardProb m (fun _ => s) accept ≤ rewardProb m (fun _ => s) ok := by
+    rw [rewardProb_sum, rewardProb_sum]
+    refine sum_le_sum fun xs _ => mul_le_mul_of_nonneg_left (prod_le_prod₀
+      (fun i _ => sum_nonneg fun o _ => s.nonneg _ o)
+      (fun i _ => sum_le_sum_of_subset_of_nonneg (monotone_filter_right _ fun o _ => h _ o)
+        fun o _ _ => s.nonneg _ o)) (by positivity)
+  exact ⟨rewardProb_eq s ok m ▸ hle, hle.trans (soundness s ok m hε)⟩
+
 /-! ## Proposition 4: four failure examples
 
 A toy timed task on any finite nonempty `X`: the answer is a bit that should equal `truth x`,
@@ -174,6 +190,7 @@ theorem slow_baseline : ∃ s : Sandbox X Out, err s (task truth) = 1 ∧
 #print axioms soundness
 #print axioms any_policy
 #print axioms completeness
+#print axioms certified_all_pass_bound
 #print axioms fake_clock
 #print axioms known_inputs
 #print axioms bypassed_validation
