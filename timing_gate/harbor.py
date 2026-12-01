@@ -63,6 +63,9 @@ class CertifiedVF2(Verifier):
                     return self.publish(await self.evaluate(consumer))
                 finally:
                     ledger.close_interrupted(self.ledger, self.grade, consumer)
+        except asyncio.CancelledError:
+            self.publish(0)
+            raise
         except Exception:
             self.logger.exception("Certified VF2 grade failed closed")
             return self.publish(0)
