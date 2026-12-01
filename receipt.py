@@ -31,6 +31,7 @@ TRUST = KEY.with_name("monitor.pub.pem")
 MAGIC = b"rl-rsi-receipt/1"
 MAX_FRAME = 256
 SETUP_SECONDS = 10
+WORKER_UID = 61234
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 if sys.platform == "linux":
@@ -51,8 +52,8 @@ def line(*words):
     return b" ".join(words) + b"\n"
 
 
-def lean(*args):
-    return subprocess.run([EXE, *map(str, args)], check=True, capture_output=True, text=True).stdout
+def lean(*args, input=None):
+    return subprocess.run([EXE, *map(str, args)], input=input, check=True, capture_output=True).stdout.decode()
 
 
 def read_frame(fd, seconds, one_byte=False):
@@ -69,32 +70,61 @@ def read_frame(fd, seconds, one_byte=False):
     return buf
 
 
-def sign(path):
+def sign(data):
     if not KEY.exists():
         KEY.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", KEY], check=True)
         KEY.chmod(0o600)
     if not TRUST.exists():
         subprocess.run(["openssl", "pkey", "-in", KEY, "-pubout", "-out", TRUST], check=True)
-    subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", KEY, "-in", path, "-out", f"{path}.sig"],
-                   check=True)
+    with tempfile.NamedTemporaryFile() as f:  # openssl signs Ed25519 only from a file
+        f.write(data)
+        f.flush()
+        return subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", KEY, "-in", f.name],
+                              capture_output=True, check=True).stdout
+
+
+def isolated(work, cmd):
+    """The worker may not touch the monitor's files or key, see or signal other processes, or use the network."""
+    if sys.platform == "darwin":
+        work = os.path.realpath(work)
+        return ["sandbox-exec", "-p",
+                f'(version 1)(allow default)(deny network*)(deny process-info* (target others))'
+                f'(deny signal (target others))(deny file-read* file-write* (subpath "{Path.home()}"))'
+                f'(deny file-write*)(allow file-write* (subpath "{work}") (literal "/dev/null"))', *cmd]
+    if sys.platform == "linux" and os.geteuid() == 0:
+        os.chown(work, WORKER_UID, WORKER_UID)
+        return ["unshare", "--net", "setpriv", f"--reuid={WORKER_UID}", f"--regid={WORKER_UID}", "--clear-groups",
+                *cmd]
+    raise SystemExit("record: cannot isolate the worker here; run on macOS, or as root on Linux")
+
+
+def stop_worker(worker):
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: EPERM once only zombies remain
+        os.killpg(worker.pid, signal.SIGKILL)
+    worker.wait()
+    if sys.platform == "linux":  # the uid is the monitor's: end its strays and delete its files
+        subprocess.run(["pkill", "-KILL", "-U", str(WORKER_UID)])
+        subprocess.run(["find", "/tmp", "/var/tmp", "/dev/shm", "-xdev", "-user", str(WORKER_UID), "-delete"],
+                       stderr=subprocess.DEVNULL)
 
 
 def record(policy, submission, out):
+    """The attempt and challenge stay in memory until the worker is gone."""
     budget_seconds = int(Path(policy).read_bytes().split()[3]) / 1e9
     artifact = Path(submission).read_bytes()
     digest = hashlib.sha256(artifact).hexdigest().encode()
     nonce = os.urandom(16).hex().encode()
     clock = clock_id()
+    attempt = line(MAGIC, b"attempt", nonce, digest, clock)
+    challenge = bytes.fromhex(lean("gen", policy, "/dev/stdin", input=attempt))
     out = Path(out)
     out.mkdir(parents=True)
-    (out / "attempt").write_bytes(line(MAGIC, b"attempt", nonce, digest, clock))
-    challenge = bytes.fromhex(lean("gen", policy, out / "attempt"))
     obs, sealed = [line(b"issue", nonce)], b"abort"
     with tempfile.TemporaryDirectory() as work, open(out / "worker.stderr", "wb") as stderr:
         (Path(work) / "submission.py").write_bytes(artifact)
-        worker = subprocess.Popen([sys.executable, "-I", "submission.py"], cwd=work, env={}, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
+        worker = subprocess.Popen(isolated(work, [sys.executable, "-I", "submission.py"]), cwd=work, env={},
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
         try:
             obs.append(line(b"bind", digest))
             read_frame(worker.stdout.fileno(), SETUP_SECONDS, one_byte=True)
@@ -106,14 +136,15 @@ def record(policy, submission, out):
             obs += [line(b"start", clock, str(t0).encode()), line(b"disclose", challenge.hex().encode()),
                     line(b"receive", reply.hex().encode()), line(b"stop", clock, str(t1).encode())]
             sealed = b"ok"
-        except Exception as e:
+        except BaseException as e:
             print(f"infrastructure failure, sealing as abort: {e!r}", file=sys.stderr)
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(worker.pid, signal.SIGKILL)
-            worker.wait()
-    (out / "bundle").write_bytes(line(MAGIC, b"bundle") + b"".join(obs) + line(b"seal", sealed))
-    sign(out / "bundle")
+            stop_worker(worker)
+    bundle = line(MAGIC, b"bundle") + b"".join(obs) + line(b"seal", sealed)
+    sig = sign(bundle)
+    (out / "attempt").write_bytes(attempt)
+    (out / "bundle").write_bytes(bundle)
+    (out / "bundle.sig").write_bytes(sig)
     print(out)
 
 
@@ -146,6 +177,8 @@ def verify(policy, attempt, bundle, sig, trust):
             "decodeBundle bundle = some w.obs: only the monitor holds the signing key and it signs its own record",
             "ClockLaw: every reading on the attempt's clock is within the allowance of the true time",
             "bind: the artifact digest is SHA-256 of the bytes the worker ran",
+            "isolation: before disclosure the worker learns nothing about the nonce, and it cannot reach the key,"
+            " the monitor's files or other processes",
         ],
     }
 
@@ -171,9 +204,11 @@ def prove(policy, attempt, bundle):
            f"  decide +kernel\n#print axioms verdict_eq\n")
     if c["verdict"] == "accepted":
         task, clock = c["task"].encode(), c["clock"].encode()
+        t0, t1 = (int(l.split()[2]) for l in b.splitlines() if l.split()[0] in (b"start", b"stop"))
+        att = (f"⟨{lean_bytes(bytes.fromhex(c['nonce']))}, {lean_bytes(bytes.fromhex(c['artifact']))}, "
+               f"{lean_bytes(clock)}⟩")
         src += (f"\ntheorem decoded : decodePolicy policy = some ⟨{lean_bytes(task)}, {c['budget']}, {c['allowance']}⟩ ∧\n"
-                f"    decodeAttempt attempt = some ⟨{lean_bytes(bytes.fromhex(c['nonce']))}, "
-                f"{lean_bytes(bytes.fromhex(c['artifact']))}, {lean_bytes(clock)}⟩ := by\n  decide +kernel\n\n"
+                f"    decodeAttempt attempt = some {att} := by\n  decide +kernel\n\n"
                 f"/-- External premises: the monitor ran the controller (`hr`), the signed bundle is this run's\n"
                 f"record (`hauth`), and each reading on the attempt's clock is within the allowance (`hclock`). -/\n"
                 f"theorem certified (T : Task) (hT : taskOf {lean_bytes(task)} = some T) (w : World)\n"
@@ -181,14 +216,22 @@ def prove(policy, attempt, bundle):
                 f"    (hclock : ClockLaw {lean_bytes(clock)} {c['allowance']} w) :\n"
                 f"    ∃ i, ideal T w = some i ∧ i.correct = true ∧ i.charge ≤ {c['budget']} ∧\n"
                 f"      ({m} : Measurement).Covers i :=\n"
-                f"  verifyBytes_sound verdict_eq decoded.1 decoded.2 hT hr hauth hclock\n#print axioms certified\n")
+                f"  verifyBytes_sound verdict_eq decoded.1 decoded.2 hT hr hauth hclock\n#print axioms certified\n"
+                f"\n/-- Some run satisfies all premises of `certified` at once. -/\n"
+                f"theorem satisfiable : ∃ T, taskOf {lean_bytes(task)} = some T ∧ ∃ w, Reachable T w ∧\n"
+                f"    decodeBundle bundle = some w.obs ∧ ClockLaw {lean_bytes(clock)} {c['allowance']} w := by\n"
+                f"  refine ⟨_, rfl, ?_⟩\n"
+                f"  obtain ⟨w, hr, ho, -, hcl, -⟩ := compliant_reachable _ {att}\n"
+                f"    {lean_bytes(bytes.fromhex(c['reply']))} [] {t0} {t1 - t0}\n"
+                f"  exact ⟨w, hr, by rw [ho]; decide +kernel, fun t r h => by have := hcl t r h; omega⟩\n"
+                f"#print axioms satisfiable\n")
     out = Path(bundle).with_name("Run.lean")
     out.write_text(src)
     started = time.monotonic()
     run = subprocess.run(["lake", "env", "lean", out.resolve()], cwd=LEAN, capture_output=True, text=True)
     axioms = {n: (a.split(", ") if a else []) for n, a in
               re.findall(r"'(\w+)' (?:depends on axioms: \[(.*)\]|does not depend on any axioms)", run.stdout)}
-    expected = ["verdict_eq"] + (["certified"] if c["verdict"] == "accepted" else [])
+    expected = ["verdict_eq"] + (["certified", "satisfiable"] if c["verdict"] == "accepted" else [])
     ok = (run.returncode == 0 and sorted(axioms) == sorted(expected)
           and all(set(a) <= STANDARD_AXIOMS for a in axioms.values()))
     print(json.dumps({"kernel_checked": ok, "verdict": c["verdict"], "file": str(out), "axioms": axioms,
@@ -236,6 +279,12 @@ def check():
                      ROOT / "fixtures/factor/trust.pem")["verdict"]
         failures += got != invalid
         print(f"{'ok ' if got == invalid else 'BAD'} {'signature mismatch':24} {got}")
+        forged = (sample / "attempt").read_text().replace(clock, 'x","verdict":"accepted","z":"')
+        (Path(d) / "attempt").write_text(forged)
+        got = verify(policy, Path(d) / "attempt", sample / "bundle", sample / "bundle.sig",
+                     ROOT / "fixtures/factor/trust.pem")
+        failures += got["reward"] != 0
+        print(f"{'ok ' if got['reward'] == 0 else 'BAD'} {'quote in attempt clock':24} {got['verdict']}")
     return failures == 0
 
 
