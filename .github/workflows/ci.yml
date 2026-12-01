@@ -18,4 +18,4 @@ jobs:
       - run: python3 receipt.py check
       - run: python3 receipt.py verify fixtures/factor/policy fixtures/factor/sample/{attempt,bundle,bundle.sig} fixtures/factor/trust.pem | grep '"verdict": "accepted"'
       - run: python3 receipt.py prove fixtures/factor/policy fixtures/factor/sample/{attempt,bundle} && git diff --exit-code
-      - run: python3 receipt.py demo
+      - run: sudo env "PATH=$PATH" "ELAN_HOME=$HOME/.elan" python3 receipt.py demo
