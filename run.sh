@@ -26,8 +26,14 @@ upstream=.cache/terminal-bench
 [ -d $upstream ] || git clone -q --filter=blob:none --no-checkout https://github.com/harbor-framework/terminal-bench $upstream
 
 job="$task-$agent-$release-$(date -u +%Y%m%dT%H%M%SZ)"
-dir=runs/tasks/$job
-mkdir -p "$dir"
+if $certified; then
+  mkdir -p runs/tasks
+  dir=$(mktemp -d "runs/tasks/$job-XXXXXXXX")
+  job=${dir##*/}
+else
+  dir=runs/tasks/$job
+  mkdir -p "$dir"
+fi
 git -C $upstream archive $commit "tasks/$task" | tar -x -C "$dir" --strip-components 1
 if [ -d "tasks/$task/$agent" ]; then
   rm -rf "$dir/$task/solution"
