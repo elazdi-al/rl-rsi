@@ -46,8 +46,10 @@ if $certified; then
   (cd lean && lake build receipt)
   docker build -q -t rl-rsi-vf2:1 timing_gate/image
   python3 -m timing_gate issue "$ledger" "$grade"
+  # Harbor parses verifier kwargs as JSON. Preserve IDs such as "101" exactly.
+  grade_arg=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$grade")
   PYTHONPATH="$PWD" harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y \
-    --verifier timing_gate.harbor:CertifiedVF2 --verifier-kwarg "ledger_dir=$ledger" --verifier-kwarg "grade=$grade"
+    --verifier timing_gate.harbor:CertifiedVF2 --verifier-kwarg "ledger_dir=$ledger" --verifier-kwarg "grade=$grade_arg"
   python3 -m timing_gate audit "$ledger" "$grade" "runs/$job"
 else
   harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y "$@"
