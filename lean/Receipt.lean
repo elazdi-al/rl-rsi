@@ -794,16 +794,31 @@ def verdictName : Verdict → String
   | .infrastructureInvalid => "infrastructure_invalid"
 
 
-/-- Runs `drive` live. It asks the platform for one effect at a time on stdout and reads the
-result from stdin. -/
-partial def driveIO (T : Task) (os : List Obs) : IO (List Obs) := do
-  if next T os = .halt then return os
-  let out ← IO.getStdout
-  out.putStr (str (next T os).encode)
-  out.flush
-  let l := ascii (← (← IO.getStdin).getLine)
-  let l := if l.getLast? = some 10 then l.dropLast else l
-  driveIO T (os ++ [advance T os (Result.parse (l.splitOn 32))])
+/-- The live recorder returns the result stream. Only the proved interpreter constructs
+the record sent across the wire. -/
+structure DrivenRecord where
+  results : List Result
+
+def DrivenRecord.obs (record : DrivenRecord) (T : Task) := drive T [] record.results
+
+theorem live_record_reachable (record : DrivenRecord) (T : Task) (t : Nat) :
+    ∃ w, Reachable T w ∧ w.obs = record.obs T := driven_reachable T t record.results
+
+def driveIO (T : Task) : IO DrivenRecord := do
+  let mut rs := []
+  -- A successful receipt has eight observations. Earlier failures end the protocol.
+  for _ in [:8] do
+    let effect := next T (drive T [] rs)
+    if effect == .halt then break
+    let out ← IO.getStdout
+    out.putStr (str effect.encode)
+    out.flush
+    let l := ascii (← (← IO.getStdin).getLine)
+    let l := if l.getLast? = some 10 then l.dropLast else l
+    rs := rs ++ [Result.parse (l.splitOn 32)]
+  return ⟨rs⟩
+
+#print axioms live_record_reachable
 
 end Receipt
 
@@ -815,8 +830,8 @@ def main : List String → IO UInt32
   | ["drive", p] => do
     match (decodePolicy (← readBytes p)).bind (taskOf ·.task) with
     | some T =>
-      let os ← driveIO T []
-      IO.println s!"bundle {str (encHex (encodeBundle os))}"
+      let record ← driveIO T
+      IO.println s!"bundle {str (encHex (encodeBundle (record.obs T)))}"
       return 0
     | none => IO.eprintln "the policy does not decode or names an unknown task"; return 1
   | [p, a, b] => do
