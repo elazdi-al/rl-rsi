@@ -1,0 +1,10 @@
+{
+  "stock": {
+    "manifest_sha256": "c2ba32582b27d33f7a0e7ffcbea8be0b57af6715ea8cc88adaf00132bcb705a8",
+    "harbor_reward": 0
+  },
+  "positive": {
+    "manifest_sha256": "d4538f49d82be6dd75b5e30c37bfea26a595210ccce072a92dbbd45594e66f47",
+    "harbor_reward": 1
+  }
+}

@@ -210,7 +210,16 @@ def export(root, grade, dest):
                          (grade,)).fetchone()
     if not row:
         raise ValueError("no complete campaign")
-    dest.mkdir(mode=0o700, parents=True, exist_ok=False)
-    for name, data in zip(("plan", "plan.sig", "archive", "archive.sig"), row):
-        (dest / name).write_bytes(data)
+    names = ("plan", "plan.sig", "archive", "archive.sig")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        staged = Path(tmp) / "certificate"
+        staged.mkdir(mode=0o700)
+        for name, data in zip(names, row):
+            (staged / name).write_bytes(data)
+        try:
+            staged.rename(dest)
+        except OSError:
+            if not dest.is_dir() or any((dest / name).read_bytes() != data for name, data in zip(names, row)):
+                raise
     return digest(row[0])

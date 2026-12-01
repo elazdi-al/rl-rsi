@@ -1,8 +1,22 @@
 import argparse
 import json
+import tarfile
 from pathlib import Path
 
 from . import ledger
+
+
+def evidence_files(path):
+    names = ("plan", "plan.sig", "archive", "archive.sig")
+    if path.is_dir():
+        return [(path / name).read_bytes() for name in names]
+    with tarfile.open(path, "r:gz") as packed:
+        data = {}
+        for item in packed:
+            if item.name not in names or item.name in data or not item.isfile() or item.size > 8 << 20:
+                raise ValueError("unexpected certificate archive entry")
+            data[item.name] = packed.extractfile(item).read()
+        return [data[name] for name in names]
 
 
 def main():
@@ -33,7 +47,7 @@ def main():
     elif args.command == "export":
         print(ledger.export(args.ledger, args.grade, args.destination))
     elif args.command == "verify":
-        evidence = [(args.directory / name).read_bytes() for name in ("plan", "plan.sig", "archive", "archive.sig")]
+        evidence = evidence_files(args.directory)
         print(ledger.replay(*evidence, args.public_key, args.expected_sha256))
     else:
         results = list(args.job.glob("*/result.json"))
@@ -42,7 +56,7 @@ def main():
         trial = results[0].parent
         destination = args.job / "timing-certificate"
         expected = ledger.export(args.ledger, args.grade, destination)
-        evidence = [(destination / name).read_bytes() for name in ("plan", "plan.sig", "archive", "archive.sig")]
+        evidence = evidence_files(destination)
         verdict = ledger.replay(*evidence, args.ledger / "monitor.pub", expected)
         result = json.loads(results[0].read_bytes())
         if (json.loads(evidence[0])["consumer"] != str(trial.resolve()) or result.get("exception_info")
