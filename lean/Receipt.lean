@@ -6,9 +6,14 @@ file models one timed attempt, defines the receipt checker that the `receipt` co
 proves what an accepted receipt says about the run that produced it.
 
 * `World`, `Step` and `Reachable` give the ideal execution. A trusted controller (`next`) permits
-  one effect at a time: issue, bind, start the clock, disclose the input, receive the reply, stop
-  the clock, seal. Abort is permitted at every stage. The worker acts arbitrarily in between: it
-  waits, overwrites the reply channel, and writes diagnostics such as a self-reported time.
+  one effect at a time: issue, bind, wait for readiness, start the clock, disclose the input,
+  receive the reply, stop the clock, seal. The platform answers each effect with a `Result`, and
+  `advance` records the next observation only on evidence that the effect completed. A failed
+  readiness, input or reply ends the attempt as the worker's failure. Anything else aborts. The
+  worker acts arbitrarily in between: it waits, overwrites the reply channel, and writes
+  diagnostics such as a self-reported time.
+* `drive` is the record the live controller (`receipt drive`) emits for a sequence of results, and
+  `driven_reachable` proves every such record is the record of a reachable run.
 * The actual cost of a run is the time from disclosure of the input to receipt of the reply. It
   is read from `World.disclosed` and `World.delivered`, which the receipt never sees.
 * `check` reads only the controller's record. `decodeBundle` parses that record from bytes and
@@ -50,31 +55,75 @@ structure Attempt where
 
 /-! ## Ideal execution -/
 
-/-- Observations. Only the controller's transitions record them. -/
+/-- Observations. Only the controller records them. `ready`, `disclose` and `receive` mean the I/O
+completed. `fail` ends an attempt on the worker's failure to complete I/O, `seal false` on the
+platform's. -/
 inductive Obs
   | issue (nonce : Bytes)
   | bind (artifact : Bytes)
+  | ready
   | start (clock : Bytes) (reading : Nat)
   | disclose (input : Bytes)
   | receive (reply : Bytes)
   | stop (clock : Bytes) (reading : Nat)
+  | fail (reason : Bytes)
   | seal (ok : Bool)
   deriving DecidableEq, Repr
 
 inductive Effect
-  | issue | bind | start | disclose (input : Bytes) | receive | stop | seal | halt
+  | issue | bind | ready | start | disclose (input : Bytes) | receive | stop | seal | halt
   deriving DecidableEq, Repr
+
+/-- What the platform reports back for an effect. -/
+inductive Result
+  | value (b : Bytes)
+  | reading (clock : Bytes) (t : Nat)
+  | done
+  | reply (y : Bytes)
+  | failed (reason : Bytes)
+  | broken
+  deriving DecidableEq, Repr
+
+def maxFrame : Nat := 256
+
+/-- A complete reply: at most `maxFrame` bytes, ending in a newline. -/
+def frame (y : Bytes) : Bool := y.getLast? == some 10 && decide (y.length ≤ maxFrame)
 
 /-- The controller: the one effect it permits next, given its record so far. -/
 def next (T : Task) : List Obs → Effect
   | [] => .issue
   | [.issue _] => .bind
-  | [.issue _, .bind _] => .start
-  | [.issue n, .bind _, .start _ _] => .disclose (T.gen n)
-  | [.issue _, .bind _, .start _ _, .disclose _] => .receive
-  | [.issue _, .bind _, .start _ _, .disclose _, .receive _] => .stop
-  | [.issue _, .bind _, .start _ _, .disclose _, .receive _, .stop _ _] => .seal
+  | [.issue _, .bind _] => .ready
+  | [.issue _, .bind _, .ready] => .start
+  | [.issue n, .bind _, .ready, .start _ _] => .disclose (T.gen n)
+  | [.issue _, .bind _, .ready, .start _ _, .disclose _] => .receive
+  | [.issue _, .bind _, .ready, .start _ _, .disclose _, .receive _] => .stop
+  | [.issue _, .bind _, .ready, .start _ _, .disclose _, .receive _, .stop _ _] => .seal
   | _ => .halt
+
+/-- What the controller records when the platform answers its effect with `r`. It advances only on
+the matching completed result. The worker's failure to complete I/O, or an incomplete reply, ends
+the attempt as a candidate failure. Anything else aborts. -/
+def advance (T : Task) (os : List Obs) (r : Result) : Obs :=
+  match next T os, r with
+  | .issue, .value n => .issue n
+  | .bind, .value d => .bind d
+  | .ready, .done => .ready
+  | .start, .reading c t => .start c t
+  | .disclose x, .done => .disclose x
+  | .receive, .reply y => if frame y then .receive y else .fail (ascii "frame")
+  | .stop, .reading c t => .stop c t
+  | .seal, .done => .seal true
+  | .ready, .failed why => .fail why
+  | .disclose _, .failed why => .fail why
+  | .receive, .failed why => .fail why
+  | _, _ => .seal false
+
+/-- The record the controller emits for a sequence of platform results. The `receipt drive` loop
+computes exactly this, one result at a time. -/
+def drive (T : Task) (os : List Obs) : List Result → List Obs
+  | [] => os
+  | r :: rs => if next T os = .halt then os else drive T (os ++ [advance T os r]) rs
 
 /-- `now` is the true time on the attempt's clock domain. `log` is the controller's record, each
 entry paired with the true time it was taken. `disclosed` and `delivered` say when the input
@@ -91,6 +140,14 @@ def World.obs (w : World) : List Obs := w.log.map Prod.snd
 
 def World.record (w : World) (o : Obs) : World := { w with log := w.log ++ [(w.now, o)] }
 
+/-- The controller records `advance`. A disclosure makes the input accessible now, and a receipt
+delivers the reply now. -/
+def World.perform (T : Task) (w : World) (r : Result) : World :=
+  match advance T w.obs r with
+  | .disclose x => { w.record (.disclose x) with disclosed := some (w.now, x) }
+  | .receive y => { w.record (.receive y) with delivered := some (w.now, y) }
+  | o => w.record o
+
 inductive WorkerAct
   | wait (d : Nat)
   | write (reply : Bytes)
@@ -101,20 +158,12 @@ def World.act (w : World) : WorkerAct → World
   | .write b => { w with chan := b }
   | .report m => { w with diag := w.diag ++ [m] }
 
-/-- One step: an arbitrary worker action, or the effect the controller permits. The platform
-supplies the nonce, the loaded digest and the clock readings. -/
+/-- One step: an arbitrary worker action, or the controller's effect with any platform result,
+except that a reply is the bytes the worker last wrote. -/
 inductive Step (T : Task) (w : World) : World → Prop
   | worker (a : WorkerAct) : Step T w (w.act a)
-  | issue (n : Bytes) : next T w.obs = .issue → Step T w (w.record (.issue n))
-  | bind (d : Bytes) : next T w.obs = .bind → Step T w (w.record (.bind d))
-  | start (c : Bytes) (r : Nat) : next T w.obs = .start → Step T w (w.record (.start c r))
-  | disclose (x : Bytes) : next T w.obs = .disclose x →
-      Step T w { w.record (.disclose x) with disclosed := some (w.now, x) }
-  | receive : next T w.obs = .receive →
-      Step T w { w.record (.receive w.chan) with delivered := some (w.now, w.chan) }
-  | stop (c : Bytes) (r : Nat) : next T w.obs = .stop → Step T w (w.record (.stop c r))
-  | seal : next T w.obs = .seal → Step T w (w.record (.seal true))
-  | abort : next T w.obs ≠ .halt → Step T w (w.record (.seal false))
+  | ctrl (r : Result) : next T w.obs ≠ .halt → (∀ y, r = .reply y → y = w.chan) →
+      Step T w (w.perform T r)
 
 inductive Reachable (T : Task) : World → Prop
   | init (t : Nat) : Reachable T { now := t }
@@ -125,6 +174,42 @@ within `ε` ticks of the true time at which it was taken. -/
 def ClockLaw (clk : Bytes) (ε : Nat) (w : World) : Prop :=
   ∀ t r, (t, Obs.start clk r) ∈ w.log ∨ (t, Obs.stop clk r) ∈ w.log → r ≤ t + ε ∧ t ≤ r + ε
 
+theorem perform_log (T : Task) (w : World) (r : Result) :
+    (w.perform T r).log = w.log ++ [(w.now, advance T w.obs r)] := by
+  unfold World.perform; split <;> simp_all [World.record]
+
+theorem perform_obs (T : Task) (w : World) (r : Result) :
+    (w.perform T r).obs = w.obs ++ [advance T w.obs r] := by
+  simp [World.obs, perform_log]
+
+/-- The controller records completed I/O, and seals a success, only on evidence of completion. -/
+theorem advance_needs_completion (T : Task) (os : List Obs) (r : Result) :
+    (advance T os r = .ready → r = .done) ∧ (∀ x, advance T os r = .disclose x → r = .done) ∧
+    (∀ y, advance T os r = .receive y → r = .reply y ∧ frame y = true) ∧
+    (advance T os r = .seal true → r = .done) := by
+  cases hn : next T os <;> cases r <;> simp only [advance, hn] <;> (try split) <;> simp_all
+
+/-- Every record the live controller can emit is the record of a reachable run. -/
+theorem drive_reachable (T : Task) :
+    ∀ (rs : List Result) (w : World), Reachable T w → ∃ w', Reachable T w' ∧ w'.obs = drive T w.obs rs
+  | [], w, h => ⟨w, h, rfl⟩
+  | r :: rs, w, h => by
+    simp only [drive]
+    split
+    · exact ⟨w, h, rfl⟩
+    · rename_i hn
+      obtain ⟨w₁, h₁, ho₁, hc₁⟩ : ∃ w₁, Reachable T w₁ ∧ w₁.obs = w.obs ∧
+          ∀ y, r = .reply y → y = w₁.chan := by
+        cases r with
+        | reply y => exact ⟨w.act (.write y), h.step (.worker _), rfl, fun _ h => by cases h; rfl⟩
+        | _ => exact ⟨w, h, rfl, fun _ h => by cases h⟩
+      obtain ⟨w', h', ho⟩ := drive_reachable T rs _ (h₁.step (.ctrl r (ho₁ ▸ hn) hc₁))
+      exact ⟨w', h', by rw [ho, perform_obs, ho₁]⟩
+
+theorem driven_reachable (T : Task) (t : Nat) (rs : List Result) :
+    ∃ w, Reachable T w ∧ w.obs = drive T [] rs :=
+  drive_reachable T rs _ (.init t)
+
 /-! ## The checker -/
 
 structure Measurement where
@@ -134,14 +219,27 @@ structure Measurement where
   charge : Nat
   deriving DecidableEq, Repr
 
-/-- Accepts only a complete, sealed record bound to the attempt, and charges the clock interval
-plus one allowance per reading. Reversed readings are rejected before subtraction. -/
+/-- Accepts only a complete, sealed record bound to the attempt with a complete reply, and charges
+the clock interval plus one allowance per reading. Reversed readings are rejected before
+subtraction. -/
 def check (T : Task) (π : Policy) (a : Attempt) : List Obs → Option Measurement
-  | [.issue n, .bind d, .start c r₀, .disclose x, .receive y, .stop c' r₁, .seal true] =>
-    if n = a.nonce ∧ d = a.artifact ∧ c = a.clock ∧ c' = a.clock ∧ x = T.gen n ∧ r₀ ≤ r₁ then
+  | [.issue n, .bind d, .ready, .start c r₀, .disclose x, .receive y, .stop c' r₁, .seal true] =>
+    if n = a.nonce ∧ d = a.artifact ∧ c = a.clock ∧ c' = a.clock ∧ x = T.gen n ∧ r₀ ≤ r₁ ∧
+        frame y then
       some ⟨x, y, T.correct x y, r₁ - r₀ + 2 * π.allowance⟩
     else none
   | _ => none
+
+/-- A record of the attempt that ends where the controller ended it, on the worker's failure to
+become ready, take the input or deliver a complete reply. -/
+def failedRecord (T : Task) (a : Attempt) (os : List Obs) : Bool :=
+  match os, os.getLast? with
+  | .issue n :: .bind d :: _, some (.fail _) =>
+    n == a.nonce && d == a.artifact &&
+      match next T os.dropLast with
+      | .ready | .disclose _ | .receive => true
+      | _ => false
+  | _, _ => false
 
 /-- What the run actually did: its input, reply and the cost from disclosure to delivery. -/
 def ideal (T : Task) (w : World) : Option Measurement :=
@@ -159,9 +257,10 @@ inductive Verdict | accepted | candidateFailed | infrastructureInvalid
 def Measurement.passes (π : Policy) (m : Measurement) : Bool := m.correct && decide (m.charge ≤ π.budget)
 
 /-- Only `accepted` may produce a positive reward. -/
-def verdict (π : Policy) : Option Measurement → Verdict
+def grade (T : Task) (π : Policy) (a : Attempt) (os : List Obs) : Verdict :=
+  match check T π a os with
   | some m => if m.passes π then .accepted else .candidateFailed
-  | none => .infrastructureInvalid
+  | none => if failedRecord T a os then .candidateFailed else .infrastructureInvalid
 
 /-! ## Invariants of reachable runs -/
 
@@ -172,12 +271,24 @@ structure Inv (w : World) : Prop where
   delivered : ∀ t y, (t, Obs.receive y) ∈ w.log → w.delivered = some (t, y)
 
 theorem next_disclose {T : Task} {os : List Obs} {x : Bytes} (h : next T os = .disclose x) :
-    ∃ n d c r, os = [.issue n, .bind d, .start c r] := by
+    ∃ n d c t, os = [.issue n, .bind d, .ready, .start c t] := by
   unfold next at h; split at h <;> simp_all
 
 theorem next_receive {T : Task} {os : List Obs} (h : next T os = .receive) :
-    ∃ n d c r x, os = [.issue n, .bind d, .start c r, .disclose x] := by
+    ∃ n d c t x, os = [.issue n, .bind d, .ready, .start c t, .disclose x] := by
   unfold next at h; split at h <;> simp_all
+
+theorem advance_disclose {T : Task} {os : List Obs} {r : Result} {x : Bytes}
+    (h : advance T os r = .disclose x) : ∃ n d c t, os = [.issue n, .bind d, .ready, .start c t] := by
+  cases hn : next T os <;> cases r <;> simp only [advance, hn, reduceCtorEq] at h
+  all_goals first | exact next_disclose hn | (split at h <;> cases h)
+
+theorem advance_receive {T : Task} {os : List Obs} {r : Result} {y : Bytes}
+    (h : advance T os r = .receive y) : ∃ n d c t x, os = [.issue n, .bind d, .ready, .start c t, .disclose x] := by
+  cases hn : next T os <;> cases r <;> simp only [advance, hn, reduceCtorEq] at h
+  split at h
+  · exact next_receive hn
+  · cases h
 
 theorem mem_obs {w : World} {t : Nat} {o : Obs} (h : (t, o) ∈ w.log) : o ∈ w.obs :=
   List.mem_map.2 ⟨_, h, rfl⟩
@@ -208,37 +319,43 @@ theorem inv_record {w : World} (hw : Inv w) (o : Obs) (hd : ∀ x, o ≠ .disclo
     · exact hw.delivered t y h
     · exact absurd h.symm (hr y)
 
+theorem inv_perform {T : Task} {w : World} (hw : Inv w) (r : Result) : Inv (w.perform T r) := by
+  unfold World.perform
+  split
+  · rename_i x hx
+    obtain ⟨n, d, c, t, hos⟩ := advance_disclose hx
+    refine ⟨(record_times hw _).1, (record_times hw _).2, fun t x' h => ?_, fun t y h => ?_⟩
+    · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
+      rcases h with h | ⟨rfl, h⟩
+      · have := mem_obs h; simp [hos] at this
+      · cases h; rfl
+    · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
+      rcases h with h | ⟨-, h⟩
+      · exact hw.delivered t y h
+      · cases h
+  · rename_i y hy
+    obtain ⟨n, d, c, t, x, hos⟩ := advance_receive hy
+    refine ⟨(record_times hw _).1, (record_times hw _).2, fun t x' h => ?_, fun t y' h => ?_⟩
+    · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
+      rcases h with h | ⟨-, h⟩
+      · exact hw.disclosed t x' h
+      · cases h
+    · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
+      rcases h with h | ⟨rfl, h⟩
+      · have := mem_obs h; simp [hos] at this
+      · cases h; rfl
+  · rename_i hd hr
+    exact inv_record hw _ (fun x h => hd x h) (fun y h => hr y h)
+
 theorem inv_reachable {T : Task} {w : World} (h : Reachable T w) : Inv w := by
   induction h with
   | init t => exact ⟨by simp, by simp, by simp, by simp⟩
-  | @step w _ _ hs ih =>
+  | step _ hs ih =>
     cases hs with
     | worker a =>
       cases a <;> exact ⟨ih.sorted, fun p hp => by simp [World.act]; have := ih.past p hp; omega,
         ih.disclosed, ih.delivered⟩
-    | disclose x hn =>
-      obtain ⟨n, d, c, r, hos⟩ := next_disclose hn
-      refine ⟨(record_times ih _).1, (record_times ih _).2, fun t x' h => ?_, fun t y h => ?_⟩
-      · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
-        rcases h with h | ⟨rfl, h⟩
-        · have := mem_obs h; simp [hos] at this
-        · cases h; rfl
-      · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
-        rcases h with h | ⟨-, h⟩
-        · exact ih.delivered t y h
-        · cases h
-    | receive hn =>
-      obtain ⟨n, d, c, r, x, hos⟩ := next_receive hn
-      refine ⟨(record_times ih _).1, (record_times ih _).2, fun t x' h => ?_, fun t y h => ?_⟩
-      · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
-        rcases h with h | ⟨-, h⟩
-        · exact ih.disclosed t x' h
-        · cases h
-      · simp only [World.record, List.mem_append, List.mem_singleton, Prod.mk.injEq] at h
-        rcases h with h | ⟨rfl, h⟩
-        · have := mem_obs h; simp [hos] at this
-        · cases h; rfl
-    | _ => exact inv_record ih _ (by simp) (by simp)
+    | ctrl r => exact inv_perform ih r
 
 /-! ## Soundness -/
 
@@ -248,37 +365,38 @@ theorem worker_preserves_authority (w : World) (a : WorkerAct) :
     (w.act a).log = w.log ∧ (w.act a).disclosed = w.disclosed ∧ (w.act a).delivered = w.delivered := by
   cases a <;> exact ⟨rfl, rfl, rfl⟩
 
-/-- Consequently no worker action, a self-reported time included, changes what the checker sees. -/
-theorem check_ignores_worker (T : Task) (π : Policy) (a : Attempt) (w : World) (act : WorkerAct) :
-    check T π a (w.act act).obs = check T π a w.obs := by
+/-- Consequently no worker action, a self-reported time included, changes the grade. -/
+theorem grade_ignores_worker (T : Task) (π : Policy) (a : Attempt) (w : World) (act : WorkerAct) :
+    grade T π a (w.act act).obs = grade T π a w.obs := by
   simp [World.obs, (worker_preserves_authority w act).1]
 
 /-- An accepted record pins down the run: the attempt's nonce, artifact and clock, the disclosed
-input and the exact reply delivered, and clock readings bracketing disclosure and delivery. -/
+input, the exact and complete reply delivered, and clock readings bracketing disclosure and
+delivery. -/
 theorem receipt_refines_execution {T : Task} {π : Policy} {a : Attempt} {w : World} {m : Measurement}
     (hr : Reachable T w) (hc : check T π a w.obs = some m) :
-    ∃ t₀ t₁ t₂ t₃ t₄ t₅ t₆ r₀ r₁,
-      w.log = [(t₀, .issue a.nonce), (t₁, .bind a.artifact), (t₂, .start a.clock r₀),
-        (t₃, .disclose m.input), (t₄, .receive m.reply), (t₅, .stop a.clock r₁), (t₆, .seal true)] ∧
-      w.disclosed = some (t₃, m.input) ∧ w.delivered = some (t₄, m.reply) ∧
-      t₂ ≤ t₃ ∧ t₄ ≤ t₅ ∧ m.input = T.gen a.nonce ∧ m.correct = T.correct m.input m.reply ∧
+    ∃ t₀ t₁ t₂ t₃ t₄ t₅ t₆ t₇ r₀ r₁,
+      w.log = [(t₀, .issue a.nonce), (t₁, .bind a.artifact), (t₂, .ready), (t₃, .start a.clock r₀),
+        (t₄, .disclose m.input), (t₅, .receive m.reply), (t₆, .stop a.clock r₁), (t₇, .seal true)] ∧
+      w.disclosed = some (t₄, m.input) ∧ w.delivered = some (t₅, m.reply) ∧ frame m.reply = true ∧
+      t₃ ≤ t₄ ∧ t₅ ≤ t₆ ∧ m.input = T.gen a.nonce ∧ m.correct = T.correct m.input m.reply ∧
       r₀ ≤ r₁ ∧ m.charge = r₁ - r₀ + 2 * π.allowance := by
   have hi := inv_reachable hr
   unfold World.obs at hc
   match hl : w.log, hc with
-  | [(t₀, .issue n), (t₁, .bind d), (t₂, .start c r₀), (t₃, .disclose x), (t₄, .receive y),
-      (t₅, .stop c' r₁), (t₆, .seal true)], hc =>
+  | [(t₀, .issue n), (t₁, .bind d), (t₂, .ready), (t₃, .start c r₀), (t₄, .disclose x),
+      (t₅, .receive y), (t₆, .stop c' r₁), (t₇, .seal true)], hc =>
     simp only [List.map_cons, List.map_nil, check] at hc
     split at hc
     · rename_i h
-      obtain ⟨rfl, rfl, rfl, rfl, rfl, h⟩ := h
+      obtain ⟨rfl, rfl, rfl, rfl, rfl, h, hf⟩ := h
       cases hc
       have hs := hi.sorted
       simp only [hl, List.map_cons, List.map_nil, List.pairwise_cons, List.mem_cons,
         List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hs
-      exact ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, r₀, r₁, rfl,
-        hi.disclosed t₃ _ (by simp [hl]), hi.delivered t₄ _ (by simp [hl]),
-        hs.2.2.1.1, hs.2.2.2.2.1.1, rfl, rfl, h, rfl⟩
+      exact ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, t₇, r₀, r₁, rfl,
+        hi.disclosed t₄ _ (by simp [hl]), hi.delivered t₅ _ (by simp [hl]),
+        hf, hs.2.2.2.1.1, hs.2.2.2.2.2.1.1, rfl, rfl, h, rfl⟩
     · cases hc
 
 /-- For an accepted record, the actual cost from disclosure to delivery is at most the charge. -/
@@ -286,11 +404,11 @@ theorem accepted_charge_bounds_cost {T : Task} {π : Policy} {a : Attempt} {w : 
     {m : Measurement} (hr : Reachable T w) (hc : check T π a w.obs = some m)
     (hclock : ClockLaw a.clock π.allowance w) :
     ∃ i, ideal T w = some i ∧ m.Covers i := by
-  obtain ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, r₀, r₁, hl, hd, hv, h23, h45, -, hcor, hr01, hch⟩ :=
+  obtain ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, t₇, r₀, r₁, hl, hd, hv, -, h34, h56, -, hcor, hr01, hch⟩ :=
     receipt_refines_execution hr hc
-  have c₀ := hclock t₂ r₀ (.inl (by simp [hl]))
-  have c₁ := hclock t₅ r₁ (.inr (by simp [hl]))
-  refine ⟨⟨m.input, m.reply, T.correct m.input m.reply, t₄ - t₃⟩, by simp [ideal, hd, hv], rfl, rfl,
+  have c₀ := hclock t₃ r₀ (.inl (by simp [hl]))
+  have c₁ := hclock t₆ r₁ (.inr (by simp [hl]))
+  refine ⟨⟨m.input, m.reply, T.correct m.input m.reply, t₅ - t₄⟩, by simp [ideal, hd, hv], rfl, rfl,
     hcor, ?_⟩
   simp only [hch]
   omega
@@ -347,21 +465,22 @@ theorem certified_score_le_ideal {T : Task} {π : Policy} {S : List Measurement 
     exact ⟨is, h, hS ms is hcov⟩
   · cases hc
 
-/-- Every case correct and within the deadline `B`. -/
+/-- At least one case, and every case correct and within the deadline `B`. -/
 def allPass (B : Nat) (ms : List Measurement) : Nat :=
-  if ms.all (fun m => m.correct && decide (m.charge ≤ B)) then 1 else 0
+  if ms ≠ [] ∧ ms.all (fun m => m.correct && decide (m.charge ≤ B)) then 1 else 0
 
 theorem allPass_antitone (B : Nat) : ScoreAntitone (allPass B) := by
   intro ms is h
-  suffices ms.all (fun m => m.correct && decide (m.charge ≤ B)) →
-      is.all (fun m => m.correct && decide (m.charge ≤ B)) by
+  suffices (ms ≠ [] → is ≠ []) ∧ (ms.all (fun m => m.correct && decide (m.charge ≤ B)) →
+      is.all (fun m => m.correct && decide (m.charge ≤ B))) by
     unfold allPass; split <;> split <;> simp_all
   induction h with
   | nil => simp
   | cons hc _ ih =>
     obtain ⟨-, -, hcor, hle⟩ := hc
-    simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at *
-    exact fun ⟨⟨h₁, h₂⟩, h₃⟩ => ⟨⟨hcor ▸ h₁, by omega⟩, ih h₃⟩
+    refine ⟨fun _ => List.cons_ne_nil _ _, ?_⟩
+    simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq]
+    exact fun ⟨⟨h₁, h₂⟩, h₃⟩ => ⟨⟨hcor ▸ h₁, by omega⟩, ih.2 h₃⟩
 
 /-- Product of charges, a charge below one tick counting as one tick. -/
 def chargeProd : List Measurement → Nat
@@ -398,30 +517,43 @@ theorem geoPass_antitone (p q : Nat) (bs : List Nat) : ScoreAntitone (geoPass p 
 
 /-! ## Completeness -/
 
+/-- Evaluates the controller and the world along a concrete run. -/
+local macro "run_ok" : tactic =>
+  `(tactic| simp [World.perform, advance, next, World.record, World.obs, World.act, *])
+
 /-- The record of a compliant run. -/
 def compliantLog (T : Task) (a : Attempt) (y : Bytes) (r₀ r₁ : Nat) : List Obs :=
-  [.issue a.nonce, .bind a.artifact, .start a.clock r₀, .disclose (T.gen a.nonce), .receive y,
-    .stop a.clock r₁, .seal true]
+  [.issue a.nonce, .bind a.artifact, .ready, .start a.clock r₀, .disclose (T.gen a.nonce),
+    .receive y, .stop a.clock r₁, .seal true]
 
 /-- A compliant record with a correct reply within budget is accepted. -/
 theorem honest_receipt_accepted (T : Task) (π : Policy) (a : Attempt) (y : Bytes) (r₀ r₁ : Nat)
-    (hy : T.correct (T.gen a.nonce) y = true) (h01 : r₀ ≤ r₁)
+    (hy : T.correct (T.gen a.nonce) y = true) (hf : frame y = true) (h01 : r₀ ≤ r₁)
     (hB : r₁ - r₀ + 2 * π.allowance ≤ π.budget) :
-    verdict π (check T π a (compliantLog T a y r₀ r₁)) = .accepted := by
-  simp [compliantLog, check, verdict, Measurement.passes, hy, h01, hB]
+    grade T π a (compliantLog T a y r₀ r₁) = .accepted := by
+  simp [compliantLog, grade, check, Measurement.passes, hy, hf, h01, hB]
 
-/-- Compliant runs exist: starting at `t`, the worker reports `msg`, writes `y` and takes `d`
-ticks. The clock law holds with no allowance, and the actual cost is `d`. -/
-theorem compliant_reachable (T : Task) (a : Attempt) (y msg : Bytes) (t d : Nat) :
+/-- Compliant runs exist: starting at `t`, the worker reports `msg`, writes the complete reply `y`
+and takes `d` ticks. The clock law holds with no allowance, and the actual cost is `d`. -/
+theorem compliant_reachable (T : Task) (a : Attempt) (y msg : Bytes) (t d : Nat)
+    (hy : frame y = true) :
     ∃ w, Reachable T w ∧ w.obs = compliantLog T a y t (t + d) ∧ w.diag = [msg] ∧
       ClockLaw a.clock 0 w ∧ ideal T w = some ⟨T.gen a.nonce, y, T.correct (T.gen a.nonce) y, d⟩ := by
-  have h := (((((((((((Reachable.init (T := T) t).step (.issue a.nonce rfl)).step
-    (.bind a.artifact rfl)).step (.start a.clock t rfl)).step (.disclose _ rfl)).step
-    (.worker (.report msg))).step (.worker (.write y))).step (.worker (.wait d))).step
-    (.receive rfl)).step (.stop a.clock (t + d) rfl)).step (.seal rfl))
-  refine ⟨_, h, rfl, rfl, fun t' r hm => ?_, by simp [ideal, World.record, World.act]⟩
-  simp [World.record, World.act] at hm
-  omega
+  have h₁ := (Reachable.init (T := T) t).step (.ctrl (.value a.nonce) (by run_ok) (by simp))
+  have h₂ := h₁.step (.ctrl (.value a.artifact) (by run_ok) (by simp))
+  have h₃ := h₂.step (.ctrl .done (by run_ok) (by simp))
+  have h₄ := h₃.step (.ctrl (.reading a.clock t) (by run_ok) (by simp))
+  have h₅ := (((h₄.step (.ctrl .done (by run_ok) (by simp))).step (.worker (.report msg))).step
+    (.worker (.write y))).step (.worker (.wait d))
+  have h₆ := h₅.step (.ctrl (.reply y) (by run_ok) (by run_ok))
+  have h₇ := h₆.step (.ctrl (.reading a.clock (t + d)) (by run_ok) (by simp))
+  have h := h₇.step (.ctrl .done (by run_ok) (by simp))
+  refine ⟨_, h, ?_, ?_, fun t' r hm => ?_, ?_⟩
+  · simp [World.perform, advance, next, World.record, World.obs, World.act, hy, compliantLog]
+  · run_ok
+  · simp [World.perform, advance, next, World.record, World.obs, World.act, hy] at hm
+    omega
+  · simp [World.perform, advance, next, World.record, World.obs, World.act, hy, ideal]
 
 /-! ## Wire format
 
@@ -503,11 +635,14 @@ def Obs.encode : Obs → Bytes
   | .disclose x => line [ascii "disclose", encHex x]
   | .receive y => line [ascii "receive", encHex y]
   | .stop c r => line [ascii "stop", c, encDec r]
+  | .ready => line [ascii "ready"]
+  | .fail why => line [ascii "fail", why]
   | .seal ok => line [ascii "seal", ascii (if ok then "ok" else "abort")]
 
 def encodeBundle (os : List Obs) : Bytes := line [magic, ascii "bundle"] ++ (os.map Obs.encode).flatten
 
 def Obs.parse : List Bytes → Option Obs
+  | [k] => if k = ascii "ready" then some .ready else none
   | [k, v] =>
     if k = ascii "issue" then .issue <$> decHex v
     else if k = ascii "bind" then .bind <$> decHex v
@@ -515,6 +650,7 @@ def Obs.parse : List Bytes → Option Obs
     else if k = ascii "receive" then .receive <$> decHex v
     else if k = ascii "seal" ∧ v = ascii "ok" then some (.seal true)
     else if k = ascii "seal" ∧ v = ascii "abort" then some (.seal false)
+    else if k = ascii "fail" ∧ safe v then some (.fail v)
     else none
   | [k, c, v] =>
     if k = ascii "start" ∧ safe c then .start c <$> parseDec v
@@ -565,7 +701,7 @@ def verifyBytes (p a b : Bytes) : Verdict × Option Measurement :=
   match decodePolicy p, decodeAttempt a, decodeBundle b with
   | some π, some att, some os =>
     match taskOf π.task with
-    | some T => (verdict π (check T π att os), check T π att os)
+    | some T => (grade T π att os, check T π att os)
     | none => (.infrastructureInvalid, none)
   | _, _, _ => (.infrastructureInvalid, none)
 
@@ -582,7 +718,32 @@ theorem verifyBytes_sound {p a b : Bytes} {m : Measurement} {π : Policy} {att :
   by_cases hpass : m.passes π = true
   · simp only [Measurement.passes, Bool.and_eq_true, decide_eq_true_eq] at hpass
     exact ⟨i, hi, hcov.2.2.1 ▸ hpass.1, Nat.le_trans hcov.2.2.2 hpass.2, hcov⟩
-  · simp [verdict, hm, hpass] at hv
+  · simp [grade, hm, hpass] at hv
+
+/-! ## The live controller's interface -/
+
+def Effect.encode : Effect → Bytes
+  | .issue => line [ascii "issue"]
+  | .bind => line [ascii "bind"]
+  | .ready => line [ascii "ready"]
+  | .start => line [ascii "start"]
+  | .disclose x => line [ascii "disclose", encHex x]
+  | .receive => line [ascii "receive"]
+  | .stop => line [ascii "stop"]
+  | .seal => line [ascii "seal"]
+  | .halt => line [ascii "halt"]
+
+/-- One line from the platform. Anything unexpected is `broken`, which aborts. -/
+def Result.parse : List Bytes → Result
+  | [k] => if k = ascii "done" then .done else .broken
+  | [k, v] =>
+    if k = ascii "value" then ((decHex v).map .value).getD .broken
+    else if k = ascii "reply" then ((decHex v).map .reply).getD .broken
+    else if k = ascii "failed" ∧ safe v then .failed v
+    else .broken
+  | [k, c, t] =>
+    if k = ascii "reading" ∧ safe c then ((parseDec t).map (.reading c)).getD .broken else .broken
+  | _ => .broken
 
 /-! ## The worked example
 
@@ -598,12 +759,16 @@ example : factor.gen exampleAttempt.nonce = ascii "7308987\n" := by decide +kern
 theorem worked_example (msg : Bytes) :
     ∃ late onTime, Reachable factor late ∧ Reachable factor onTime ∧
       late.diag = [msg] ∧ onTime.diag = [msg] ∧
-      verdict examplePolicy (check factor examplePolicy exampleAttempt late.obs) = .candidateFailed ∧
-      verdict examplePolicy (check factor examplePolicy exampleAttempt onTime.obs) = .accepted := by
-  obtain ⟨late, hl, hlo, hld, -⟩ := compliant_reachable factor exampleAttempt exampleReply msg 0 2300000
-  obtain ⟨onTime, ho, hoo, hod, -⟩ := compliant_reachable factor exampleAttempt exampleReply msg 0 1900000
+      grade factor examplePolicy exampleAttempt late.obs = .candidateFailed ∧
+      grade factor examplePolicy exampleAttempt onTime.obs = .accepted := by
+  obtain ⟨late, hl, hlo, hld, -⟩ :=
+    compliant_reachable factor exampleAttempt exampleReply msg 0 2300000 (by decide)
+  obtain ⟨onTime, ho, hoo, hod, -⟩ :=
+    compliant_reachable factor exampleAttempt exampleReply msg 0 1900000 (by decide)
   exact ⟨late, onTime, hl, ho, hld, hod, by rw [hlo]; decide +kernel, by rw [hoo]; decide +kernel⟩
 
+#print axioms advance_needs_completion
+#print axioms driven_reachable
 #print axioms worker_preserves_authority
 #print axioms receipt_refines_execution
 #print axioms accepted_charge_bounds_cost
@@ -628,19 +793,32 @@ def verdictName : Verdict → String
   | .candidateFailed => "candidate_failed"
   | .infrastructureInvalid => "infrastructure_invalid"
 
+
+/-- Runs `drive` live. It asks the platform for one effect at a time on stdout and reads the
+result from stdin. -/
+partial def driveIO (T : Task) (os : List Obs) : IO (List Obs) := do
+  if next T os = .halt then return os
+  let out ← IO.getStdout
+  out.putStr (str (next T os).encode)
+  out.flush
+  let l := ascii (← (← IO.getStdin).getLine)
+  let l := if l.getLast? = some 10 then l.dropLast else l
+  driveIO T (os ++ [advance T os (Result.parse (l.splitOn 32))])
+
 end Receipt
 
 open Receipt in
 /-- `receipt POLICY ATTEMPT BUNDLE` prints the verdict of `verifyBytes` as one JSON line.
-`receipt gen POLICY ATTEMPT` prints the attempt's challenge in hex. -/
+`receipt drive POLICY` runs the controller against the platform on stdin and stdout, then prints
+`bundle <hex>`. -/
 def main : List String → IO UInt32
-  | ["gen", p, a] => do
-    match decodePolicy (← readBytes p), decodeAttempt (← readBytes a) with
-    | some π, some att =>
-      match taskOf π.task with
-      | some T => IO.println (str (encHex (T.gen att.nonce))); return 0
-      | none => IO.eprintln "unknown task"; return 1
-    | _, _ => IO.eprintln "policy or attempt does not decode"; return 1
+  | ["drive", p] => do
+    match (decodePolicy (← readBytes p)).bind (taskOf ·.task) with
+    | some T =>
+      let os ← driveIO T []
+      IO.println s!"bundle {str (encHex (encodeBundle os))}"
+      return 0
+    | none => IO.eprintln "the policy does not decode or names an unknown task"; return 1
   | [p, a, b] => do
     let (p, a, b) := (← readBytes p, ← readBytes a, ← readBytes b)
     let (v, m) := verifyBytes p a b
@@ -653,6 +831,9 @@ def main : List String → IO UInt32
     let att := match decodeAttempt a with
       | some a => s!"\"nonce\":\"{str (encHex a.nonce)}\",\"artifact\":\"{str (encHex a.artifact)}\",\"clock\":\"{str a.clock}\""
       | none => "\"nonce\":null,\"artifact\":null,\"clock\":null"
-    IO.println s!"\{\"verdict\":\"{verdictName v}\",\"bundle_decoded\":{(decodeBundle b).isSome},{π},{att},{m}}"
+    let failure := match (decodeBundle b).bind List.getLast? with
+      | some (.fail why) => s!"\"{str why}\""
+      | _ => "null"
+    IO.println s!"\{\"verdict\":\"{verdictName v}\",\"bundle_decoded\":{(decodeBundle b).isSome},\"failure\":{failure},{π},{att},{m}}"
     return 0
-  | _ => do IO.eprintln "usage: receipt POLICY ATTEMPT BUNDLE | receipt gen POLICY ATTEMPT"; return 2
+  | _ => do IO.eprintln "usage: receipt POLICY ATTEMPT BUNDLE | receipt drive POLICY"; return 2

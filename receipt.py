@@ -4,13 +4,15 @@
   receipt.py record POLICY SUBMISSION OUT            run SUBMISSION once, write OUT/{attempt,bundle,bundle.sig}
   receipt.py verify POLICY ATTEMPT BUNDLE SIG TRUST  offline verdict, without the submission
   receipt.py prove POLICY ATTEMPT BUNDLE             kernel-check the verdict, and the soundness theorem if accepted
-  receipt.py demo                                    record, verify and prove the three fixture submissions
+  receipt.py demo                                    record, verify and prove every fixture and failure mode
   receipt.py check                                   checker verdicts on edited copies of the sample bundle
 
-lean/Receipt.lean makes every decision. This script reads the clock, moves bytes, signs, checks
-signatures and renders the per-run Lean statement. It never imports submitted code.
+lean/Receipt.lean makes every decision. `receipt drive` asks for one effect at a time, and this script
+performs it and reports what happened. It also signs, checks signatures and renders the per-run Lean
+statement. It never imports submitted code.
 """
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -31,7 +33,7 @@ TRUST = KEY.with_name("monitor.pub.pem")
 MAGIC = b"rl-rsi-receipt/1"
 MAX_FRAME = 256
 SETUP_SECONDS = 10
-WORKER_UID = 61234
+WORKER_UIDS = range(61234, 61234 + 64)
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 if sys.platform == "linux":
@@ -52,22 +54,24 @@ def line(*words):
     return b" ".join(words) + b"\n"
 
 
-def lean(*args, input=None):
-    return subprocess.run([EXE, *map(str, args)], input=input, check=True, capture_output=True).stdout.decode()
+def lean(*args):
+    return subprocess.run([EXE, *map(str, args)], check=True, capture_output=True).stdout.decode()
 
 
 def read_frame(fd, seconds, one_byte=False):
-    """Bytes up to and including a newline, MAX_FRAME bytes, end of file or the timeout."""
+    """The bytes through the first newline, and why reading ended: frame, eof, limit or timeout."""
     deadline, buf = time.monotonic() + seconds, b""
-    while not buf.endswith(b"\n") and len(buf) < MAX_FRAME:
+    while b"\n" not in buf:
+        if len(buf) >= MAX_FRAME:
+            return buf, b"limit"
         left = deadline - time.monotonic()
         if left <= 0 or not select.select([fd], [], [], left)[0]:
-            break
+            return buf, b"timeout"
         chunk = os.read(fd, 1 if one_byte else MAX_FRAME - len(buf))
         if not chunk:
-            break
+            return buf, b"eof"
         buf += chunk
-    return buf
+    return buf[:buf.index(b"\n") + 1], b"frame"
 
 
 def sign(data):
@@ -84,65 +88,111 @@ def sign(data):
                               capture_output=True, check=True).stdout
 
 
-def isolated(work, cmd):
-    """The worker may not touch the monitor's files or key, see or signal other processes, or use the network."""
+def scrub(uid):
+    """End every process of UID, atomically with respect to fork, then delete its files."""
+    subprocess.run(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", sys.executable, "-Ic",
+                    "import os, signal\ntry: os.kill(-1, signal.SIGKILL)\nexcept ProcessLookupError: pass"])
+    subprocess.run(["find", "/tmp", "/var/tmp", "/dev/shm", "-xdev", "-user", str(uid), "-delete"],
+                   stderr=subprocess.DEVNULL)
+
+
+@contextlib.contextmanager
+def sandbox(work):
+    """The command prefix that keeps a worker in WORK, away from the network, the monitor's files and key, and
+    other processes. On Linux the worker gets a uid no concurrent attempt holds, so cleanup touches only it."""
     if sys.platform == "darwin":
         work = os.path.realpath(work)
-        return ["sandbox-exec", "-p",
-                f'(version 1)(allow default)(deny network*)(deny process-info* (target others))'
-                f'(deny signal (target others))(deny file-read* file-write* (subpath "{Path.home()}"))'
-                f'(deny file-write*)(allow file-write* (subpath "{work}") (literal "/dev/null"))', *cmd]
-    if sys.platform == "linux" and os.geteuid() == 0:
-        os.chown(work, WORKER_UID, WORKER_UID)
-        return ["unshare", "--net", "setpriv", f"--reuid={WORKER_UID}", f"--regid={WORKER_UID}", "--clear-groups",
-                *cmd]
-    raise SystemExit("record: cannot isolate the worker here; run on macOS, or as root on Linux")
+        yield ["sandbox-exec", "-p",
+               f'(version 1)(allow default)(deny network*)(deny process-info* (target others))'
+               f'(deny signal (target others))(deny file-read* file-write* (subpath "{Path.home()}"))'
+               f'(deny file-write*)(allow file-write* (subpath "{work}") (literal "/dev/null"))']
+        return
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise SystemExit("record: cannot isolate the worker here; run on macOS, or as root on Linux")
+    for uid in WORKER_UIDS:
+        with open(f"/run/rl-rsi-worker-{uid}.lock", "w") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            scrub(uid)
+            os.chown(work, uid, uid)
+            try:
+                yield ["unshare", "--net", "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups"]
+            finally:
+                scrub(uid)
+            return
+    raise SystemExit("record: every worker uid is leased")
 
 
 def stop_worker(worker):
     with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: EPERM once only zombies remain
         os.killpg(worker.pid, signal.SIGKILL)
     worker.wait()
-    if sys.platform == "linux":  # the uid is the monitor's: end its strays and delete its files
-        subprocess.run(["pkill", "-KILL", "-U", str(WORKER_UID)])
-        subprocess.run(["find", "/tmp", "/var/tmp", "/dev/shm", "-xdev", "-user", str(WORKER_UID), "-delete"],
-                       stderr=subprocess.DEVNULL)
 
 
 def record(policy, submission, out):
-    """The attempt and challenge stay in memory until the worker is gone."""
+    """Answers each request of the Lean controller with what happened, then signs the record it emits. The
+    attempt stays in memory until the worker is gone."""
     budget_seconds = int(Path(policy).read_bytes().split()[3]) / 1e9
     artifact = Path(submission).read_bytes()
     digest = hashlib.sha256(artifact).hexdigest().encode()
     nonce = os.urandom(16).hex().encode()
     clock = clock_id()
-    attempt = line(MAGIC, b"attempt", nonce, digest, clock)
-    challenge = bytes.fromhex(lean("gen", policy, "/dev/stdin", input=attempt))
     out = Path(out)
     out.mkdir(parents=True)
-    obs, sealed = [line(b"issue", nonce)], b"abort"
-    with tempfile.TemporaryDirectory() as work, open(out / "worker.stderr", "wb") as stderr:
-        (Path(work) / "submission.py").write_bytes(artifact)
-        worker = subprocess.Popen(isolated(work, [sys.executable, "-I", "submission.py"]), cwd=work, env={},
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
+    ctrl = subprocess.Popen([EXE, "drive", policy], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    request, worker = [], None
+    with tempfile.TemporaryDirectory() as work, sandbox(work) as prefix, open(out / "worker.stderr", "wb") as stderr:
+
+        def perform(effect, arg=b""):
+            nonlocal worker
+            if effect == b"issue":
+                return b"value " + nonce
+            if effect == b"bind":
+                (Path(work) / "submission.py").write_bytes(artifact)
+                worker = subprocess.Popen([*prefix, sys.executable, "-I", "submission.py"], cwd=work, env={},
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                                          start_new_session=True)
+                return b"value " + digest
+            if effect == b"ready":
+                got, why = read_frame(worker.stdout.fileno(), SETUP_SECONDS, one_byte=True)
+                return b"done" if got == b"ready\n" else b"failed ready-" + (b"mismatch" if why == b"frame" else why)
+            if effect in (b"start", b"stop"):
+                return b"reading %s %d" % (clock, time.clock_gettime_ns(CLOCK))
+            if effect == b"disclose":
+                data = bytes.fromhex(arg.decode())
+                try:
+                    while data:
+                        data = data[os.write(worker.stdin.fileno(), data):]
+                except BrokenPipeError:
+                    return b"failed input"
+                return b"done"
+            if effect == b"receive":
+                got, why = read_frame(worker.stdout.fileno(), 1 + 2 * budget_seconds)
+                return b"reply " + got.hex().encode() if why == b"frame" else b"failed reply-" + why
+            if effect == b"seal":
+                return b"done"
+            raise ValueError(f"unknown request {effect!r}")
+
         try:
-            obs.append(line(b"bind", digest))
-            read_frame(worker.stdout.fileno(), SETUP_SECONDS, one_byte=True)
-            t0 = time.clock_gettime_ns(CLOCK)
-            with contextlib.suppress(BrokenPipeError):
-                os.write(worker.stdin.fileno(), challenge)
-            reply = read_frame(worker.stdout.fileno(), 1 + 2 * budget_seconds)
-            t1 = time.clock_gettime_ns(CLOCK)
-            obs += [line(b"start", clock, str(t0).encode()), line(b"disclose", challenge.hex().encode()),
-                    line(b"receive", reply.hex().encode()), line(b"stop", clock, str(t1).encode())]
-            sealed = b"ok"
-        except BaseException as e:
-            print(f"infrastructure failure, sealing as abort: {e!r}", file=sys.stderr)
+            while (request := ctrl.stdout.readline().split()) and request[0] != b"bundle":
+                try:
+                    result = perform(*request)
+                except BaseException as e:
+                    print(f"platform failure, the controller will abort: {e!r}", file=sys.stderr)
+                    result = b"broken"
+                ctrl.stdin.write(result + b"\n")
+                ctrl.stdin.flush()
         finally:
-            stop_worker(worker)
-    bundle = line(MAGIC, b"bundle") + b"".join(obs) + line(b"seal", sealed)
+            if worker:
+                stop_worker(worker)
+    ctrl.wait()
+    if not request:
+        raise SystemExit("record: the controller exited without emitting a record")
+    bundle = bytes.fromhex(request[1].decode())
     sig = sign(bundle)
-    (out / "attempt").write_bytes(attempt)
+    (out / "attempt").write_bytes(line(MAGIC, b"attempt", nonce, digest, clock))
     (out / "bundle").write_bytes(bundle)
     (out / "bundle.sig").write_bytes(sig)
     print(out)
@@ -164,6 +214,7 @@ def verify(policy, attempt, bundle, sig, trust):
         "claim": (f"ticks of clock {checked['clock']} from first disclosure of the input to receipt of the "
                   f"complete reply <= charge <= budget, and the reply is correct for task {checked['task']}")
         if verdict == "accepted" else None,
+        "failure": checked["failure"],
         "charge": checked["charge"], "budget": checked["budget"], "allowance": checked["allowance"],
         "unit": "clock ticks",
         "case": {k: checked[k] for k in ("task", "nonce", "artifact", "clock")},
@@ -173,10 +224,11 @@ def verify(policy, attempt, bundle, sig, trust):
                     "Lean verifyBytes (compiled)": checked["verdict"],
                     "bundle canonical": checked["bundle_decoded"]},
         "platform_premises": [
-            "Reachable: the monitor followed the controller in lean/Receipt.lean (Step)",
+            "Reachable: the monitor followed the controller in lean/Receipt.lean (Step); `receipt drive` runs it",
             "decodeBundle bundle = some w.obs: only the monitor holds the signing key and it signs its own record",
             "ClockLaw: every reading on the attempt's clock is within the allowance of the true time",
             "bind: the artifact digest is SHA-256 of the bytes the worker ran",
+            "results: `done`, `reply` and `failed` report what the I/O actually did",
             "isolation: before disclosure the worker learns nothing about the nonce, and it cannot reach the key,"
             " the monitor's files or other processes",
         ],
@@ -222,7 +274,7 @@ def prove(policy, attempt, bundle):
                 f"    decodeBundle bundle = some w.obs ∧ ClockLaw {lean_bytes(clock)} {c['allowance']} w := by\n"
                 f"  refine ⟨_, rfl, ?_⟩\n"
                 f"  obtain ⟨w, hr, ho, -, hcl, -⟩ := compliant_reachable _ {att}\n"
-                f"    {lean_bytes(bytes.fromhex(c['reply']))} [] {t0} {t1 - t0}\n"
+                f"    {lean_bytes(bytes.fromhex(c['reply']))} [] {t0} {t1 - t0} (by decide +kernel)\n"
                 f"  exact ⟨w, hr, by rw [ho]; decide +kernel, fun t r h => by have := hcl t r h; omega⟩\n"
                 f"#print axioms satisfiable\n")
     out = Path(bundle).with_name("Run.lean")
@@ -243,28 +295,36 @@ def prove(policy, attempt, bundle):
 def check():
     sample, policy = ROOT / "fixtures/factor/sample", ROOT / "fixtures/factor/policy"
     lines = (sample / "bundle").read_text().splitlines(keepends=True)
-    _, _, start, _, receive, stop, seal = lines[1:]
+    _, _, _, start, _, receive, stop, seal = lines[1:]
     clock, t0, t1 = start.split()[1], int(start.split()[2]), int(stop.split()[2])
     _, _, _, budget, allowance = policy.read_text().split()
     edge = t0 + int(budget) - 2 * int(allowance)
-    at = lambda i, new: "".join(lines[:i] + [new] + lines[i + 1:])
-    invalid = "infrastructure_invalid"
+    at = lambda i, new, ls=lines: "".join(ls[:i] + [new] + ls[i + 1:])
+    failed, invalid = "candidate_failed", "infrastructure_invalid"
     cases = [
         ("sample", "".join(lines), "accepted"),
-        ("wrong reply", at(5, f"receive {b'2 2\n'.hex()}\n"), "candidate_failed"),
-        ("charge equals budget", at(6, f"stop {clock} {edge}\n"), "accepted"),
-        ("one tick over budget", at(6, f"stop {clock} {edge + 1}\n"), "candidate_failed"),
-        ("reversed readings", at(6, f"stop {clock} {t0 - 1}\n"), invalid),
-        ("stop on another clock", at(6, f"stop other-clock {t1}\n"), invalid),
+        ("wrong reply", at(6, f"receive {b'2 2\n'.hex()}\n"), failed),
+        ("charge equals budget", at(7, f"stop {clock} {edge}\n"), "accepted"),
+        ("one tick over budget", at(7, f"stop {clock} {edge + 1}\n"), failed),
+        ("reversed readings", at(7, f"stop {clock} {t0 - 1}\n"), invalid),
+        ("stop on another clock", at(7, f"stop other-clock {t1}\n"), invalid),
         ("another attempt's nonce", at(1, f"issue {'00' * 16}\n"), invalid),
         ("another artifact", at(2, f"bind {'00' * 32}\n"), invalid),
-        ("another input", at(4, f"disclose {b'15\n'.hex()}\n"), invalid),
+        ("never ready", "".join(lines[:3] + lines[4:]), invalid),
+        ("another input", at(5, f"disclose {b'15\n'.hex()}\n"), invalid),
+        ("reply without newline", at(6, f"receive {receive.split()[1][:-2]}\n"), invalid),
         ("unsealed", "".join(lines[:-1]), invalid),
-        ("aborted", at(7, "seal abort\n"), invalid),
-        ("reply received twice", "".join(lines[:6] + [receive] + lines[6:]), invalid),
-        ("uppercase hex", at(5, "receive " + receive.split()[1].upper() + "\n"), invalid),
-        ("leading zero", at(6, f"stop {clock} 0{t1}\n"), invalid),
-        ("trailing space", at(7, seal[:-1] + " \n"), invalid),
+        ("aborted", at(8, "seal abort\n"), invalid),
+        ("reply received twice", "".join(lines[:7] + [receive] + lines[7:]), invalid),
+        ("failed to become ready", "".join(lines[:3]) + "fail ready-eof\n", failed),
+        ("failed to take input", "".join(lines[:5]) + "fail input\n", failed),
+        ("failed to reply", "".join(lines[:6]) + "fail reply-timeout\n", failed),
+        ("failure after the reply", "".join(lines[:8]) + "fail reply-eof\n", invalid),
+        ("failure of another nonce", at(1, f"issue {'00' * 16}\n", lines[:3] + ["fail input\n"]), invalid),
+        ("quote in failure reason", "".join(lines[:3]) + 'fail a"b\n', invalid),
+        ("uppercase hex", at(6, "receive " + receive.split()[1].upper() + "\n"), invalid),
+        ("leading zero", at(7, f"stop {clock} 0{t1}\n"), invalid),
+        ("trailing space", at(8, seal[:-1] + " \n"), invalid),
         ("no final newline", "".join(lines)[:-1], invalid),
     ]
     failures = 0
@@ -273,43 +333,81 @@ def check():
             (Path(d) / "bundle").write_text(text)
             got = json.loads(lean(policy, sample / "attempt", Path(d) / "bundle"))["verdict"]
             failures += got != expected
-            print(f"{'ok ' if got == expected else 'BAD'} {name:24} {got}")
-        (Path(d) / "bundle").write_text(at(6, f"stop {clock} {t1 - 1}\n"))
+            print(f"{'ok ' if got == expected else 'BAD'} {name:25} {got}")
+        (Path(d) / "bundle").write_text(at(7, f"stop {clock} {t1 - 1}\n"))
         got = verify(policy, sample / "attempt", Path(d) / "bundle", sample / "bundle.sig",
                      ROOT / "fixtures/factor/trust.pem")["verdict"]
         failures += got != invalid
-        print(f"{'ok ' if got == invalid else 'BAD'} {'signature mismatch':24} {got}")
+        print(f"{'ok ' if got == invalid else 'BAD'} {'signature mismatch':25} {got}")
         forged = (sample / "attempt").read_text().replace(clock, 'x","verdict":"accepted","z":"')
         (Path(d) / "attempt").write_text(forged)
         got = verify(policy, Path(d) / "attempt", sample / "bundle", sample / "bundle.sig",
                      ROOT / "fixtures/factor/trust.pem")
         failures += got["reward"] != 0
-        print(f"{'ok ' if got['reward'] == 0 else 'BAD'} {'quote in attempt clock':24} {got['verdict']}")
+        print(f"{'ok ' if got['reward'] == 0 else 'BAD'} {'quote in attempt clock':25} {got['verdict']}")
     return failures == 0
 
 
 def demo():
+    """Records every case below while a slow honest job overlaps them, then verifies and kernel-checks each
+    receipt. Fails unless every verdict, failure and kernel check is as expected and the jobs overlapped."""
+    fixtures = ROOT / "fixtures/factor"
+    honest = (fixtures / "honest.py").read_text()
+    cases = {  # name: (submission, verdict, failure)
+        "honest": (honest, "accepted", None),
+        "late": ((fixtures / "late.py").read_text(), "candidate_failed", None),
+        "wrong": ((fixtures / "wrong.py").read_text(), "candidate_failed", None),
+        "crash": ("raise SystemExit(1)\n", "candidate_failed", "ready-eof"),
+        "early": ("import os, time\nos.close(0)\nprint('ready', flush=True)\ntime.sleep(5)\n",
+                  "candidate_failed", "input"),
+        "partial": ("import sys\nprint('ready', flush=True)\nsys.stdin.readline()\nprint(7, end='', flush=True)\n",
+                    "candidate_failed", "reply-eof"),
+        "silent": ("import sys, time\nprint('ready', flush=True)\nsys.stdin.readline()\ntime.sleep(5)\n",
+                   "candidate_failed", "reply-timeout"),
+        "flood": ("import sys\nprint('ready', flush=True)\nsys.stdin.readline()\nprint('7' * 300, flush=True)\n",
+                  "candidate_failed", "reply-limit"),
+        "overlap": ("import os, time\nmark = f'/tmp/rl-rsi-overlap-{os.getpid()}'\ntry:\n    open(mark, 'w').close()\n"
+                    "except OSError:\n    mark = os.path.abspath('mark')\n    open(mark, 'w').close()\ntime.sleep(3)\n"
+                    "assert os.path.exists(mark), 'another attempt deleted this file'\n" + honest, "accepted", None),
+    }
     base = ROOT / "runs/receipts" / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    policy = ROOT / "fixtures/factor/policy"
-    me = [sys.executable, __file__]
-    for name in ("honest", "late", "wrong"):
+    base.mkdir(parents=True)
+    policy, me = ROOT / "fixtures/factor/policy", [sys.executable, __file__]
+    for name, (source, _, _) in cases.items():
+        (base / f"{name}.py").write_text(source)
+    record_ = lambda name: [*me, "record", policy, base / f"{name}.py", base / name]
+    slow = subprocess.Popen(record_("overlap"), stdout=subprocess.DEVNULL)
+    time.sleep(0.5)
+    overlapped = 0
+    for name in cases:
+        if name != "overlap":
+            subprocess.run(record_(name), check=True, capture_output=True)
+            overlapped += slow.poll() is None
+    if slow.wait():
+        raise SystemExit("demo: recording the overlapping job failed")
+    proving = {name: subprocess.Popen([*me, "prove", policy, base / name / "attempt", base / name / "bundle"],
+                                      stdout=subprocess.PIPE, text=True) for name in cases}
+    bad = 0
+    for name, (_, verdict, failure) in cases.items():
         out = base / name
-        subprocess.run([*me, "record", policy, ROOT / f"fixtures/factor/{name}.py", out], check=True,
-                       capture_output=True)
-        v = json.loads(subprocess.run([*me, "verify", policy, out / "attempt", out / "bundle", out / "bundle.sig",
-                                       TRUST], check=True, capture_output=True, text=True).stdout)
-        k = json.loads(subprocess.run([*me, "prove", policy, out / "attempt", out / "bundle"],
-                                      capture_output=True, text=True).stdout)
-        report = (out / "worker.stderr").read_text().strip() or "-"
-        print(f"{name:7} {v['verdict']:17} charge {v['charge']:>9} ns of {v['budget']}  correct {v['correct']}  "
-              f"kernel {k['kernel_checked']}  worker says {report}  {out}")
+        v = verify(policy, out / "attempt", out / "bundle", out / "bundle.sig", TRUST)
+        k = json.loads(proving[name].communicate()[0])
+        ok = (v["verdict"], v["failure"]) == (verdict, failure) and k["kernel_checked"]
+        bad += not ok
+        report = (out / "worker.stderr").read_text().strip().splitlines()[-1:] or ["-"]
+        print(f"{'ok ' if ok else 'BAD'} {name:8} {v['verdict']:17} {v['failure'] or '-':14} "
+              f"charge {v['charge'] or '-':>9} of {v['budget']} ns  kernel {k['kernel_checked']}  "
+              f"worker says {report[0][:40]}")
+    print(f"{'ok ' if overlapped else 'BAD'} overlap  {overlapped} of {len(cases) - 1} attempts finished and were "
+          f"cleaned up while the overlap job ran  {base}")
+    return bad == 0 and overlapped > 0
 
 
 if __name__ == "__main__":
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "verify":
         print(json.dumps(verify(*args), indent=1))
-    elif cmd in ("prove", "check"):
-        sys.exit(0 if {"prove": prove, "check": check}[cmd](*args) else 1)
+    elif cmd in ("prove", "check", "demo"):
+        sys.exit(0 if {"prove": prove, "check": check, "demo": demo}[cmd](*args) else 1)
     else:
-        {"record": record, "demo": demo}[cmd](*args)
+        record(*args)
