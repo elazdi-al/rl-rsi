@@ -8,3 +8,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: for d in tasks/*/; do (cd "$d" && sha256sum -c incident.sha256); done
+
+  receipts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: cd lean && lake exe cache get && (lake build > build.log 2>&1 || (cat build.log; exit 1)) && grep axioms build.log && ! grep -E "sorryAx|ofReduceBool|trustCompiler" build.log
+      - run: python3 receipt.py check
+      - run: python3 receipt.py verify fixtures/factor/policy fixtures/factor/sample/{attempt,bundle,bundle.sig} fixtures/factor/trust.pem | grep '"verdict": "accepted"'
+      - run: python3 receipt.py prove fixtures/factor/policy fixtures/factor/sample/{attempt,bundle} && git diff --exit-code
+      - run: python3 receipt.py demo
