@@ -1,0 +1,163 @@
+"""Private issuance ledger and independently replayable Ed25519 campaign certificates."""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+import receipt
+from . import monitor
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@contextlib.contextmanager
+def database(root):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.stat().st_mode & 0o077 or root.stat().st_uid != os.geteuid():
+        raise PermissionError("ledger directory must be private and owned by the verifier")
+    db = sqlite3.connect(root / "ledger.sqlite", timeout=30)
+    try:
+        db.execute("""CREATE TABLE IF NOT EXISTS grades (
+            id TEXT PRIMARY KEY, state TEXT NOT NULL, calibration BLOB, plan BLOB,
+            plan_sig BLOB, archive BLOB, archive_sig BLOB)""")
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def keys(root):
+    key, pub = root / "monitor.pem", root / "monitor.pub"
+    with (root / "key.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not key.exists():
+            with tempfile.NamedTemporaryFile(dir=root) as tmp:
+                subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", tmp.name], check=True)
+                os.link(tmp.name, key)
+        if not pub.exists():
+            with tempfile.NamedTemporaryFile(dir=root) as tmp:
+                subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", tmp.name], check=True)
+                os.link(tmp.name, pub)
+    return key, pub
+
+
+def signature(key, kind, data, sig=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        msg = Path(tmp) / "message"
+        msg.write_bytes(b"rl-rsi/harbor/1/" + kind + b"\0" + data)
+        cmd = ["openssl", "pkeyutl", "-rawin", "-inkey", key, "-in", msg]
+        if sig is None:
+            return subprocess.check_output([*cmd, "-sign"])
+        sigfile = Path(tmp) / "signature"
+        sigfile.write_bytes(sig)
+        subprocess.run([*cmd, "-verify", "-pubin", "-sigfile", sigfile], check=True, capture_output=True)
+
+
+def issue(root, grade, image, count=20, threshold=5000):
+    if not grade or not (2 <= count <= 64 and threshold >= 1):
+        raise ValueError("expected grade ID, 2–64 cases and positive speed threshold")
+    # A crash retains the reservation. Reusing the ID can never redraw a calibration.
+    with database(root) as db:
+        db.execute("INSERT INTO grades(id,state) VALUES (?, 'calibrating')", (grade,))
+    keys(root)
+    runtime, ref = monitor.calibration(image, count)
+    if len(ref["cases"]) != count:
+        raise ValueError("incomplete reference campaign")
+    plan = dict(schema="vf2-wire/1", campaign=grade, runtime=runtime, threshold=threshold,
+                allowance=1000, **ref)
+    with database(root) as db:
+        db.execute("UPDATE grades SET state='issued', calibration=? WHERE id=? AND state='calibrating'",
+                   (encode(plan), grade))
+
+
+def replay(plan, psig, archive, asig, pub, expected_digest):
+    if digest(plan) != expected_digest:
+        raise ValueError("wrong independently issued manifest")
+    signature(pub, b"plan", plan, psig)
+    signature(pub, b"archive", archive, asig)
+    with tempfile.TemporaryDirectory() as tmp:
+        p, a = Path(tmp) / "plan", Path(tmp) / "archive"
+        p.write_bytes(plan)
+        a.write_bytes(archive)
+        verdict = receipt.lean("campaign-grade", p, a)
+        if verdict not in ("0\n", "1\n"):
+            raise ValueError("invalid Lean verdict")
+        return int(verdict)
+
+
+def measure(root, grade, consumer, package):
+    with database(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        key, pub = keys(root)
+        row = db.execute("SELECT state,calibration,plan,plan_sig,archive,archive_sig FROM grades WHERE id=?",
+                         (grade,)).fetchone()
+        if not row:
+            raise ValueError("unknown grade")
+        state, calibration, p, psig, archive, asig = row
+        if state == "complete":
+            prior = json.loads(p)
+            if prior["artifact"] != digest(package) or prior["consumer"] != consumer:
+                raise ValueError("grade already bound to a different trial or artifact")
+            return replay(p, psig, archive, asig, pub, digest(p)), True
+        if state != "issued":
+            raise ValueError("grade is spent or incomplete")
+        plan = dict(json.loads(calibration), consumer=consumer, artifact=digest(package),
+                    clock=receipt.clock_id().decode())
+        p = encode(plan)
+        psig = signature(key, b"plan", p)
+        db.execute("UPDATE grades SET state='running', plan=?, plan_sig=? WHERE id=?", (p, psig, grade))
+    # Commit the whole schedule and artifact before candidate execution. Interrupted grades cannot retry.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "plan"
+        path.write_bytes(p)
+        results = [monitor.trial(plan, path, case, package) for case in plan["cases"]]
+        probe = Path(tmp) / "probe"
+        probe.write_bytes(encode(dict(plan=plan, trials=results, otherTests=True)))
+        verdict = receipt.lean("campaign-grade", path, probe)
+        if verdict not in ("0\n", "1\n"):
+            raise ValueError("invalid timing verdict")
+    # No signed payout exists here. Only the original observer can finish this reservation.
+    with database(root) as db:
+        db.execute("UPDATE grades SET state='measured', archive=? WHERE id=? AND state='running'",
+                   (encode(results), grade))
+    return int(verdict), False
+
+
+def finish(root, grade, consumer, other_tests):
+    with database(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT plan,plan_sig,archive FROM grades WHERE id=? AND state='measured'",
+                         (grade,)).fetchone()
+        if not row or json.loads(row[0])["consumer"] != consumer:
+            raise ValueError("no matching measured campaign")
+        p, psig, trials = row
+        key, pub = keys(root)
+        archive = encode(dict(plan=json.loads(p), trials=json.loads(trials), otherTests=other_tests))
+        asig = signature(key, b"archive", archive)
+        verdict = replay(p, psig, archive, asig, pub, digest(p))
+        db.execute("UPDATE grades SET state='complete', archive=?, archive_sig=? WHERE id=?",
+                   (archive, asig, grade))
+        return verdict
+
+
+def export(root, grade, dest):
+    with database(root) as db:
+        row = db.execute("SELECT plan,plan_sig,archive,archive_sig FROM grades WHERE id=? AND state='complete'",
+                         (grade,)).fetchone()
+    if not row:
+        raise ValueError("no complete campaign")
+    dest.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for name, data in zip(("plan", "plan.sig", "archive", "archive.sig"), row):
+        (dest / name).write_bytes(data)
+    return digest(row[0])

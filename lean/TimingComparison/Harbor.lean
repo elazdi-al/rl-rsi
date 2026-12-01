@@ -15,6 +15,7 @@ structure Case where
 structure Plan where
   schema : String
   campaign : String
+  consumer : String
   artifact : String
   runtime : String
   clock : String
