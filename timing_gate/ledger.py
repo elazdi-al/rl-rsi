@@ -21,6 +21,12 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def checker_source():
+    sources = ["lean-toolchain", "Receipt.lean", "TimingComparison.lean", "TimingComparison/Harbor.lean",
+               "ReceiptCLI.lean"]
+    return digest(encode({name: digest((receipt.LEAN / name).read_bytes()) for name in sources}))
+
+
 @contextlib.contextmanager
 def database(root):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -52,6 +58,48 @@ def keys(root):
     return key, pub
 
 
+@contextlib.contextmanager
+def ownership(root, grade):
+    with database(root):
+        pass
+    with (root / (digest(grade.encode()) + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def reserve(root, grade, consumer):
+    with database(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT state,plan FROM grades WHERE id=?", (grade,)).fetchone()
+        if not row:
+            raise ValueError("unknown grade")
+        if row[0] == "complete" and json.loads(row[1])["consumer"] == consumer:
+            return
+        if row[0] != "issued":
+            raise ValueError("grade already consumed")
+        db.execute("UPDATE grades SET state='claiming', plan=? WHERE id=?", (encode({"consumer": consumer}), grade))
+
+
+def close_interrupted(root, grade, consumer):
+    """Called under the grade lease. There is no new draw or candidate execution."""
+    with database(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT plan,state,calibration FROM grades WHERE id=? AND state IN ('claiming','running','measured')",
+                         (grade,)).fetchone()
+        if not row or json.loads(row[0])["consumer"] != consumer:
+            return
+        plan = json.loads(row[0])
+        key, _ = keys(root)
+        if row[1] == "claiming":
+            plan = dict(json.loads(row[2]), consumer=consumer, artifact="missing", clock="unobserved")
+            p = encode(plan)
+            db.execute("UPDATE grades SET plan=?, plan_sig=? WHERE id=?", (p, signature(key, b"plan", p), grade))
+        archive = encode(dict(plan=plan, trials=[], otherTests=False))
+        sig = signature(key, b"archive", archive)
+        db.execute("UPDATE grades SET state='complete', archive=?, archive_sig=? WHERE id=?",
+                   (archive, sig, grade))
+
+
 def signature(key, kind, data, sig=None):
     with tempfile.TemporaryDirectory() as tmp:
         msg = Path(tmp) / "message"
@@ -64,9 +112,9 @@ def signature(key, kind, data, sig=None):
         subprocess.run([*cmd, "-verify", "-pubin", "-sigfile", sigfile], check=True, capture_output=True)
 
 
-def issue(root, grade, image, count=20, threshold=5000):
-    if not grade or not (2 <= count <= 64 and threshold >= 1):
-        raise ValueError("expected grade ID, 2–64 cases and positive speed threshold")
+def issue(root, grade, image, count=20, threshold=5000, denominator=1):
+    if not grade or not (2 <= count <= 64 and threshold >= 1 and denominator >= 1):
+        raise ValueError("expected grade ID, 2–64 cases and positive rational speed threshold")
     # A crash retains the reservation. Reusing the ID can never redraw a calibration.
     with database(root) as db:
         db.execute("INSERT INTO grades(id,state) VALUES (?, 'calibrating')", (grade,))
@@ -74,7 +122,8 @@ def issue(root, grade, image, count=20, threshold=5000):
     runtime, ref = monitor.calibration(image, count)
     if len(ref["cases"]) != count:
         raise ValueError("incomplete reference campaign")
-    plan = dict(schema="vf2-wire/1", campaign=grade, runtime=runtime, threshold=threshold,
+    plan = dict(schema="vf2-wire/1", campaign=grade, runtime=runtime, threshold=threshold, denominator=denominator,
+                checkerSource=checker_source(), checkerBuild=digest(receipt.EXE.read_bytes()),
                 allowance=1000, **ref)
     with database(root) as db:
         db.execute("UPDATE grades SET state='issued', calibration=? WHERE id=? AND state='calibrating'",
@@ -86,6 +135,8 @@ def replay(plan, psig, archive, asig, pub, expected_digest):
         raise ValueError("wrong independently issued manifest")
     signature(pub, b"plan", plan, psig)
     signature(pub, b"archive", archive, asig)
+    if json.loads(plan)["checkerSource"] != checker_source():
+        raise ValueError("incompatible verifier source")
     with tempfile.TemporaryDirectory() as tmp:
         p, a = Path(tmp) / "plan", Path(tmp) / "archive"
         p.write_bytes(plan)
@@ -110,10 +161,12 @@ def measure(root, grade, consumer, package):
             if prior["artifact"] != digest(package) or prior["consumer"] != consumer:
                 raise ValueError("grade already bound to a different trial or artifact")
             return replay(p, psig, archive, asig, pub, digest(p)), True
-        if state != "issued":
+        if state != "claiming" or json.loads(p)["consumer"] != consumer:
             raise ValueError("grade is spent or incomplete")
         plan = dict(json.loads(calibration), consumer=consumer, artifact=digest(package),
                     clock=receipt.clock_id().decode())
+        if plan["checkerSource"] != checker_source() or plan["checkerBuild"] != digest(receipt.EXE.read_bytes()):
+            raise ValueError("checker changed after issuance")
         p = encode(plan)
         psig = signature(key, b"plan", p)
         db.execute("UPDATE grades SET state='running', plan=?, plan_sig=? WHERE id=?", (p, psig, grade))

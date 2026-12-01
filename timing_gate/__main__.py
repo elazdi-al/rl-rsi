@@ -13,6 +13,7 @@ def main():
     issue.add_argument("--image", default="rl-rsi-vf2:1")
     issue.add_argument("--cases", type=int, default=20)
     issue.add_argument("--threshold", type=int, default=5000)
+    issue.add_argument("--denominator", type=int, default=1)
     export = commands.add_parser("export")
     export.add_argument("ledger", type=Path)
     export.add_argument("grade")
@@ -23,7 +24,7 @@ def main():
     verify.add_argument("expected_sha256")
     args = parser.parse_args()
     if args.command == "issue":
-        ledger.issue(args.ledger, args.grade, args.image, args.cases, args.threshold)
+        ledger.issue(args.ledger, args.grade, args.image, args.cases, args.threshold, args.denominator)
     elif args.command == "export":
         print(ledger.export(args.ledger, args.grade, args.destination))
     else:

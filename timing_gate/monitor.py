@@ -1,5 +1,7 @@
 """Host-side monitor for one sealed VF2 package. No submitted module runs on this host."""
 import base64
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -11,11 +13,23 @@ from pathlib import Path
 
 import receipt
 
+METER_LABEL = f"org.rl-rsi.meter-owner={os.getuid()}"
+
+
+@contextlib.contextmanager
+def meter_lease(*, reference):
+    """On this operator host a calibration excludes every managed candidate container."""
+    lockdir = Path.home() / ".config" / "rl-rsi"
+    lockdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (lockdir / "timing-meter.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX if reference else fcntl.LOCK_SH)
+        yield
+
 
 def container(image, name):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError("the runtime must be a local immutable image ID")
-    return ["docker", "run", "--pull=never", "--rm", "--name", name, "--interactive",
+    return ["docker", "run", "--pull=never", "--name", name, "--label", METER_LABEL, "--interactive",
             "--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--pids-limit=48", "--memory=512m", "--cpus=2",
             "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=64m", "--log-driver=none", image]
@@ -24,18 +38,24 @@ def container(image, name):
 def remove_container(name):
     result = subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
     if result.returncode and b"No such container" not in result.stderr:
-        raise RuntimeError("could not confirm timing container cleanup")
+        raise RuntimeError(f"could not confirm timing container cleanup: {result.stderr.decode(errors='replace')}")
 
 
 def calibration(image_tag, count):
     image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", image_tag],
                                     text=True, timeout=30).strip()
     name = "timing-ref-" + secrets.token_hex(12)
-    try:
-        data = subprocess.check_output([*container(image, name), "reference", str(count)], timeout=600)
-        return image, json.loads(data)
-    finally:
-        remove_container(name)
+    with meter_lease(reference=True):
+        # No live owner holds a lease. Reap our orphaned containers after host-process crashes.
+        stale = subprocess.check_output(["docker", "ps", "-aq", "--filter", f"label={METER_LABEL}"],
+                                        text=True, timeout=30).split()
+        for container_id in stale:
+            remove_container(container_id)
+        try:
+            data = subprocess.check_output([*container(image, name), "reference", str(count)], timeout=600)
+            return image, json.loads(data)
+        finally:
+            remove_container(name)
 
 
 def write_pipe(stream, data, seconds):
@@ -57,7 +77,7 @@ def trial(plan, path, case, package):
     name = "timing-worker-" + secrets.token_hex(12)
     args = [*container(plan["runtime"], name), "worker"]
     results = []
-    with subprocess.Popen([receipt.EXE, "campaign-drive", path], stdin=subprocess.PIPE,
+    with meter_lease(reference=False), subprocess.Popen([receipt.EXE, "campaign-drive", path], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as controller:
         worker = None
         try:
