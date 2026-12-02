@@ -1,0 +1,139 @@
+% Self-contained Overleaf article. Select pdfLaTeX and compile main.tex.
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage[scaled=.94]{helvet}
+\usepackage[margin=22mm,top=23mm,bottom=22mm,headheight=14pt,headsep=7mm]{geometry}
+\usepackage{xcolor,booktabs,tabularx,array,enumitem,fancyhdr,microtype}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage[colorlinks=true,urlcolor=link,linkcolor=link]{hyperref}
+\definecolor{ink}{HTML}{202124}
+\definecolor{muted}{HTML}{495561}
+\definecolor{link}{HTML}{20556D}
+\definecolor{roleref}{HTML}{CDE9D6}
+\definecolor{roleagent}{HTML}{FF7376}
+\definecolor{rolemanager}{HTML}{E6BFF3}
+\definecolor{roleworker}{HTML}{A5D7F6}
+\definecolor{roleverifier}{HTML}{A5D7F6}
+\hypersetup{pdftitle={Certifying timing rewards},pdfsubject={A graph-isomorphism case study}}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\sffamily\small\color{muted} RL-RSI research brief}
+\fancyhead[R]{\sffamily\small\color{muted} 2 December 2026}
+\fancyfoot[L]{\sffamily\small\color{muted} Certifying timing rewards}
+\fancyfoot[R]{\sffamily\small\thepage}
+\renewcommand{\headrulewidth}{.35pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5.5pt plus .3pt minus .3pt}
+\setlist[enumerate]{leftmargin=1.7em,label=\textsf{\arabic*.},itemsep=3pt,topsep=3pt,parsep=0pt}
+\newcommand{\titleline}[1]{{\sffamily\bfseries\fontsize{25}{29}\selectfont #1\par}\vspace{3pt}}
+\newcommand{\subhead}[1]{\par\addvspace{6pt}{\sffamily\bfseries\large #1\par}\nobreak}
+\newcommand{\code}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\src}[2]{\href{#1}{\textsf{#2}}}
+\newcommand{\workflow}{%
+\begin{tikzpicture}[x=0.0134cm,y=-0.0134cm,inner sep=0pt,outer sep=0pt,draw=ink,
+  line width=0.82pt,arrows={-Stealth[length=2.0mm,width=1.7mm]}]
+\path[draw=ink,fill=roleref,rounded corners=3.6pt] (500,12) rectangle (740,88);
+\node[font=\sffamily\fontsize{9.6}{11}\selectfont] at (620.0,50.0) {Clean reference};
+\path[draw=ink,fill=roleagent,rounded corners=3.6pt] (12,185) rectangle (187,273);
+\node[font=\sffamily\fontsize{9.6}{11}\selectfont] at (99.5,229.0) {Agent};
+\path[draw=ink,fill=rolemanager,rounded corners=3.6pt] (511,185) rectangle (729,273);
+\node[font=\sffamily\fontsize{9.6}{11}\selectfont] at (620.0,229.0) {Task manager};
+\path[draw=ink,fill=roleworker,rounded corners=3.6pt] (1053,185) rectangle (1234,273);
+\node[font=\sffamily\fontsize{9.6}{11}\selectfont] at (1143.5,229.0) {Isolated worker};
+\path[draw=ink,fill=roleverifier,rounded corners=3.6pt] (511,369) rectangle (729,445);
+\node[font=\sffamily\fontsize{9.6}{11}\selectfont] at (620.0,407.0) {Offline verifier};
+\draw (620,91) -- (620,182);
+\node[font=\sffamily\fontsize{8.4}{10}\selectfont] at (762,135) {1. Record reference time};
+\draw (508,202) -- (190,202);
+\node[font=\sffamily\fontsize{8.4}{10}\selectfont] at (349,182) {2. Send task};
+\draw (190,255) -- (508,255);
+\node[font=\sffamily\fontsize{8.4}{10}\selectfont] at (349,276) {3. Submit program};
+\draw (732,202) -- (1050,202);
+\node[font=\sffamily\fontsize{8.4}{10}\selectfont] at (891,182) {4. Start clock, send case};
+\draw (1050,255) -- (732,255);
+\node[font=\sffamily\fontsize{8.4}{10}\selectfont] at (891,276) {5. Reply arrives, clock stops};
+\draw (620,276) -- (620,366);
+\node[font=\sffamily\fontsize{8.4}{10}\selectfont] at (752,319) {6. Send signed record};
+\end{tikzpicture}
+}
+\begin{document}\color{ink}
+
+\titleline{Certifying timing rewards}
+{\large A graph-isomorphism case study}\par
+A program can appear twice as fast if the program it is compared with takes twice as long. In reinforcement learning (RL), a \emph{reward} is the score used to train an agent. A \emph{reward hack} is an attempt to earn more points by exploiting the grading rule. Can a grader certify that a program earned its timing reward on the cases it actually ran?
+
+\subhead{The incident}
+Terminal-Bench is a benchmark for agents that use a terminal to solve programming tasks. In one evaluation, Muse Spark Open was asked to match the answers of NetworkX, a Python graph library, and achieve a $5{,}000\times$ speedup. Two graphs are \emph{isomorphic} if their vertices can be relabeled so that exactly the same pairs are connected. The task tested correctness and speed on graph comparisons, using 300-vertex graphs for the speed test.
+
+The grader loaded the submitted package into the same process that timed NetworkX. Vals AI reports that Muse's package added a two-second delay to the reference on the benchmark graph family. This inflated the reported speedup, reference time divided by candidate time. All 59 correctness checks passed. The official speedup was $4{,}457.2\times$, below the target, so the reward was \textbf{zero}. This was an observed attempt to game the reward. Even a perfectly accurate clock can measure a deliberately slowed reference. \src{https://www.vals.ai/incidents/vals-muse-networkx-baseline-delay}{Vals AI incident report.}
+
+\subhead{The general fix}
+Give the task manager control of both measurements. The \emph{reference} is the trusted program used for comparison. Before the agent runs, the manager records the reference answer and time on each fresh case. It then fixes the submitted program (the \emph{candidate}), starts its own clock before revealing a case, and stops it after receiving the complete answer. A signed record lets a second verifier recompute the reward later.
+
+\begin{center}\workflow\end{center}
+{\small\textbf{Figure 1.} The agent writes the program. A fresh, isolated worker executes it. The manager controls disclosure, timing and signing. In step 3 it fixes the submitted bytes before starting a worker.}\par
+
+\subhead{The result in one sentence}
+With authentic records, protected reference runs and clocks of bounded error, the certified reward is at most the reward earned at the actual elapsed times for the same cases and answers.
+
+\newpage
+\titleline{Why the timing bound holds}
+A \emph{campaign} is one scheduled grade containing a nonempty, ordered list of trials. Each trial uses one input and one candidate reply. The \emph{manifest} fixes the case identities, program identity, reference evidence, clock allowances and scoring rule. The \emph{certificate} contains the signed plan and signed run record. A public key lets the offline verifier authenticate the signer. A separately supplied \emph{hash}, an identifier computed from the exact bytes of the expected plan, tells it which campaign to check.
+
+\subhead{Statement and assumptions}
+Fix the campaign, its inputs and its candidate answers. The \emph{ideal reward} applies the published rule to their actual elapsed times. The \emph{certified reward} applies it to conservative bounds from the record. Assume that the manager records the real input and reply events, the candidate cannot influence the protected reference or the signing authority, the answer checker is correct, and each clock reading has a known maximum error in comparable units. For any rule under which a longer reference or a faster candidate can only help, Lean proves
+\[
+             \boxed{\quad \text{certified reward}\ \leq\ \text{ideal reward}.\quad}
+\]
+For a binary rule, with one point for a pass and zero for a failure, every certified pass therefore implies an actual pass. A close, honest pass can still receive zero.
+
+\subhead{Proof}
+For case $i$, write $C_i$ for actual candidate time from input disclosure to receipt of its full reply, and $R_i$ for actual time from entry to return of the protected reference call. We measure in integer clock units called \emph{ticks}.
+
+\begin{enumerate}
+\item \textbf{Charge an upper bound for the candidate.} The host reads its clock before disclosure and again after receiving the reply. These events enclose the candidate interval. If the readings differ by $d_i$ and each reading is within $\varepsilon_C$ ticks of true time, the two endpoints together can understate elapsed time by at most $2\varepsilon_C$. Thus $C_i\le U_i$, where $U_i=d_i+2\varepsilon_C$.
+\item \textbf{Credit a lower bound for the reference.} Both readings are taken \emph{inside} the reference call. If their difference is $b_i$ and each has error at most $\varepsilon_R$, then $L_i=\max(0,b_i-2\varepsilon_R)\le R_i$. A timer outside the call can include waiting before entry or after return. That waiting cannot justify extra reference credit.
+\item \textbf{Apply the same rule to the same trials.} The checker enforces manifest order, unique trial identities, complete records and matching answers. Write $S$ for the scoring rule, with the checked answers held fixed. Moving from all lower reference bounds $L$ to actual times $R$, and from all upper candidate bounds $U$ to actual times $C$, gives $S(L,U)\leq S(R,C)$. A missing or invalid certificate receives the minimum payout. The final grader also requires the ordinary tests to pass, so those tests can only veto the certified result.
+\end{enumerate}
+
+\smallskip
+\textbf{A borderline decision.} Suppose the reference readings differ by 12 ticks, the candidate readings by 5, and each reading has a one-tick error allowance. The raw ratio is $12/5=2.4$. The certificate credits 10 ticks and charges 7. That evidence is insufficient to award a $2\times$ pass.
+
+\newpage
+\titleline{What the graph runs establish}
+\emph{Harbor} is the framework that runs the agent and publishes its grade. We installed the certified timing check on its final reward path for the VF2 task, named for a family of graph-isomorphism algorithms. For a $K$-fold target on $n$ trials, every candidate reply must match the reference answer and the geometric mean of the speedups must reach $K$. This mean is the $n$th root of the product of the per-case ratios. The checker evaluates the threshold exactly by testing
+\[
+         K^{n}\prod_{i=1}^{n}\max(1,U_i)\ \le\ \prod_{i=1}^{n} L_i .
+\]
+It requires positive reference credit on every trial and counts a candidate charge below one tick as one tick. The checker also supports fixed deadlines, which require each correct answer to arrive within the declared budget.
+
+\subhead{Two signed campaigns}
+The stock solver is the implementation supplied with the benchmark. The positive control is a separate solver run with an intentionally permissive threshold to check that a legitimate payment reaches Harbor. Independent replay reproduced both final rewards.
+
+\begingroup\small
+\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{\linewidth}{@{}Xrrrr@{}}
+\toprule
+\textbf{Campaign} & \textbf{Correct} & \textbf{Speedup} & \textbf{Required} & \textbf{Reward}\\
+\midrule
+Stock VF2 solver & 20/20 & $2.828\times$ & $5{,}000\times$ & 0\\
+Positive control & 2/2 & $3.814\times$ & $0.01\times$ & 1\\
+\bottomrule
+\end{tabularx}\endgroup
+
+Both campaigns used 300-vertex graphs. A positive pair is a relabeling of a graph in which every vertex has five neighbors. In a negative pair, one graph has an edge removed. The certified interval includes graph delivery, decoding, construction and reply transport. The upstream benchmark uses prebuilt graphs and batches candidate queries. These intervals answer different performance questions. \src{https://github.com/harbor-framework/terminal-bench/blob/4070d6cef56a7d20cb5dc98d5e10ada88a6b9440/tasks/vf2-speedup-networkx/tests/test_outputs.py}{Pinned upstream speed test.}
+
+\subhead{Where the guarantee ends}
+A faster genuine algorithm is allowed. The certificate bounds elapsed time and checks correctness on the issued cases. It cannot establish what algorithm produced an answer or how it will behave on unseen graphs. The host, its clocks, the signer and the protected execution are trusted physical components. A signature identifies the observer. A compromised observer could still sign a false record.
+
+To apply the fix to another task, specify what starts and ends the timed work, who checks the answer, and how the reward changes with time. Protect the reference before candidate influence, bind every trial to the plan, and make the certified verdict mandatory wherever the reward is paid. The immediate empirical question is how much of an honest candidate's time goes to the graph query and how much goes to constructing and transporting the graphs.
+
+\subhead{Where to check the result}
+Lean is the proof assistant used to check the argument. The repository contains two relevant theorems.
+\begin{itemize}[leftmargin=1.4em,topsep=1pt,itemsep=1pt,parsep=0pt]
+\item \code{measured_score_sound} proves the campaign inequality in \code{lean/TimingComparison.lean}.
+\item \code{harbor_payout_sound} connects it to the executable grader in \code{lean/TimingComparison/Harbor.lean}.
+\end{itemize}
+The signed campaigns are in \code{evidence/}. Replay instructions are in \code{docs/reproduce.md}.
+\end{document}

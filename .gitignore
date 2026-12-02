@@ -3,3 +3,4 @@
 runs/
 lean/.lake/
 __pycache__/
+/paper/build/
