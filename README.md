@@ -6,7 +6,7 @@ Can a grader tell whether a submitted program really earned a speedup? This proj
 
 ## The result
 
-On the same issued graph pairs and answers, **the certified reward cannot exceed the reward earned at the actual elapsed times**, provided the monitors, clocks and isolation satisfy their stated assumptions. The grader adds an error allowance to the candidate’s measured interval and subtracts one from the reference interval. Harbor pays only when the timing check and the ordinary tests both pass.
+**If the grader awards the speedup reward, the submitted program really met the speed target on the tested graphs.** The grader must protect the reference, time the right work, and check that the record came from that run. Its clocks must stay within their stated margin of error. Harbor pays only when the timing check and the ordinary tests both pass.
 
 ![The task manager records the reference before the agent runs, times the isolated worker and sends a signed record to an offline verifier.](paper/workflow.svg)
 
