@@ -1,12 +1,14 @@
 # Certifying timing rewards
 
-Can a grader tell whether a submitted program really earned a speedup? This project studies a graph benchmark in which a submission slowed the reference program. We built a Harbor grader that times each side independently and uses Lean to check the reward rule.
+Can a grader tell whether a submitted program earned its timing reward? We proved a general scoring guarantee in Lean and applied it to a Harbor graph benchmark where a submission had slowed the reference program.
 
 **[Read the three-page research brief](paper/brief.pdf)** · [Overleaf source](paper/main.tex) · [Editable workflow diagram](paper/workflow.excalidraw)
 
 ## The result
 
-**If the grader awards the speedup reward, the submitted program really met the speed target on the tested graphs.** The grader must protect the reference, time the right work, and check that the record came from that run. Its clocks must stay within their stated margin of error. Harbor pays only when the timing check and the ordinary tests both pass.
+**If the grader certifies a timing pass, the program met the task’s timing requirement on the cases tested.** The same proof covers any rule where, for the same answers, a faster submission can only help and a slower reference (if used) can only help. Lean checks this property for both fixed deadlines and speedup targets across several cases. For rules that award partial credit, the certified score can never exceed the score earned at the actual times.
+
+The grader must time the intended work, account for clock error, protect any reference, and verify the run record. The Harbor implementation applies the speedup rule to graph isomorphism and pays only when the timing check and the ordinary tests both pass.
 
 ![The task manager records the reference before the agent runs, times the isolated worker and sends a signed record to an offline verifier.](paper/workflow.svg)
 

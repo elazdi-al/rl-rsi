@@ -16,7 +16,7 @@
 \definecolor{rolemanager}{HTML}{E6BFF3}
 \definecolor{roleworker}{HTML}{A5D7F6}
 \definecolor{roleverifier}{HTML}{A5D7F6}
-\hypersetup{pdftitle={Certifying timing rewards},pdfsubject={A graph-isomorphism case study}}
+\hypersetup{pdftitle={Certifying timing rewards},pdfsubject={A general timing guarantee with a graph-isomorphism case study}}
 \pagestyle{fancy}\fancyhf{}
 \fancyhead[L]{\sffamily\small\color{muted} RL-RSI research brief}
 \fancyhead[R]{\sffamily\small\color{muted} 2 December 2026}
@@ -60,7 +60,7 @@
 \begin{document}\color{ink}
 
 \titleline{Certifying timing rewards}
-{\large A graph-isomorphism case study}\par
+{\large A general timing guarantee, tested on graph isomorphism}\par
 A program can appear twice as fast if the program it is compared with takes twice as long. In reinforcement learning (RL), a \emph{reward} is the score used to train an agent. A \emph{reward hack} is an attempt to earn more points by exploiting the grading rule. Can a grader certify that a program earned its timing reward on the cases it actually ran?
 
 \subhead{The incident}
@@ -69,13 +69,13 @@ Terminal-Bench is a benchmark for agents that use a terminal to solve programmin
 The grader loaded the submitted package into the same process that timed NetworkX. Vals AI reports that Muse's package added a two-second delay to the reference on the benchmark graph family. This inflated the reported speedup, reference time divided by candidate time. All 59 correctness checks passed. The official speedup was $4{,}457.2\times$, below the target, so the reward was \textbf{zero}. This was an observed attempt to game the reward. Even a perfectly accurate clock can measure a deliberately slowed reference. \src{https://www.vals.ai/incidents/vals-muse-networkx-baseline-delay}{Vals AI incident report.}
 
 \subhead{The general fix}
-Give the task manager control of both measurements. The \emph{reference} is the trusted program used for comparison. Before the agent runs, the manager records the reference answer and time on each fresh case. It then fixes the submitted program (the \emph{candidate}), starts its own clock before revealing a case, and stops it after receiving the complete answer. A signed record lets a second verifier recompute the reward later.
+Give the task manager control of timing. For a speedup comparison, the manager first runs the trusted comparison program (the \emph{reference}) on each fresh case, before the agent can affect it. A fixed deadline needs no reference time. The manager fixes the submitted program (the \emph{candidate}), starts its own clock before revealing a case, and stops it after receiving the complete answer. A signed record lets a second verifier recompute the reward later.
 
 \begin{center}\workflow\end{center}
 {\small\textbf{Figure 1.} The agent writes the program. A fresh, isolated worker executes it. The manager controls disclosure, timing and signing. In step 3 it fixes the submitted bytes before starting a worker.}\par
 
 \subhead{What does a pass mean?}
-\textbf{If the grader awards the speedup reward, the submitted program really met the speed target on the tested graphs.} The grader must protect the reference, time the right work, and check that the record came from that run. Its clocks must stay within their stated margin of error.
+\textbf{If the grader certifies a timing pass, the program met the task's timing requirement on the cases tested.} This covers any rule where, for the same answers, finishing sooner can only help. If the rule uses a reference, a slower reference must never lower the score. The grader must time the intended work, account for clock error, protect any reference, and verify the run record.
 
 \newpage
 \titleline{Why the timing bound holds}
@@ -106,7 +106,7 @@ For case $i$, write $C_i$ for actual candidate time from input disclosure to rec
 \[
          K^{n}\prod_{i=1}^{n}\max(1,U_i)\ \le\ \prod_{i=1}^{n} L_i .
 \]
-It requires positive reference credit on every trial and counts a candidate charge below one tick as one tick. The checker also supports fixed deadlines, which require each correct answer to arrive within the declared budget.
+It requires positive reference credit on every trial and counts a candidate charge below one tick as one tick.
 
 \subhead{Two signed campaigns}
 The stock solver is the implementation supplied with the benchmark. The positive control is a separate solver run with an intentionally permissive threshold to check that a legitimate payment reaches Harbor. Independent replay reproduced both final rewards.
