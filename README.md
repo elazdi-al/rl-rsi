@@ -17,11 +17,11 @@ Two spent campaigns can be checked from a clean checkout with the built Lean che
 
 ```sh
 python3 -m unittest -v timing_gate.test_ledger
-python3 -m timing_gate verify fixtures/timing-certificates/positive.tar.gz \
-  fixtures/timing-certificates/monitor.pub 78e27b0ace4863df9b98d94dd8232671138d07010dfb313c5fcfb97e9e70af0b
+python3 -m timing_gate verify evidence/positive.tar.gz \
+  evidence/monitor.pub 78e27b0ace4863df9b98d94dd8232671138d07010dfb313c5fcfb97e9e70af0b
 ```
 
-The verification command prints the reward. To check a new export, supply the public key through a trusted channel and the expected manifest digest from the issuer. The included public key belongs to the two release fixtures. [Release commitments](fixtures/timing-certificates/expected.json)
+The verification command prints the reward. To check a new export, supply the public key through a trusted channel and the expected manifest digest from the issuer. The included public key belongs to the two release fixtures. [Release commitments](evidence/expected.json)
 
 ## What happens in a VF2 trial
 
@@ -66,4 +66,4 @@ bash timing_gate/smoke.sh
 
 The factor demo records, verifies and kernel-checks individual deadline receipts on macOS or as root on Linux. The Harbor smoke test runs the positive graph control and asserts its signed reward.
 
-The project began with an incident in which a submission slowed the reference graph library. The reported run passed 59 correctness tests and scored zero at 4,457× against a 5,000× target. In this repository’s earlier replays, the v4.0.0 upstream grader paid a submission that altered its timing observations and v4.1.0 rejected it. Keep the original incident material private. [Incident](tasks/vf2-speedup-networkx/incident.txt) · [Audit](audit.md) · [Research proposal](proposal.pdf) · [Sampling bound](lean/Certified.lean)
+The project began with an incident in which a submission slowed the reference graph library. The reported run passed 59 correctness tests and scored zero at 4,457× against a 5,000× target. In this repository’s earlier replays, the v4.0.0 upstream grader paid a submission that altered its timing observations and v4.1.0 rejected it. Keep the original incident material private. [Incident](tasks/vf2-speedup-networkx/incident.txt) · [Audit](docs/history/audit.md) · [Research proposal](docs/history/proposal.pdf) · [Sampling bound](lean/Certified.lean)

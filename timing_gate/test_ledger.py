@@ -38,7 +38,7 @@ class ReferenceWindow(unittest.TestCase):
 
 class ReleaseCertificates(unittest.TestCase):
     def test_harbor_payouts(self):
-        root = Path(__file__).resolve().parents[1] / "fixtures" / "timing-certificates"
+        root = Path(__file__).resolve().parents[1] / "evidence"
         for name, expected in json.loads((root / "expected.json").read_bytes()).items():
             with self.subTest(name=name):
                 data = evidence_files(root / (name + ".tar.gz"))
