@@ -75,36 +75,76 @@ All 59 correctness checks pass. The official speedup is $4{,}457.2\times$, below
 
 \section{A workflow for certifying timing rewards}
 
-Three things determine the reported speedup. The timing method defines when measurement starts and stops. The reference run supplies the numerator, and the submitted program supplies the denominator. We give a trusted \emph{task manager} control over all three. It keeps the measurement code, the reference program and the submitted program in separate environments. We assume the sandboxes enforce this separation and the manager faithfully records the events it observes.
-
-\textbf{Model.} Fix a nonempty list of test cases and the answers the submission returns. For case $i$, let $R_i$ be the actual elapsed time from entry to return of the protected reference call. Let $C_i$ be the actual elapsed time from disclosure of the case to receipt of the submission's complete answer. Write $R$ and $C$ for the lists of these times. For the fixed cases and answers, let $S(R,C)$ be the reward the published rule assigns to the actual run. We take zero as the minimum reward.
-
 \begin{samepage}
-\textbf{Required guarantee.} Write $P$ for the reward the grader pays. A successful time-based reward hack is a run that earns extra credit through its timing measurements, so that $P>S(R,C)$. We require $P\le S(R,C)$ for every submission. In a pass/fail task, this means that every program awarded a pass meets the timing requirement on the cases tested.\par
+\textbf{Definition 1 (Measured speedup).} Let $i$ be a test case. The timing method $M$ specifies which clock to read and when to start and stop on each side. A hat marks a duration measured by $M$. For a positive measured candidate time, the reported speedup is
+\[
+  \operatorname{speedup}(i;M)
+    = \frac{\widehat t_{\mathrm{ref}}(i;M)}{\widehat t_{\mathrm{cand}}(i;M)} .
+\]
+The numerator measures the reference. The denominator measures the candidate (the submitted program). Changing $M$ can change the ratio even when both programs do the same work.\par
 \end{samepage}
 
-We call a rule \emph{monotone} if, for the same answers, a faster submission can never earn less. For a comparison, we also require that a slower reference can never lower the submission's score. A fixed deadline and a required speedup both have this property. A deadline uses only the submission time.
+\begin{samepage}
+\textbf{Definition 2 (Evaluation model).} Fix $n\ge 1$ cases and the answers the candidate returns. Write $\tau_i(e)$ for the actual time of event $e$ on case $i$. The task scores two actual durations.
+\[
+  \begin{aligned}
+    t_{\mathrm{ref}}(i)  &= \tau_i(\text{reference returns}) - \tau_i(\text{reference call begins}),\\
+    t_{\mathrm{cand}}(i) &= \tau_i(\text{complete reply received}) - \tau_i(\text{case disclosed}).
+  \end{aligned}
+\]
+Write $\mathbf t_{\mathrm{ref}}$ and $\mathbf t_{\mathrm{cand}}$ for the lists of these durations across all cases. The published rule $S$ assigns a nonnegative score to the fixed cases and answers given those two lists.\par
+\end{samepage}
 
-\textbf{Workflow conditions.}
+\begin{samepage}
+\textbf{Definition 3 (Timing guarantee).} Let $P_M$ be the reward the grader pays using method $M$. For every completed run, we require
+\[
+  \underbrace{P_M}_{\text{reward paid}}
+    \;\le\;
+  \underbrace{S(\mathbf t_{\mathrm{ref}},\mathbf t_{\mathrm{cand}})}_{\text{reward earned}} .
+\]
+An incomplete run earns zero. For a pass/fail rule, the inequality says that every certified pass meets the task's timing requirement on the tested cases.\par
+\end{samepage}
+
+\textbf{Scoring assumption.} Write $r,c$ for any lists of reference and candidate times. A rule is \emph{monotone} if, with the cases and answers fixed,
+\[
+  r\le r', \quad c'\le c \qquad\Longrightarrow\qquad S(r,c)\le S(r',c').
+\]
+The time inequalities hold case by case. A faster candidate or a slower reference can only help the candidate's score. A fixed deadline ignores $r$ and also satisfies this condition.
+
+\textbf{Workflow conditions.} The trusted task manager separates the measurement code, reference program and candidate in sandboxes. We assume isolation holds and the manager records events faithfully.
 \begin{enumerate}
-\item \textbf{Measurement and scoring.} The manager fixes the cases, the answer check, the timing boundaries and the reward rule. It keeps each fresh case private until disclosure. It binds the received program to this evaluation. It keeps the clocks and signing key outside the submitted program's reach. The verifier authenticates the signed record, matches it to the expected plan, and applies a trusted correctness check to the answers. Each scheduled case must appear exactly once. Missing, invalid or incomplete evidence earns zero. Other tests can only reduce the payout.
-\item \textbf{Reference time.} For a speedup comparison, the manager runs the reference on each case before the agent can influence it. A trusted observer takes both clock readings \emph{inside} the reference call. This leaves time spent waiting to start the call or waiting after its return out of the reference credit.
-\item \textbf{Submission time.} The manager runs the submitted program in an isolated worker. It reads its own clock, sends the case, receives the complete reply, then reads its clock again. These readings enclose the full interval the task charges to the submission.
+\item \textbf{Measurement and scoring.} The manager fixes $M$, the cases, the answer check and the rule $S$. Only the manager controls its clocks and signing key. It binds the submission to the plan and keeps cases private until disclosure. The verifier authenticates the manager's signed record, checks it against the expected plan, and checks the answers. Each case must appear exactly once. Invalid or missing evidence pays zero. Other tests can only reduce the payout.
+\item \textbf{Reference time.} The manager runs the clean reference before the agent can influence it. The observer takes both readings inside the reference call.
+\item \textbf{Candidate time.} The manager reads its clock, sends the case to the worker, receives the complete reply, then reads its clock again. These readings enclose the candidate's interval.
 \end{enumerate}
 
-\textbf{Theorem.} Under these conditions, if each clock reading is within its stated error bound, the grader satisfies $P\le S(R,C)$ for every monotone rule.
+\textbf{Theorem.} Under these conditions, the manager can enforce the timing guarantee for any monotone rule if it knows the maximum error of each clock reading.
 
-\textit{Proof.} Use the same time unit for both programs. Each endpoint of a timed interval can contribute one clock error. If each reading is within $\varepsilon$ of the true time, the difference between the readings is within $2\varepsilon$ of the true interval.
-
-On case $i$, let $d_i$ be the difference between the manager's two readings and let $\varepsilon_C$ be the error bound for either reading. The true interval between them contains all of $C_i$. The manager therefore charges an upper bound $U_i=d_i+2\varepsilon_C\ge C_i$. Time spent sending the case or waiting to read the clock can only increase this charge.
-
-Let $b_i$ be the difference between the two reference readings, each with error at most $\varepsilon_R$. Here the true interval lies inside the reference call. The manager therefore credits a lower bound $L_i=\max(0,b_i-2\varepsilon_R)\le R_i$. With exact clocks both error allowances are zero. The placement of the readings still matters on both sides.
-
-For a valid record, the verifier pays at most $S(L,U)$ for the same cases and answers. Increasing each reference time from $L_i$ to $R_i$ can only raise or preserve the score. Decreasing each submission time from $U_i$ to $C_i$ can likewise only raise or preserve it. Thus
+\textit{Proof.} Use the same units for both clocks. Let $\Delta$ be the true time between two readings and $\widehat\Delta$ their measured difference. If the errors at the endpoints are $e_0,e_1$, each of magnitude at most $\varepsilon$, then
 \[
-    P \;\le\; S(L,U) \;\le\; S(R,U) \;\le\; S(R,C).
+  |\widehat\Delta-\Delta|=|e_1-e_0|\le 2\varepsilon .
 \]
-If the record fails verification, $P=0$, which also satisfies the inequality. This rules out a false timing pass. A run close to the threshold can still receive zero. \hfill$\square$
+Let $\varepsilon_{\mathrm{ref}}$ and $\varepsilon_{\mathrm{cand}}$ be the respective error bounds per reading. The reference readings lie inside its call, while the candidate readings enclose its work. The verifier uses a lower bound $L_i$ for the reference and an upper bound $U_i$ for the candidate.
+\[
+  \begin{aligned}
+    L_i &= \max\{0,\,\widehat t_{\mathrm{ref}}(i;M)-2\varepsilon_{\mathrm{ref}}\}
+          &&\le t_{\mathrm{ref}}(i),\\
+    U_i &= \widehat t_{\mathrm{cand}}(i;M)+2\varepsilon_{\mathrm{cand}}
+          &&\ge t_{\mathrm{cand}}(i).
+  \end{aligned}
+\]
+Write $L$ and $U$ for the lists of bounds. On a valid record the verifier pays at most $S(L,U)$. Applying monotonicity to the two inequalities gives
+\[
+  P_M \le S(L,U) \le S(\mathbf t_{\mathrm{ref}},\mathbf t_{\mathrm{cand}}).
+\]
+An invalid or missing record pays $P_M=0$, the minimum reward. Hence a certified pass implies a real pass. \hfill$\square$
+
+\textbf{For a speedup target,} the same bounds apply directly to the fraction. With time in ticks and a minimum candidate charge of one tick, each case satisfies
+\[
+  \operatorname{speedup}_{\mathrm{cert}}(i;M)
+    = \frac{L_i}{\max\{1,U_i\}}
+    \;\le\; \frac{t_{\mathrm{ref}}(i)}{\max\{1,t_{\mathrm{cand}}(i)\}} .
+\]
 
 \begin{center}
 \begin{minipage}{\linewidth}
