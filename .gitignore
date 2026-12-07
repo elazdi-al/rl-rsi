@@ -5,4 +5,3 @@ runs/
 __pycache__/
 /paper/build/
 /fixtures/factor/sample/Run.lean
-/docs/history/build/

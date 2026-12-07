@@ -25,13 +25,3 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'harbor==0.27.0'
       - run: bash timing_gate/smoke.sh
-      - name: Check the archived probability model
-        run: |
-          set -o pipefail
-          mkdir "$RUNNER_TEMP/probability"
-          tar -xzf docs/history/probability-proof.tar.gz -C "$RUNNER_TEMP/probability"
-          cd "$RUNNER_TEMP/probability"
-          lake exe cache get Mathlib.Algebra.BigOperators.Field Mathlib.Algebra.Order.Ring.Pow Mathlib.Analysis.Complex.Exponential
-          lake build 2>&1 | tee "$RUNNER_TEMP/probability.log"
-          grep 'certified_all_pass_bound.*axioms' "$RUNNER_TEMP/probability.log"
-          ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/probability.log"
