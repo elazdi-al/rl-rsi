@@ -74,18 +74,32 @@ def read_frame(fd, seconds, one_byte=False):
     return buf[:buf.index(b"\n") + 1], b"frame"
 
 
-def sign(data):
-    if not KEY.exists():
-        KEY.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", KEY], check=True)
-        KEY.chmod(0o600)
-    if not TRUST.exists():
-        subprocess.run(["openssl", "pkey", "-in", KEY, "-pubout", "-out", TRUST], check=True)
-    with tempfile.NamedTemporaryFile() as f:  # openssl signs Ed25519 only from a file
-        f.write(data)
-        f.flush()
-        return subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", KEY, "-in", f.name],
-                              capture_output=True, check=True).stdout
+def keys(root, public_name="monitor.pub"):
+    """Publish complete keys atomically, including on concurrent first use."""
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key, pub = root / "monitor.pem", root / public_name
+    with (root / "key.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for dest, cmd in ((key, ["genpkey", "-algorithm", "ed25519"]),
+                          (pub, ["pkey", "-in", key, "-pubout"])):
+            if not dest.exists():
+                with tempfile.NamedTemporaryFile(dir=root) as tmp:
+                    subprocess.run(["openssl", *cmd, "-out", tmp.name], check=True)
+                    os.link(tmp.name, dest)
+    return key, pub
+
+
+def ed25519(key, data, sig=None):
+    """Sign exact bytes, or raise CalledProcessError if their signature fails."""
+    with tempfile.TemporaryDirectory() as tmp:
+        msg = Path(tmp) / "message"
+        msg.write_bytes(data)
+        cmd = ["openssl", "pkeyutl", "-rawin", "-inkey", key, "-in", msg]
+        if sig is None:
+            return subprocess.check_output([*cmd, "-sign"])
+        signature = Path(tmp) / "signature"
+        signature.write_bytes(sig)
+        subprocess.run([*cmd, "-verify", "-pubin", "-sigfile", signature], check=True, capture_output=True)
 
 
 def scrub(uid):
@@ -191,22 +205,30 @@ def record(policy, submission, out):
     if not request:
         raise SystemExit("record: the controller exited without emitting a record")
     bundle = bytes.fromhex(request[1].decode())
-    sig = sign(bundle)
+    key, _ = keys(KEY.parent, TRUST.name)
+    sig = ed25519(key, bundle)
     (out / "attempt").write_bytes(line(MAGIC, b"attempt", nonce, digest, clock))
     (out / "bundle").write_bytes(bundle)
     (out / "bundle.sig").write_bytes(sig)
     print(out)
 
 
+def check_snapshot(policy, attempt, bundle):
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [Path(tmp) / name for name in ("policy", "attempt", "bundle")]
+        for path, data in zip(paths, (policy, attempt, bundle)):
+            path.write_bytes(data)
+        return json.loads(lean(*paths))
+
+
 def verify(policy, attempt, bundle, sig, trust):
-    names = ("policy", "attempt", "bundle", "bundle.sig", "trust.pem")
-    files = {n: Path(p).read_bytes() for n, p in zip(names, (policy, attempt, bundle, sig, trust))}
-    with tempfile.TemporaryDirectory() as d:
-        for n, b in files.items():
-            (Path(d) / n).write_bytes(b)
-        signed = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", "trust.pem", "-rawin",
-                                 "-in", "bundle", "-sigfile", "bundle.sig"], cwd=d, capture_output=True).returncode == 0
-        checked = json.loads(lean(f"{d}/policy", f"{d}/attempt", f"{d}/bundle"))
+    data = Path(bundle).read_bytes()
+    try:
+        ed25519(trust, data, Path(sig).read_bytes())
+        signed = True
+    except subprocess.CalledProcessError:
+        signed = False
+    checked = check_snapshot(Path(policy).read_bytes(), Path(attempt).read_bytes(), data)
     verdict = checked["verdict"] if signed else "infrastructure_invalid"
     return {
         "verdict": verdict,
@@ -219,7 +241,7 @@ def verify(policy, attempt, bundle, sig, trust):
         "unit": "clock ticks",
         "case": {k: checked[k] for k in ("task", "nonce", "artifact", "clock")},
         "input": checked["input"], "reply": checked["reply"], "correct": checked["correct"],
-        "bundle_sha256": hashlib.sha256(files["bundle"]).hexdigest(),
+        "bundle_sha256": hashlib.sha256(data).hexdigest(),
         "checked": {"signature by trust key (openssl Ed25519)": signed,
                     "Lean verifyBytes (compiled)": checked["verdict"],
                     "bundle canonical": checked["bundle_decoded"]},
@@ -241,10 +263,7 @@ def lean_bytes(b):
 
 def prove(policy, attempt, bundle):
     p, a, b = (Path(f).read_bytes() for f in (policy, attempt, bundle))
-    with tempfile.TemporaryDirectory() as d:
-        for n, data in (("policy", p), ("attempt", a), ("bundle", b)):
-            (Path(d) / n).write_bytes(data)
-        c = json.loads(lean(f"{d}/policy", f"{d}/attempt", f"{d}/bundle"))
+    c = check_snapshot(p, a, b)
     verdict = {"accepted": ".accepted", "candidate_failed": ".candidateFailed",
                "infrastructure_invalid": ".infrastructureInvalid"}[c["verdict"]]
     m = None if c["charge"] is None else (

@@ -12,7 +12,7 @@ from harbor.verifier.verifier import Verifier
 from . import ledger, package
 
 
-class CertifiedVF2(Verifier):
+class CertifiedTiming(Verifier):
     def __init__(self, *, ledger_dir, grade, **kwargs):
         super().__init__(**kwargs)
         self.ledger = Path(ledger_dir).resolve()
@@ -39,7 +39,8 @@ class CertifiedVF2(Verifier):
 
     async def evaluate(self, consumer):
         script = shlex.quote(Path(package.__file__).read_text())
-        result = await self.environment.exec(f"python3 -I -c {script}", timeout_sec=30)
+        module = shlex.quote(ledger.module_for_grade(self.ledger, self.grade))
+        result = await self.environment.exec(f"python3 -I -c {script} {module}", timeout_sec=30)
         raw = (result.stdout or "").strip()
         if result.return_code or len(raw) > 4 * ((package.LIMIT + 2) // 3):
             raise ValueError("missing or oversized submission")
@@ -67,5 +68,8 @@ class CertifiedVF2(Verifier):
             self.publish(0)
             raise
         except Exception:
-            self.logger.exception("Certified VF2 grade failed closed")
+            self.logger.exception("Certified timing grade failed closed")
             return self.publish(0)
+
+
+CertifiedVF2 = CertifiedTiming  # existing Harbor task configurations

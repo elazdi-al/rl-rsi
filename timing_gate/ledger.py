@@ -5,12 +5,16 @@ import hashlib
 import json
 import os
 import sqlite3
-import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
 import receipt
+from receipt import keys
 from . import monitor
+
+
+EVIDENCE_FILES = ("plan", "plan.sig", "archive", "archive.sig")
 
 
 def encode(obj):
@@ -21,10 +25,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def checker_source():
+def checker_source(with_contract=False):
     sources = ["lean-toolchain", "Receipt.lean", "TimingComparison.lean", "TimingComparison/Harbor.lean",
                "ReceiptCLI.lean"]
-    return digest(encode({name: digest((receipt.LEAN / name).read_bytes()) for name in sources}))
+    files = {name: receipt.LEAN / name for name in sources}
+    if with_contract:
+        for name in ("receipt.py", "timing_gate/ledger.py", "timing_gate/monitor.py",
+                     "timing_gate/harbor.py", "timing_gate/package.py"):
+            files[name] = receipt.ROOT / name
+    return digest(encode({name: digest(path.read_bytes()) for name, path in files.items()}))
 
 
 @contextlib.contextmanager
@@ -41,21 +50,6 @@ def database(root):
             yield db
     finally:
         db.close()
-
-
-def keys(root):
-    key, pub = root / "monitor.pem", root / "monitor.pub"
-    with (root / "key.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not key.exists():
-            with tempfile.NamedTemporaryFile(dir=root) as tmp:
-                subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", tmp.name], check=True)
-                os.link(tmp.name, key)
-        if not pub.exists():
-            with tempfile.NamedTemporaryFile(dir=root) as tmp:
-                subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", tmp.name], check=True)
-                os.link(tmp.name, pub)
-    return key, pub
 
 
 @contextlib.contextmanager
@@ -101,50 +95,85 @@ def close_interrupted(root, grade, consumer):
 
 
 def signature(key, kind, data, sig=None):
-    with tempfile.TemporaryDirectory() as tmp:
-        msg = Path(tmp) / "message"
-        msg.write_bytes(b"rl-rsi/harbor/1/" + kind + b"\0" + data)
-        cmd = ["openssl", "pkeyutl", "-rawin", "-inkey", key, "-in", msg]
-        if sig is None:
-            return subprocess.check_output([*cmd, "-sign"])
-        sigfile = Path(tmp) / "signature"
-        sigfile.write_bytes(sig)
-        subprocess.run([*cmd, "-verify", "-pubin", "-sigfile", sigfile], check=True, capture_output=True)
+    return receipt.ed25519(key, b"rl-rsi/harbor/1/" + kind + b"\0" + data, sig)
 
 
-def issue(root, grade, image, count=20, threshold=5000, denominator=1):
+def issue(root, grade, image, count=20, threshold=5000, denominator=1, *, task="vf2", module="fast_networkx",
+          cpus=2, memory_mib=512, hardware="docker-quota"):
+    if hardware != "docker-quota":
+        raise ValueError(f"no trusted observer for hardware policy {hardware!r}")
+    if not all(name.isascii() and name.isidentifier() for name in (task, module)):
+        raise ValueError("expected task and submission module identifiers")
+    contract = dict(task=task, module=module, hardware=hardware, limits=monitor.limits(cpus, memory_mib))
     if not grade or not (2 <= count <= 64 and threshold >= 1 and denominator >= 1):
         raise ValueError("expected grade ID, 2–64 cases and positive rational speed threshold")
     # A crash retains the reservation. Reusing the ID can never redraw a calibration.
     with database(root) as db:
         db.execute("INSERT INTO grades(id,state) VALUES (?, 'calibrating')", (grade,))
     keys(root)
-    runtime, ref = monitor.calibration(image, count)
+    runtime, ref = monitor.calibration(image, count, contract)
     if len(ref["cases"]) != count:
         raise ValueError("incomplete reference campaign")
     plan = dict(schema="vf2-wire/1", campaign=grade, runtime=runtime, threshold=threshold, denominator=denominator,
-                checkerSource=checker_source(), checkerBuild=digest(receipt.EXE.read_bytes()),
-                allowance=1000, **ref)
+                checkerSource=checker_source(with_contract=True), checkerBuild=digest(receipt.EXE.read_bytes()),
+                allowance=1000, contract=contract, **ref)
     with database(root) as db:
         db.execute("UPDATE grades SET state='issued', calibration=? WHERE id=? AND state='calibrating'",
                    (encode(plan), grade))
 
 
-def replay(plan, psig, archive, asig, pub, expected_digest):
+def module_for_grade(root, grade):
+    with database(root) as db:
+        row = db.execute("SELECT calibration FROM grades WHERE id=?", (grade,)).fetchone()
+    if not row or not row[0]:
+        raise ValueError("no issued task")
+    return json.loads(row[0]).get("contract", {}).get("module", "fast_networkx")
+
+
+def resource_match(plan, archive, required):
+    if "contract" not in plan:
+        return required == "elapsed"
+    if required not in ("elapsed", "docker-quota"):
+        return False
+    contract = plan["contract"]
+    if not isinstance(contract, dict) or contract.get("hardware") != "docker-quota":
+        return False
+    limits = contract.get("limits")
+    if (not isinstance(limits, dict) or set(limits) != {"NanoCpus", "Memory"}
+            or not all(type(n) is int and n > 0 for n in limits.values())):
+        return False
+    return (encode(archive.get("plan")) == encode(plan)
+            and encode(plan.get("referenceLimits")) == encode(limits)
+            and encode(archive.get("workerLimits")) == encode([limits] * len(plan["cases"])))
+
+
+def campaign_verdict(plan, archive, required="elapsed"):
+    expected = json.loads(plan.read_bytes())
+    try:
+        record = json.loads(archive.read_bytes())
+    except (ValueError, UnicodeError):
+        return 0
+    if not isinstance(record, dict) or not resource_match(expected, record, required):
+        return 0
+    verdict = receipt.lean("campaign-grade", plan, archive)
+    if verdict not in ("0\n", "1\n"):
+        raise ValueError("invalid Lean verdict")
+    return int(verdict)
+
+
+def replay(plan, psig, archive, asig, pub, expected_digest, required="elapsed"):
     if digest(plan) != expected_digest:
         raise ValueError("wrong independently issued manifest")
     signature(pub, b"plan", plan, psig)
     signature(pub, b"archive", archive, asig)
-    if json.loads(plan)["checkerSource"] != checker_source():
+    issued = json.loads(plan)
+    if issued["checkerSource"] != checker_source("contract" in issued):
         raise ValueError("incompatible verifier source")
     with tempfile.TemporaryDirectory() as tmp:
         p, a = Path(tmp) / "plan", Path(tmp) / "archive"
         p.write_bytes(plan)
         a.write_bytes(archive)
-        verdict = receipt.lean("campaign-grade", p, a)
-        if verdict not in ("0\n", "1\n"):
-            raise ValueError("invalid Lean verdict")
-        return int(verdict)
+        return campaign_verdict(p, a, required)
 
 
 def measure(root, grade, consumer, package):
@@ -165,7 +194,7 @@ def measure(root, grade, consumer, package):
             raise ValueError("grade is spent or incomplete")
         plan = dict(json.loads(calibration), consumer=consumer, artifact=digest(package),
                     clock=receipt.clock_id().decode())
-        if plan["checkerSource"] != checker_source() or plan["checkerBuild"] != digest(receipt.EXE.read_bytes()):
+        if plan["checkerSource"] != checker_source("contract" in plan) or plan["checkerBuild"] != digest(receipt.EXE.read_bytes()):
             raise ValueError("checker changed after issuance")
         p = encode(plan)
         psig = signature(key, b"plan", p)
@@ -174,17 +203,18 @@ def measure(root, grade, consumer, package):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "plan"
         path.write_bytes(p)
-        results = [monitor.trial(plan, path, case, package) for case in plan["cases"]]
+        observations = [monitor.trial(plan, path, case, package) for case in plan["cases"]]
+        measured = dict(trials=[events for events, _ in observations])
+        if "contract" in plan:
+            measured["workerLimits"] = [used for _, used in observations]
         probe = Path(tmp) / "probe"
-        probe.write_bytes(encode(dict(plan=plan, trials=results, otherTests=True)))
-        verdict = receipt.lean("campaign-grade", path, probe)
-        if verdict not in ("0\n", "1\n"):
-            raise ValueError("invalid timing verdict")
+        probe.write_bytes(encode(dict(plan=plan, otherTests=True, **measured)))
+        verdict = campaign_verdict(path, probe)
     # No signed payout exists here. Only the original observer can finish this reservation.
     with database(root) as db:
         db.execute("UPDATE grades SET state='measured', archive=? WHERE id=? AND state='running'",
-                   (encode(results), grade))
-    return int(verdict), False
+                   (encode(measured), grade))
+    return verdict, False
 
 
 def finish(root, grade, consumer, other_tests):
@@ -196,12 +226,27 @@ def finish(root, grade, consumer, other_tests):
             raise ValueError("no matching measured campaign")
         p, psig, trials = row
         key, pub = keys(root)
-        archive = encode(dict(plan=json.loads(p), trials=json.loads(trials), otherTests=other_tests))
+        measured = json.loads(trials)
+        if isinstance(measured, list):  # earlier ledgers stored only the event lists
+            measured = dict(trials=measured)
+        archive = encode(dict(plan=json.loads(p), otherTests=other_tests, **measured))
         asig = signature(key, b"archive", archive)
         verdict = replay(p, psig, archive, asig, pub, digest(p))
         db.execute("UPDATE grades SET state='complete', archive=?, archive_sig=? WHERE id=?",
                    (archive, asig, grade))
         return verdict
+
+
+def evidence_files(path):
+    if path.is_dir():
+        return [(path / name).read_bytes() for name in EVIDENCE_FILES]
+    with tarfile.open(path, "r:gz") as packed:
+        data = {}
+        for item in packed:
+            if item.name not in EVIDENCE_FILES or item.name in data or not item.isfile() or item.size > 8 << 20:
+                raise ValueError("unexpected certificate archive entry")
+            data[item.name] = packed.extractfile(item).read()
+        return [data[name] for name in EVIDENCE_FILES]
 
 
 def export(root, grade, dest):
@@ -210,16 +255,15 @@ def export(root, grade, dest):
                          (grade,)).fetchone()
     if not row:
         raise ValueError("no complete campaign")
-    names = ("plan", "plan.sig", "archive", "archive.sig")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         staged = Path(tmp) / "certificate"
         staged.mkdir(mode=0o700)
-        for name, data in zip(names, row):
+        for name, data in zip(EVIDENCE_FILES, row):
             (staged / name).write_bytes(data)
         try:
             staged.rename(dest)
         except OSError:
-            if not dest.is_dir() or any((dest / name).read_bytes() != data for name, data in zip(names, row)):
+            if not dest.is_dir() or any((dest / name).read_bytes() != data for name, data in zip(EVIDENCE_FILES, row)):
                 raise
     return digest(row[0])

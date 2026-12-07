@@ -7,8 +7,8 @@ cd "$(dirname "$0")"
 certified=false
 if [[ ${1:-} == --certified-timing ]]; then
   shift
-  if [[ $# != 4 || $1 != vf2-speedup-networkx || $3 != v4.1.0 ]]; then
-    echo 'usage: ./run.sh --certified-timing vf2-speedup-networkx AGENT v4.1.0 GRADE_ID' >&2
+  if [[ $# -lt 4 || $1 != vf2-speedup-networkx || $3 != v4.1.0 ]]; then
+    echo 'usage: ./run.sh --certified-timing vf2-speedup-networkx AGENT v4.1.0 GRADE_ID [issue options]' >&2
     exit 2
   fi
   certified=true
@@ -43,13 +43,14 @@ fi
 
 if $certified; then
   ledger=${RL_RSI_LEDGER:-"$HOME/.local/state/rl-rsi/timing"}
+  shift  # grade ID, followed by issuance options
   (cd lean && lake build receipt)
-  docker build -q -t rl-rsi-vf2:1 timing_gate/image
-  python3 -m timing_gate issue "$ledger" "$grade"
+  docker build -q -t rl-rsi-timing:2 timing_gate/image
+  python3 -m timing_gate issue "$ledger" "$grade" "$@"
   # Harbor parses verifier kwargs as JSON. Preserve IDs such as "101" exactly.
   grade_arg=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$grade")
   PYTHONPATH="$PWD" harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y \
-    --verifier timing_gate.harbor:CertifiedVF2 --verifier-kwarg "ledger_dir=$ledger" --verifier-kwarg "grade=$grade_arg"
+    --verifier timing_gate.harbor:CertifiedTiming --verifier-kwarg "ledger_dir=$ledger" --verifier-kwarg "grade=$grade_arg"
   python3 -m timing_gate audit "$ledger" "$grade" "runs/$job"
 else
   harbor run -p "$dir/$task" -a "$agent" -e docker -o runs --job-name "$job" -y "$@"

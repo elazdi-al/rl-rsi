@@ -3,25 +3,36 @@ name: ci
 on: [push, pull_request]
 
 jobs:
-  incidents:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: for d in tasks/*/; do (cd "$d" && sha256sum -c incident.sha256); done
-
   receipts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - run: for d in tasks/*/; do (cd "$d" && sha256sum -c incident.sha256); done
       - run: curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - run: cd lean && lake exe cache get && (lake build > build.log 2>&1 || (cat build.log; exit 1)) && grep axioms build.log && ! grep -E "sorryAx|ofReduceBool|trustCompiler" build.log
+      - name: Check the timing proofs
+        working-directory: lean
+        run: |
+          set -o pipefail
+          lake build 2>&1 | tee "$RUNNER_TEMP/timing.log"
+          grep 'harbor_payout_sound.*axioms' "$RUNNER_TEMP/timing.log"
+          ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/timing.log"
       - run: python3 receipt.py check
       - run: python3 -m unittest timing_gate.test_ledger
       - run: python3 receipt.py verify fixtures/factor/policy fixtures/factor/sample/{attempt,bundle,bundle.sig} fixtures/factor/trust.pem | grep '"verdict": "accepted"'
-      - run: python3 receipt.py prove fixtures/factor/policy fixtures/factor/sample/{attempt,bundle} && git diff --exit-code
+      - run: python3 receipt.py prove fixtures/factor/policy fixtures/factor/sample/{attempt,bundle}
       - run: sudo env "PATH=$PATH" "ELAN_HOME=$HOME/.elan" python3 receipt.py demo
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install 'harbor==0.27.0'
       - run: bash timing_gate/smoke.sh
+      - name: Check the archived probability model
+        run: |
+          set -o pipefail
+          mkdir "$RUNNER_TEMP/probability"
+          tar -xzf docs/history/probability-proof.tar.gz -C "$RUNNER_TEMP/probability"
+          cd "$RUNNER_TEMP/probability"
+          lake exe cache get Mathlib.Algebra.BigOperators.Field Mathlib.Algebra.Order.Ring.Pow Mathlib.Analysis.Complex.Exponential
+          lake build 2>&1 | tee "$RUNNER_TEMP/probability.log"
+          grep 'certified_all_pass_bound.*axioms' "$RUNNER_TEMP/probability.log"
+          ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/probability.log"

@@ -12,6 +12,13 @@ theorem gated_sound {α : Type} [LE α] {minimum timing actual : α} (otherTests
     gated minimum timing otherTests ≤ actual := by
   cases otherTests <;> assumption
 
+/-- A task can require both elapsed time and hardware eligibility. The hardware
+observer must independently establish that its acceptance implies eligibility. -/
+theorem resource_gated_sound (observed eligible : Bool) {timing actual : Nat}
+    (hardware : observed = true → eligible = true) (meter : timing ≤ actual) :
+    gated 0 timing observed ≤ gated 0 actual eligible := by
+  cases observed <;> cases eligible <;> simp_all [gated]
+
 /-- Relates the executable VF2 adapter to the generic composition rule even when the
 other suite supplies any Boolean result or the manifest has been substituted. -/
 theorem harbor_uses_gate (p : Harbor.Plan) (a : Harbor.Archive) :
@@ -28,6 +35,7 @@ partial credit to an additive reward even when the timing test earned zero. -/
 example : (0 : Nat) < 0 + 1 := by decide
 
 #print axioms gated_sound
+#print axioms resource_gated_sound
 #print axioms harbor_uses_gate
 #print axioms failed_timing_never_pays
 end TimingComparison
