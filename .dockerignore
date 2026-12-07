@@ -1,7 +1,7 @@
 *
-!verifier/task_manager.py
+!verifier/python_driver.py
 !proofs/*.lean
 !proofs/CertifiedTiming/*.lean
-!proofs/lakefile.toml
+!proofs/c/*.c
 !proofs/lake-manifest.json
 !proofs/lean-toolchain
