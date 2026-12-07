@@ -1,7 +1,7 @@
 *
-!gate/gate.py
-!lean/*.lean
-!lean/TimingComparison/*.lean
-!lean/lakefile.toml
-!lean/lake-manifest.json
-!lean/lean-toolchain
+!verifier/task_manager.py
+!proofs/*.lean
+!proofs/CertifiedTiming/*.lean
+!proofs/lakefile.toml
+!proofs/lake-manifest.json
+!proofs/lean-toolchain

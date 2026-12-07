@@ -1,0 +1,13 @@
+name = "certified_timing"
+defaultTargets = ["timing-verifier", "CertifiedTiming"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "CertifiedTiming"
+globs = ["CertifiedTiming", "CertifiedTiming.+"]
+
+[[lean_exe]]
+name = "timing-verifier"
+root = "Main"

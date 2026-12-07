@@ -3,16 +3,21 @@ name: ci
 on: [push, pull_request]
 
 jobs:
-  receipts:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none && echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Check the timing proofs
-        working-directory: lean
+      - name: Install Lean toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build Lean 4 proofs and check axioms
+        working-directory: proofs
         run: |
           set -o pipefail
-          lake build 2>&1 | tee "$RUNNER_TEMP/timing.log"
-          grep 'harbor_payout_sound.*axioms' "$RUNNER_TEMP/timing.log"
-          ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/timing.log"
-      - run: bash gate/check.sh
+          lake build 2>&1 | tee "$RUNNER_TEMP/proofs.log"
+          grep 'verifier_sound.*axioms' "$RUNNER_TEMP/proofs.log"
+          ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"
+      - name: Run certified verifier self-test
+        run: bash verifier/test_verifier.sh
