@@ -4,4 +4,3 @@ runs/
 .lake/
 __pycache__/
 /paper/build/
-/fixtures/factor/sample/Run.lean

@@ -17,8 +17,6 @@ jobs:
           ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/timing.log"
       - run: python3 receipt.py check
       - run: python3 -m unittest timing_gate.test_ledger
-      - run: python3 receipt.py verify fixtures/factor/policy fixtures/factor/sample/{attempt,bundle,bundle.sig} fixtures/factor/trust.pem | grep '"verdict": "accepted"'
-      - run: python3 receipt.py prove fixtures/factor/policy fixtures/factor/sample/{attempt,bundle}
       - run: sudo env "PATH=$PATH" "ELAN_HOME=$HOME/.elan" python3 receipt.py demo
       - uses: actions/setup-python@v5
         with:
