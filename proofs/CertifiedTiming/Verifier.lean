@@ -5,11 +5,11 @@ import Lean.Data.Json
 # Offline JSON Verifier (`timing-verifier verify`)
 
 Connects the general timing guarantee in `Guarantee.lean` to the concrete JSON files written by
-`verifier/task_manager.py`:
+the compiled native `timing-verifier run` task manager:
 
-* `evaluation-plan.json` (`EvaluationPlan`) — committed by the task manager before candidate timing.
+* `evaluation-plan.json` (`EvaluationPlan`) — committed before candidate timing.
 * `run-archive.json` (`RunArchive`) — records the plan, per-case protocol transcripts, and the
-  boolean veto verdict from the task's ordinary correctness test suite.
+  boolean veto verdict from the unprivileged correctness test suite.
 * `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
 * `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
@@ -18,14 +18,15 @@ Connects the general timing guarantee in `Guarantee.lean` to the concrete JSON f
 namespace CertifiedTiming.Verifier
 open CertifiedTiming Lean
 
-/-- One test case recorded in `evaluation-plan.json` after the clean reference run. -/
+/-- One test case (or distinct-case batch) recorded in `evaluation-plan.json` after the clean
+reference run. -/
 structure TestCase where
   nonce : String
   input : String
   expectedAnswer : String
   referenceStartNs : Nat
   referenceEndNs : Nat
-  deriving FromJson, DecidableEq
+  deriving FromJson, ToJson, DecidableEq
 
 /-- Full evaluation plan committed in `evaluation-plan.json`. -/
 structure EvaluationPlan where
@@ -42,14 +43,14 @@ structure EvaluationPlan where
   speedupTarget : Nat
   batchSize : Nat
   cases : List TestCase
-  deriving FromJson, DecidableEq
+  deriving FromJson, ToJson, DecidableEq
 
 /-- Recorded evaluation archive written to `run-archive.json`. -/
 structure RunArchive where
   plan : EvaluationPlan
   trialEvents : List (List String)
   vetoTestsPassed : Bool
-  deriving FromJson
+  deriving FromJson, ToJson
 
 def EvaluationPlan.toTask (p : EvaluationPlan) : Task where
   generateInput n := ((p.cases.find? (fun c => ascii c.nonce == n)).map (ascii ·.input)).getD []

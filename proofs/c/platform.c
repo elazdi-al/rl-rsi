@@ -1,0 +1,351 @@
+/* Minimal POSIX platform shim statically linked into the Lean `timing-verifier` native binary.
+ * Provides:
+ *   - monotonic boot-time clock readings (CLOCK_BOOTTIME on Linux, CLOCK_UPTIME_RAW on macOS)
+ *   - privilege-dropped subprocess execution (setsid + setgroups([]) + setgid + setuid)
+ *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
+ *   - directory permission locking (chmod 0700)
+ *   - non-blocking pipe I/O with deadlines and bounded newline framing
+ */
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <lean/lean.h>
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+#if defined(CLOCK_BOOTTIME)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) return 0;
+#elif defined(CLOCK_UPTIME_RAW)
+    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0) return 0;
+#else
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+#endif
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void drop_privileges_if_root(uid_t uid) {
+    setsid();
+    if (geteuid() == 0 && uid != 0) {
+        (void)setgroups(0, NULL);
+        if (setgid((gid_t)uid) != 0) _exit(126);
+        if (setuid(uid) != 0) _exit(126);
+    }
+}
+
+/* ct_clock_boottime_ns : IO UInt64 */
+LEAN_EXPORT lean_obj_res ct_clock_boottime_ns(lean_obj_arg world) {
+    return lean_io_result_mk_ok(lean_box_uint64(monotonic_ns()));
+}
+
+/* ct_clock_id : IO String */
+LEAN_EXPORT lean_obj_res ct_clock_id(lean_obj_arg world) {
+    char buf[128] = "boottime:host";
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (f) {
+        char id[96] = {0};
+        if (fgets(id, sizeof(id), f)) {
+            size_t len = strcspn(id, "\r\n");
+            id[len] = '\0';
+            snprintf(buf, sizeof(buf), "boottime:%s", id);
+        }
+        fclose(f);
+    }
+    return lean_io_result_mk_ok(lean_mk_string(buf));
+}
+
+/* ct_chmod_0700 : String -> IO Unit */
+LEAN_EXPORT lean_obj_res ct_chmod_0700(b_lean_obj_arg path, lean_obj_arg world) {
+    (void)chmod(lean_string_cstr(path), 0700);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* ct_reap_uid : UInt32 -> IO Unit
+ * Kills every process owned by `uid` when running as root. Safe no-op if unprivileged. */
+LEAN_EXPORT lean_obj_res ct_reap_uid(uint32_t uid, lean_obj_arg world) {
+    if (geteuid() == 0 && uid != 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            (void)setgroups(0, NULL);
+            if (setgid((gid_t)uid) == 0 && setuid((uid_t)uid) == 0) {
+                (void)kill(-1, SIGKILL);
+            }
+            _exit(0);
+        } else if (pid > 0) {
+            int status = 0;
+            (void)waitpid(pid, &status, 0);
+        }
+    }
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* Helper to build NULL-terminated argv from a Lean Array String */
+static char **lean_array_to_argv(b_lean_obj_arg arr) {
+    size_t n = lean_array_size(arr);
+    char **argv = (char **)calloc(n + 1, sizeof(char *));
+    if (!argv) return NULL;
+    for (size_t i = 0; i < n; i++) {
+        lean_object *s = lean_array_get_core(arr, i);
+        argv[i] = strdup(lean_string_cstr(s));
+    }
+    argv[n] = NULL;
+    return argv;
+}
+
+static void free_argv(char **argv) {
+    if (!argv) return;
+    for (size_t i = 0; argv[i]; i++) free(argv[i]);
+    free(argv);
+}
+
+/* ct_run_unprivileged : Array String -> String -> UInt32 -> IO UInt32
+ * Runs a command (e.g. veto test suite) with dropped privileges and reaps its process group. */
+LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, lean_obj_arg world) {
+    if (lean_array_size(args) == 0) {
+        return lean_io_result_mk_ok(lean_box_uint32(0));
+    }
+    char **argv = lean_array_to_argv(args);
+    if (!argv) return lean_io_result_mk_ok(lean_box_uint32(1));
+    const char *cwd_s = lean_string_cstr(cwd);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        free_argv(argv);
+        return lean_io_result_mk_ok(lean_box_uint32(1));
+    }
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) { dup2(devnull, 0); close(devnull); }
+        if (cwd_s[0] != '\0') (void)chdir(cwd_s);
+        setenv("HOME", "/tmp", 1);
+        drop_privileges_if_root((uid_t)uid);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    free_argv(argv);
+    int status = 0;
+    (void)waitpid(pid, &status, 0);
+    /* Kill any lingering process in the child's session/group and all processes owned by uid */
+    (void)kill(-pid, SIGKILL);
+    if (geteuid() == 0 && uid != 0) {
+        pid_t rp = fork();
+        if (rp == 0) {
+            (void)setgroups(0, NULL);
+            if (setgid((gid_t)uid) == 0 && setuid((uid_t)uid) == 0) (void)kill(-1, SIGKILL);
+            _exit(0);
+        } else if (rp > 0) {
+            int rs = 0;
+            (void)waitpid(rp, &rs, 0);
+        }
+    }
+    uint32_t code = WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : 1;
+    return lean_io_result_mk_ok(lean_box_uint32(code));
+}
+
+/* Worker handle packed as a Lean External object holding {pid, in_fd, out_fd, uid}. */
+typedef struct {
+    pid_t pid;
+    int in_fd;
+    int out_fd;
+    uid_t uid;
+    int closed;
+} CtWorker;
+
+static void ct_worker_kill_internal(CtWorker *w) {
+    if (!w || w->closed) return;
+    w->closed = 1;
+    if (w->in_fd >= 0) { close(w->in_fd); w->in_fd = -1; }
+    if (w->out_fd >= 0) { close(w->out_fd); w->out_fd = -1; }
+    if (w->pid > 0) {
+        (void)kill(-w->pid, SIGKILL);
+        (void)kill(w->pid, SIGKILL);
+        int status = 0;
+        (void)waitpid(w->pid, &status, 0);
+        w->pid = -1;
+    }
+    if (geteuid() == 0 && w->uid != 0) {
+        pid_t rp = fork();
+        if (rp == 0) {
+            (void)setgroups(0, NULL);
+            if (setgid((gid_t)w->uid) == 0 && setuid(w->uid) == 0) (void)kill(-1, SIGKILL);
+            _exit(0);
+        } else if (rp > 0) {
+            int rs = 0;
+            (void)waitpid(rp, &rs, 0);
+        }
+    }
+}
+
+static void ct_worker_finalize(void *ptr) {
+    CtWorker *w = (CtWorker *)ptr;
+    ct_worker_kill_internal(w);
+    free(w);
+}
+
+static void ct_worker_foreach(void *ptr, b_lean_obj_arg f) {
+    (void)ptr; (void)f;
+}
+
+static lean_external_class *g_worker_class = NULL;
+static lean_external_class *get_worker_class(void) {
+    if (!g_worker_class) {
+        g_worker_class = lean_register_external_class(ct_worker_finalize, ct_worker_foreach);
+    }
+    return g_worker_class;
+}
+
+/* ct_worker_spawn : Array String -> String -> UInt32 -> IO Worker */
+LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, lean_obj_arg world) {
+    int p_in[2] = {-1, -1}, p_out[2] = {-1, -1};
+    if (pipe(p_in) != 0 || pipe(p_out) != 0) {
+        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("pipe failed")));
+    }
+    char **argv = lean_array_to_argv(args);
+    if (!argv) {
+        close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
+        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("oom")));
+    }
+    const char *cwd_s = lean_string_cstr(cwd);
+    const char *path_env = getenv("PATH");
+    char *path_copy = path_env ? strdup(path_env) : strdup("/usr/local/bin:/usr/bin:/bin");
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        free_argv(argv); free(path_copy);
+        close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
+        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("fork failed")));
+    }
+    if (pid == 0) {
+        dup2(p_in[0], 0);
+        dup2(p_out[1], 1);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
+        close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
+        if (cwd_s[0] != '\0') (void)chdir(cwd_s);
+        /* Minimal sanitized environment */
+        extern char **environ;
+        char *clean_env[3];
+        char path_kv[2048];
+        snprintf(path_kv, sizeof(path_kv), "PATH=%s", path_copy);
+        clean_env[0] = path_kv;
+        clean_env[1] = "HOME=/tmp";
+        clean_env[2] = NULL;
+        environ = clean_env;
+        drop_privileges_if_root((uid_t)uid);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    free_argv(argv);
+    free(path_copy);
+    close(p_in[0]);
+    close(p_out[1]);
+    fcntl(p_in[1], F_SETFL, O_NONBLOCK);
+    fcntl(p_out[0], F_SETFL, O_NONBLOCK);
+
+    CtWorker *w = (CtWorker *)calloc(1, sizeof(CtWorker));
+    w->pid = pid;
+    w->in_fd = p_in[1];
+    w->out_fd = p_out[0];
+    w->uid = (uid_t)uid;
+    w->closed = 0;
+    return lean_io_result_mk_ok(lean_alloc_external(get_worker_class(), w));
+}
+
+/* ct_worker_write : Worker -> String -> UInt32 -> IO Bool (timeout in ms) */
+LEAN_EXPORT lean_obj_res ct_worker_write(b_lean_obj_arg wobj, b_lean_obj_arg data, uint32_t timeout_ms, lean_obj_arg world) {
+    signal(SIGPIPE, SIG_IGN);
+    CtWorker *w = (CtWorker *)lean_get_external_data(wobj);
+    if (!w || w->closed || w->in_fd < 0) return lean_io_result_mk_ok(lean_box(0));
+    const char *buf = lean_string_cstr(data);
+    size_t len = lean_string_size(data) - 1;
+    size_t off = 0;
+    uint64_t deadline = monotonic_ns() + (uint64_t)timeout_ms * 1000000ULL;
+
+    while (off < len) {
+        uint64_t now = monotonic_ns();
+        if (now >= deadline) return lean_io_result_mk_ok(lean_box(0));
+        int wait_ms = (int)((deadline - now) / 1000000ULL) + 1;
+        struct pollfd pfd = { .fd = w->in_fd, .events = POLLOUT, .revents = 0 };
+        int rc = poll(&pfd, 1, wait_ms);
+        if (rc <= 0) {
+            if (rc < 0 && errno == EINTR) continue;
+            return lean_io_result_mk_ok(lean_box(0));
+        }
+        ssize_t n = write(w->in_fd, buf + off, len - off);
+        if (n > 0) {
+            off += (size_t)n;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            continue;
+        } else {
+            return lean_io_result_mk_ok(lean_box(0));
+        }
+    }
+    return lean_io_result_mk_ok(lean_box(1));
+}
+
+/* ct_worker_read_frame : Worker -> UInt32 -> UInt32 -> UInt8 -> IO (Prod String String)
+ * Reads through the first '\n', bounded by max_bytes. Returns (status, frame) where
+ * status is "frame", "eof", "limit", or "timeout". */
+LEAN_EXPORT lean_obj_res ct_worker_read_frame(
+    b_lean_obj_arg wobj, uint32_t max_bytes, uint32_t timeout_ms, uint8_t one_byte, lean_obj_arg world
+) {
+    CtWorker *w = (CtWorker *)lean_get_external_data(wobj);
+    size_t cap = max_bytes > 4096 ? 4096 : (size_t)max_bytes;
+    char *buf = (char *)calloc(cap + 1, 1);
+    size_t len = 0;
+    const char *status = "eof";
+
+    if (w && !w->closed && w->out_fd >= 0) {
+        uint64_t deadline = monotonic_ns() + (uint64_t)timeout_ms * 1000000ULL;
+        while (1) {
+            if (len >= cap) { status = "limit"; break; }
+            uint64_t now = monotonic_ns();
+            if (now >= deadline) { status = "timeout"; break; }
+            int wait_ms = (int)((deadline - now) / 1000000ULL) + 1;
+            struct pollfd pfd = { .fd = w->out_fd, .events = POLLIN, .revents = 0 };
+            int rc = poll(&pfd, 1, wait_ms);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc <= 0) { status = "timeout"; break; }
+            size_t want = one_byte ? 1 : (cap - len);
+            ssize_t n = read(w->out_fd, buf + len, want);
+            if (n == 0) { status = "eof"; break; }
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+                status = "eof"; break;
+            }
+            len += (size_t)n;
+            char *nl = (char *)memchr(buf, '\n', len);
+            if (nl) {
+                len = (size_t)(nl - buf) + 1;
+                status = "frame";
+                break;
+            }
+        }
+    }
+    lean_object *s_status = lean_mk_string(status);
+    lean_object *s_frame = lean_mk_string_from_bytes(buf, len);
+    free(buf);
+    lean_object *pair = lean_alloc_ctor(0, 2, 0);
+    lean_ctor_set(pair, 0, s_status);
+    lean_ctor_set(pair, 1, s_frame);
+    return lean_io_result_mk_ok(pair);
+}
+
+/* ct_worker_kill : Worker -> IO Unit */
+LEAN_EXPORT lean_obj_res ct_worker_kill(b_lean_obj_arg wobj, lean_obj_arg world) {
+    CtWorker *w = (CtWorker *)lean_get_external_data(wobj);
+    ct_worker_kill_internal(w);
+    return lean_io_result_mk_ok(lean_box(0));
+}
