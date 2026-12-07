@@ -21,5 +21,7 @@ jobs:
           ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"
       - name: Validate 50-task benchmark bank
         run: python3 benchmarks/validate.py
-      - name: Run certified verifier self-test
+      - name: Run native Lean verifier regression tests
+        run: bash verifier/test_local.sh
+      - name: Run containerized verifier self-test
         run: bash verifier/test_verifier.sh

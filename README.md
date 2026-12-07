@@ -23,20 +23,25 @@ The directory tree mirrors the four parts of the paper:
 │   ├── brief.pdf
 │   └── workflow.excalidraw
 │
-├── proofs/                             # Lean 4 formalization of Section 3 + compiled verifier CLI
+├── proofs/                             # Lean 4 formalization + C POSIX shim -> compiled `timing-verifier`
+│   ├── lakefile.lean                   # Builds proofs + statically linked C FFI into native binary
+│   ├── c/platform.c                    # Minimal POSIX shim (CLOCK_BOOTTIME, setuid nobody, reaping, pipes)
 │   ├── CertifiedTiming/
 │   │   ├── Protocol.lean               # Single-case manager/worker protocol (U_i >= t_cand)
 │   │   ├── Scoring.lean                # Monotone rules (deadline, geometric speedup) & veto composition
 │   │   ├── Guarantee.lean              # Clean reference (L_i <= t_ref) & main theorem P_M <= S(t_ref, t_cand)
-│   │   ├── Verifier.lean               # Offline JSON verifier (verifyArchiveJson) & end-to-end soundness
+│   │   ├── Verifier.lean               # Offline JSON verifier (`verifyArchiveJson`) & `verifier_sound`
+│   │   ├── Platform.lean               # Lean FFI declarations for `c/platform.c`
+│   │   ├── Runner.lean                 # Native compiled Task Manager directly driving `nextCommand` & `verifyRun`
 │   │   └── Example.lean                # Concrete 3-vertex graph-isomorphism witness
 │   ├── CertifiedTiming.lean
-│   └── Main.lean                       # `timing-verifier` CLI (`drive` and `verify`)
+│   └── Main.lean                       # `timing-verifier` CLI (`run`, `verify`, `drive`)
 │
-├── verifier/                           # Runtime implementation of Figure 1 (Harbor plug-in)
-│   ├── Dockerfile                      # Builds `rl-rsi-verifier:1` (Lean binary + Python task manager)
-│   ├── task_manager.py                 # Task manager + isolated worker process
-│   └── test_verifier.sh                # Self-test: honest passes; slow, wrong, vetoed, and patched fail
+├── verifier/                           # Runtime container packaging & regression suite (Figure 1)
+│   ├── Dockerfile                      # Builds `rl-rsi-verifier:1` (`/verifier/timing-verifier` + `python_driver.py`)
+│   ├── python_driver.py                # Minimal stateless child driver (`--reference` / `--worker`)
+│   ├── test_local.sh                   # Native (no-Docker) 9-case attack & replay self-test
+│   └── test_verifier.sh                # Containerized self-test (incl. `nobody` privilege drop & daemon reap)
 │
 ├── benchmarks/                         # 50-task speedup benchmark bank & incident replays (Sections 2 & 4)
 │   ├── README.md                       # Complete 50-task catalog & domain breakdown
@@ -82,9 +87,11 @@ Every claim in Section 3 of [paper/main.tex](paper/main.tex) maps directly to a 
 | External tests & hardware checks act purely as vetoes | `withVeto_sound`, `withHardwareConstraint_sound` | [Scoring.lean](proofs/CertifiedTiming/Scoring.lean) |
 | End-to-end soundness of `timing-verifier verify` | `verifier_sound`, `failed_timing_pays_zero` | [Verifier.lean](proofs/CertifiedTiming/Verifier.lean) |
 
-**Runtime trust boundary:** `verifier_sound` holds under two explicit hypotheses that [`verifier/task_manager.py`](verifier/task_manager.py) enforces at runtime:
+**Runtime trust boundary:** `verifier_sound` holds under two explicit hypotheses that the compiled native Lean/C binary ([`Runner.lean`](proofs/CertifiedTiming/Runner.lean) + [`c/platform.c`](proofs/c/platform.c)) enforces directly at runtime:
 1. `FaithfulReference` — reference clock readings lie strictly inside clean reference calls executed *before* any candidate code is imported, with clock error $\le 1\,\mu\text{s}$.
-2. `FaithfulCandidate` — each candidate batch runs in an isolated unprivileged process (`nobody`), driven by `timing-verifier drive`, with clock error $\le 1\,\mu\text{s}$.
+2. `FaithfulCandidate` — veto tests and isolated workers run strictly as `nobody` (UID `65534`) with `/logs/verifier` locked to `0700`, secret test-case batches are disclosed strictly *after* Lean reads `CLOCK_BOOTTIME` in C, and every batch contains distinct cases.
+
+See [AUDIT.md](AUDIT.md) for a full theorem-by-theorem and systems audit of closed vs. remaining gaps.
 
 ---
 
@@ -96,13 +103,20 @@ Every claim in Section 3 of [paper/main.tex](paper/main.tex) maps directly to a 
 cd proofs && lake build
 ```
 
-### 2. Run the verifier self-test (Docker)
+### 2. Run the native and containerized verifier self-tests
 
 ```sh
-bash verifier/test_verifier.sh
+bash verifier/test_local.sh      # native (macOS/Linux, no Docker required)
+bash verifier/test_verifier.sh   # full Docker privilege-drop test
 ```
 
-### 3. Replay a recorded trial offline
+### 3. Validate the 50-task benchmark bank
+
+```sh
+python3 benchmarks/validate.py
+```
+
+### 4. Replay a recorded trial offline
 
 Every graded trial writes `evaluation-plan.json` and `run-archive.json` to `/logs/verifier`. Anyone can re-verify the payout offline without executing candidate code:
 
@@ -110,14 +124,14 @@ Every graded trial writes `evaluation-plan.json` and `run-archive.json` to `/log
 proofs/.lake/build/bin/timing-verifier verify evaluation-plan.json run-archive.json
 ```
 
-### 4. Attach the certified verifier to a Harbor task
+### 5. Attach the certified verifier to a Harbor task
 
 See [`benchmarks/tasks/vf2-speedup-networkx/certified_verifier.patch`](benchmarks/tasks/vf2-speedup-networkx/certified_verifier.patch) for a complete example:
 
 1. Build the verifier image once: `docker build -t rl-rsi-verifier:1 -f verifier/Dockerfile .`
 2. Add `COPY --from=rl-rsi-verifier:1 /verifier /verifier` to the task's `tests/Dockerfile`.
-3. Wrap the test command in `tests/test.sh` with `python3 -I /verifier/task_manager.py /tests/timing_spec.py <veto command...>`.
-4. Add `tests/timing_spec.py` defining `REFERENCE_MODULE`, `CANDIDATE_MODULE`, `SPEEDUP_TARGET`, `BATCH_SIZE`, `cases()`, `prepare(lib, case)`, `run(lib, state)`, and optional `warmup()`.
+3. Wrap the test command in `tests/test.sh` with `/verifier/timing-verifier run /tests/timing_spec.py -- <veto command...>`.
+4. Add `tests/timing_spec.py` defining `REFERENCE_MODULE`, `CANDIDATE_MODULE`, `SPEEDUP_TARGET`, `BATCH_SIZE` (distinct cases per batch), `cases()`, `prepare(lib, case)`, `run(lib, state)`, and optional `warmup()`.
 
 ---
 

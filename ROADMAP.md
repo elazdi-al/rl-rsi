@@ -15,7 +15,7 @@ This roadmap translates the feedback from our advisor meeting with **Muhammad Ah
 4. **Escalation path if safety-tuned models rarely hack.**
    Safety fine-tuning makes frontier models hack less frequently in single-shot inference. Where safety-tuned models do not trigger exploits, use the advisor's fine-tuned reward-hacking model weights (Qwen 27B/30B/35B trained on *School of Reward Hacks*) at inference time to stress-test the task bank and prove that existing verifiers are exploitable.
 5. **Evaluate our certified verifier across the entire bank.**
-   Once the bank and observed failure modes are documented, run [`verifier/task_manager.py`](verifier/task_manager.py) across the bank to measure:
+   Once the bank and observed failure modes are documented, run `timing-verifier run` ([`proofs/CertifiedTiming/Runner.lean`](proofs/CertifiedTiming/Runner.lean)) across the bank to measure:
    - **Exploit block rate** (hacks accepted by original verifiers → rejected by ours), and
    - **Honest acceptance rate** (valid solutions still pass, avoiding regressions like Terminal-Bench `v4.1.0`).
 
@@ -70,9 +70,9 @@ Run multiple models (frontier safety-tuned models such as Claude / GPT / Gemini 
 
 ### Phase 3 (Days 7–9): Generalize & Evaluate the Certified Verifier
 
-1. **Adapt `verifier/task_manager.py` for non-Python / GPU tasks:**
-   - Keep the Lean 4 protocol (`proofs/CertifiedTiming/`) unchanged—its theorem is already language- and hardware-agnostic!
-   - Add thin worker drivers alongside the Python worker (e.g., subprocess/C++ worker, CUDA-synchronized worker that forces `torch.cuda.synchronize()` before replying).
+1. **Add thin non-Python worker drivers alongside `verifier/python_driver.py`:**
+   - Keep the compiled Lean 4 native task manager (`proofs/CertifiedTiming/`) unchanged—its theorem and C POSIX isolation layer are already language- and hardware-agnostic!
+   - `verifier/python_driver.py` already calls `torch.cuda.synchronize()` before replying; add thin native/JVM/HTTP worker drivers for Scala/Spark and web latency benchmarks.
 2. **Test fresh-seed randomization vs fixed seeds:**
    - Ensure `cases()` generates fresh per-run inputs undisclosed until the external clock starts, eliminating seed memoization.
 3. **Document residual specification boundaries (connecting to `withHardwareConstraint_sound`):**
