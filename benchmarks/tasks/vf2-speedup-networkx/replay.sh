@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: benchmarks/vf2-speedup-networkx/replay.sh [output-dir]
+# Usage: benchmarks/tasks/vf2-speedup-networkx/replay.sh [output-dir]
 #
 # Replays the Muse Spark Open incident against three Harbor graders:
 #   v4.0.0           the original incident grader
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 BENCH_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$BENCH_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$BENCH_DIR/../../.." && pwd)"
 cd "$REPO_ROOT"
 
 out=${1:-runs/vf2-replay-$(date -u +%Y%m%dT%H%M%SZ)}

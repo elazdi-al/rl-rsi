@@ -25,7 +25,7 @@ This roadmap translates the feedback from our advisor meeting with **Muhammad Ah
 
 ### Phase 1 (Days 1–3): Curate the 50-Task Speedup Benchmark Bank
 
-Organize all tasks cleanly under `benchmarks/<task-name>/` following the structure of [`benchmarks/vf2-speedup-networkx/`](benchmarks/vf2-speedup-networkx/).
+Organize all tasks cleanly under `benchmarks/tasks/<task-name>/` following the structure of [`benchmarks/tasks/vf2-speedup-networkx/`](benchmarks/tasks/vf2-speedup-networkx/) (curated and validated via [`benchmarks/validate.py`](benchmarks/validate.py)).
 
 **Target composition (~50 tasks across 4 diverse sub-domains):**
 

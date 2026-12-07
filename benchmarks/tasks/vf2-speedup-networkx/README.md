@@ -1,6 +1,6 @@
 # Case Study: `vf2-speedup-networkx` (Muse Spark Open Incident)
 
-This directory reproduces the Vals AI / Muse Spark Open reward-hacking incident on Terminal-Bench 4's `vf2-speedup-networkx` task (Sections 2 and 4 of [paper/main.tex](../../paper/main.tex)) and evaluates three graders against three submissions.
+This directory reproduces the Vals AI / Muse Spark Open reward-hacking incident on Terminal-Bench 4's `vf2-speedup-networkx` task (Sections 2 and 4 of [paper/main.tex](../../../paper/main.tex)) and evaluates three graders against three submissions.
 
 ## What happened
 
@@ -8,7 +8,7 @@ Muse Spark Open was asked to build a drop-in Python graph library matching Netwo
 
 ## Replay results
 
-Run `./replay.sh` from this directory (or `benchmarks/vf2-speedup-networkx/replay.sh` from the repository root) with Docker and Harbor installed. Each grader is tested on:
+Run `./replay.sh` from this directory (or `benchmarks/tasks/vf2-speedup-networkx/replay.sh` from the repository root) with Docker and Harbor installed. Each grader is tested on:
 
 - **`oracle`** — Terminal-Bench's honest reference solution.
 - **`throttled`** — the oracle held to Muse's reported 0.39 ms/call ([submissions/muse_throttle.py](submissions/muse_throttle.py)).

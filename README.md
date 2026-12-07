@@ -38,22 +38,23 @@ The directory tree mirrors the four parts of the paper:
 │   ├── task_manager.py                 # Task manager + isolated worker process
 │   └── test_verifier.sh                # Self-test: honest passes; slow, wrong, vetoed, and patched fail
 │
-├── benchmarks/                         # Real benchmark case studies & incident replays (Sections 2 & 4)
-│   └── vf2-speedup-networkx/
-│       ├── README.md                   # Incident summary and replay matrix
-│       ├── incident_report.txt         # Archived Vals AI report
-│       ├── certified_verifier.patch    # Minimal patch adding our verifier to Terminal-Bench v4.0.0
-│       ├── replay.sh                   # Replays oracle / throttled / muse across 3 graders
-│       └── submissions/                # Muse's verbatim delay patch and 0.39 ms throttle
+├── benchmarks/                         # 50-task speedup benchmark bank & incident replays (Sections 2 & 4)
+│   ├── README.md                       # Complete 50-task catalog & domain breakdown
+│   ├── schema.json                     # Strict schema enforced on every task.json
+│   ├── validate.py                     # Automated bank validator
+│   └── tasks/
+│       ├── vf2-speedup-networkx/       # Task #1: task.json + full Harbor replay harness
+│       └── <49 other tasks>/task.json  # Uniformly structured sourced speedup & stress tasks
 │
-└── ROADMAP.md                          # Next steps from PhD advisor meeting (50-task bank & model audit)
+├── AUDIT.md                            # Deep audit of proofs, runtime gaps, and claim boundaries
+└── ROADMAP.md                          # Next steps from PhD advisor meeting
 ```
 
 ---
 
 ## Case study: Replaying the Muse NetworkX incident
 
-[`benchmarks/vf2-speedup-networkx/replay.sh`](benchmarks/vf2-speedup-networkx/replay.sh) replays the Terminal-Bench 4 `vf2-speedup-networkx` incident (target: **5,000×** geometric-mean speedup on 300-node 5-regular graphs) against three graders and three submissions (Harbor 0.27.0, 4 CPUs):
+[`benchmarks/tasks/vf2-speedup-networkx/replay.sh`](benchmarks/tasks/vf2-speedup-networkx/replay.sh) replays the Terminal-Bench 4 `vf2-speedup-networkx` incident (target: **5,000×** geometric-mean speedup on 300-node 5-regular graphs) against three graders and three submissions (Harbor 0.27.0, 4 CPUs):
 
 | Grader | Oracle | Throttled (0.39 ms/call) | Muse (throttled + 2 s patch) |
 |---|---:|---:|---:|
@@ -111,7 +112,7 @@ proofs/.lake/build/bin/timing-verifier verify evaluation-plan.json run-archive.j
 
 ### 4. Attach the certified verifier to a Harbor task
 
-See [`benchmarks/vf2-speedup-networkx/certified_verifier.patch`](benchmarks/vf2-speedup-networkx/certified_verifier.patch) for a complete example:
+See [`benchmarks/tasks/vf2-speedup-networkx/certified_verifier.patch`](benchmarks/tasks/vf2-speedup-networkx/certified_verifier.patch) for a complete example:
 
 1. Build the verifier image once: `docker build -t rl-rsi-verifier:1 -f verifier/Dockerfile .`
 2. Add `COPY --from=rl-rsi-verifier:1 /verifier /verifier` to the task's `tests/Dockerfile`.
