@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# usage: ./run.sh <task> <oracle|nop|solution> <v4.0.0|v4.1.0> [harbor run flags...]
-# Runs a Terminal-Bench task with Harbor. A solution in tasks/<task>/<solution>/ replaces the upstream one and runs as the oracle.
+# usage: ./run.sh <task> <agent> <v4.0.0|v4.1.0> [harbor run flags...]
+# Runs a pinned Terminal-Bench task with Harbor.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -35,11 +35,6 @@ else
   mkdir -p "$dir"
 fi
 git -C $upstream archive $commit "tasks/$task" | tar -x -C "$dir" --strip-components 1
-if [ -d "tasks/$task/$agent" ]; then
-  rm -rf "$dir/$task/solution"
-  cp -R "tasks/$task/$agent" "$dir/$task/solution"
-  agent=oracle
-fi
 
 if $certified; then
   ledger=${RL_RSI_LEDGER:-"$HOME/.local/state/rl-rsi/timing"}
