@@ -1,0 +1,7 @@
+*
+!gate/gate.py
+!lean/*.lean
+!lean/TimingComparison/*.lean
+!lean/lakefile.toml
+!lean/lake-manifest.json
+!lean/lean-toolchain
