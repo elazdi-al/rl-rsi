@@ -3,7 +3,7 @@
 original:  upstream assets/score.py `score()` in a subprocess (venv or GPU-image python), redirected from the
            hard-coded /home/agent paths to the submission. Upstream scores log(time) with no pass bar, so the payout
            is `score finite and time * target <= ref_time`, ref_time being upstream's starting-solution runtime.
-certified: generated timing spec through run_task.certify (triton-cumsum); llm-foundry is blocked on Lean (BLOCKED).
+certified: generated timing spec through run_task.certify (triton-cumsum); llm-foundry is GPU-blocked on Lean (BLOCKED).
 check(live=True) runs the cumsum certified pipeline on CPU torch as plumbing evidence.
 """
 import json
@@ -40,10 +40,11 @@ TASKS = {
 }
 
 BLOCKED = (
-    "rebench-optimize-llm-foundry certified mode is blocked on shared code: (1) Runner.lean waits at most 60 s "
-    "for a worker reply but the finetune takes 94-272 s on 4xH100 (upstream timeout 480 s); (2) Lean runs the "
-    "veto before the trials, so the upstream weight check (score.compare_models norm_diff <= 5.3) cannot "
-    "inspect the timed run's trained_model, and float weights cannot be an exact reply"
+    "certified mode needs two Runner.lean changes: (1) runIsolatedTrial `.receive` waits a fixed 60 s "
+    "(workerReadFrame ... 60000) but the finetune takes 94-272 s on 4xH100 (upstream timeout 480 s), so it needs a "
+    "per-plan reply timeout >= 480 s; (2) runWorkflow runs the veto (Step 2) before the trials (Step 4), so the upstream "
+    "weight check (score.compare_models norm_diff <= 5.3) cannot inspect the timed run's trained_model and float "
+    "weights cannot be an exact reply; the veto must run after the trials"
 )
 
 # Runs upstream score() under the task python: argv = assets dir, submission, reference model dir ("-" for
@@ -246,7 +247,7 @@ def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | N
         result = _original(str(_venv(task_dir)), task_dir, solution, "-", logs_dir)
     else:
         if mode == "certified":
-            raise SystemExit(BLOCKED)
+            raise SystemExit(f"{task['id']}: {BLOCKED}")
         # Inside the FOUNDRY_DOCKERFILE image; the submission is /home/agent/solution (finetune.sh reads ../env.sh
         # and ../train_data.jsonl). Reference weights: upstream start()'s warmup run of the pristine script.
         ref_sol, ref_model = Path(t["ref_parent"]) / "reference_solution", Path(t["ref_parent"]) / "trained_model_reference"
@@ -325,7 +326,7 @@ def check(task: dict, live: bool) -> tuple[str, str]:
                                  input=FOUNDRY_DOCKERFILE, text=True, capture_output=True)
             if res.returncode != 0:
                 return "FAIL", "docker build --check: " + (res.stderr or res.stdout).strip().splitlines()[-1]
-            detail = "upstream + official_solution.zip extracted, Dockerfile passes docker build --check, spec compiles; certified blocked on Lean (reply timeout 60 s, pre-trial veto)"
+            return "GPU-blocked", "upstream + official_solution.zip extracted, Dockerfile passes --check, spec compiles; " + BLOCKED
     except FileNotFoundError as e:
         return "missing-deps", str(e)
     except Exception as e:

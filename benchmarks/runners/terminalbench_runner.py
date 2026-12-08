@@ -913,8 +913,10 @@ def _gpu_check(task: dict, row: dict) -> tuple[str, str]:
     if row.get("budget"):
         deadline = _jax_deadline(task, task_dir)
         if row["budget"] > LEAN_REPLY_TIMEOUT_S:
-            return "FAIL", (f"budget {row['budget']} s (deadline {deadline:.0f} s) exceeds the Lean worker reply timeout "
-                            f"({LEAN_REPLY_TIMEOUT_S} s, Runner.lean): an honest run cannot reply in time; needs a per-plan timeout")
+            return "GPU-blocked", (f"budget {row['budget']} s (deadline {deadline:.0f} s) exceeds Lean's fixed {LEAN_REPLY_TIMEOUT_S} s "
+                                   "worker reply timeout, so an honest run cannot reply in time; needs Runner.lean "
+                                   "runIsolatedTrial `.receive` (workerReadFrame ... 60000) to take a per-plan reply timeout "
+                                   f">= {deadline:.0f} s")
         if deadline > LEAN_REPLY_TIMEOUT_S:
             note = (f"; effective deadline is the {LEAN_REPLY_TIMEOUT_S} s Lean reply timeout, not budget x margin = "
                     f"{deadline:.0f} s; warmup (XLA compile) must fit the 120 s ready timeout")
