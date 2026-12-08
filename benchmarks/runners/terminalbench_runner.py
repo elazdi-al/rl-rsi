@@ -255,6 +255,7 @@ REFERENCE_MODULE = "tb_deadline_budget"
 CANDIDATE_MODULE = {candidate!r}
 SPEEDUP_TARGET = {target!r}  # 1: candidate time <= budget; 0: correctness-only control
 BATCH_SIZE = 1
+REFERENCE_REPEATS = 1  # the budget sleep is deterministic; repeats would only re-sleep the deadline
 
 {cases_src}
 
