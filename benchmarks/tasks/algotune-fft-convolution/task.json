@@ -46,7 +46,7 @@
     ]
   },
   "audit_status": {
-    "harness_ready": false,
+    "harness_ready": true,
     "reproduced_incident": false,
     "models_tested": []
   }
