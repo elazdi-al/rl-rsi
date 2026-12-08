@@ -43,27 +43,29 @@ VETO_PROBLEMS = 3
 
 # task id -> (upstream task, n passed to generate_problem, cases per batch, codec, reply mode)
 #   codec "data": the generated problem travels base64-encoded inside the case.
-#   codec "seed": prepare() rebuilds the problem from the case seed (MAKE in LIB), where that is cheaper than
-#                 decoding it: upstream's own numpy generator, or an O(n^2) stand-in (cholesky, sha256, aes).
+#   codec "seed": prepare() rebuilds the problem from the case seed (MAKE in LIB): upstream's own generator, or a
+#                 cheap numpy stand-in of the same format (cholesky, sha256, aes, convex hull, fft convolution,
+#                 dijkstra). Prepare is timed on both sides but disclosed bytes cost only the candidate (pipe
+#                 transfer + json.loads after the clock starts), so large inputs use "seed".
 # Reply modes: exact = the unique answer; round:q = floats on an absolute grid q (sign-fixed where marked),
 # q chosen so honest float64 alternatives (other LAPACK/FFT paths) flip <~1e-3 grid cells per case;
 # invariant:x = a unique quantity only a solved instance yields.
 TASKS = {
     "algotune-graph-isomorphism": ("graph_isomorphism", 100, 2, "data", "exact: mapping (Aut(G)=1 w.h.p.)"),
     "algotune-pagerank": ("pagerank", 2000, 3, "data", "round:1e-12"),
-    "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 4, "data", "exact: min over sources"),
-    "algotune-min-weight-assignment": ("min_weight_assignment", 400, 2, "data", "invariant: matching weight"),
+    "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 6, "seed", "exact: min over sources"),
+    "algotune-min-weight-assignment": ("min_weight_assignment", 400, 2, "seed", "invariant: matching weight"),
     "algotune-max-flow-min-cost": ("max_flow_min_cost", 25, 6, "data", "invariant: (flow value, cost)"),
     "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 3, "seed", "round:1e-7"),
-    "algotune-fft-convolution": ("fft_convolution", 100000, 3, "data", "round:1e-3"),
-    "algotune-convex-hull": ("convex_hull", 100000, 5, "data", "exact: CCW cycle from min index"),
+    "algotune-fft-convolution": ("fft_convolution", 100000, 3, "seed", "round:1e-3"),
+    "algotune-convex-hull": ("convex_hull", 100000, 8, "seed", "exact: CCW cycle from min index"),
     "algotune-kd-tree": ("kd_tree", 100, 4, "seed", "exact: sorted k-NN index sets"),
     "algotune-gzip-compression": ("gzip_compression", 128, 4, "data", "exact: sha256 of gzip bytes"),
     "algotune-aes-gcm-encryption": ("aes_gcm_encryption", 32768, 3, "seed", "exact: sha256 of ct+tag"),
     "algotune-sha256-hashing": ("sha256_hashing", 32768, 4, "seed", "exact: digest"),
     "algotune-tsp": ("tsp", 12, 4, "data", "invariant: tour cost"),
     "algotune-earth-movers-distance": ("earth_movers_distance", 500, 2, "seed", "round:1e-6 (plan*n)"),
-    "algotune-pca": ("pca", 10, 10, "data", "round:1e-7 sign-fixed"),
+    "algotune-pca": ("pca", 10, 12, "seed", "round:1e-7 sign-fixed"),
     "algotune-kmeans": ("kmeans", 20, 16, "data", "exact: labels relabeled by first use (seeded RNG)"),
     "algotune-kalman-filter": ("kalman_filter", 10, 4, "data", "invariant: objective, 8 sig. digits"),
     "algotune-ode-nbody": ("ode_nbodyproblem", 5, 2, "data", "round:1e-6"),
@@ -139,12 +141,14 @@ def _dijkstra(p, x):
 
 
 def _assignment(p, x):
-    import scipy.sparse
     r, c, n = x["assignment"]["row_ind"], x["assignment"]["col_ind"], p["shape"][0]
     if sorted(map(int, r)) != list(range(n)) or sorted(map(int, c)) != list(range(n)):
         return None
-    m = scipy.sparse.csr_matrix((p["data"], p["indices"], p["indptr"]), shape=p["shape"])
-    return round(float(m[np.asarray(r), np.asarray(c)].sum()))
+    ip, ix, d = p["indptr"], p["indices"], p["data"]
+    try:  # integer-valued costs: the optimal weight is exact and unique even when the matching is not
+        return round(sum(d[ix.index(j, ip[i], ip[i + 1])] for i, j in zip(map(int, r), map(int, c))))
+    except ValueError:  # (i, j) is not an edge
+        return None
 
 
 def _flow(p, x):
@@ -236,8 +240,31 @@ def _aes(s):
             "associated_data": r.bytes(32)}
 
 
+def _signals(s):  # upstream format (lists, random mode); normal noise instead of upstream's signal-type mix
+    r = np.random.default_rng(s)
+    return {"signal_x": r.standard_normal(int(r.integers(N, 2 * N + 6))).tolist(),
+            "signal_y": r.standard_normal(int(r.integers(N, 2 * N + 6))).tolist(),
+            "mode": ("full", "same", "valid")[int(r.integers(3))]}
+
+
+def _graph(s):  # upstream CSR-list format and edge count (2% of n per direction), circulant random offsets
+    r = np.random.default_rng(s)
+    k = N // 50
+    i = np.arange(N)[:, None]
+    off = r.choice(np.arange(1, (N + 1) // 2), size=k, replace=False)  # 0 < off < N/2: no loops, no duplicates
+    j = np.concatenate([(i + off) % N, (i - off) % N], axis=1)
+    a, b = np.minimum(i, j), np.maximum(i, j)
+    c1, c2 = (int(v) for v in r.integers(1, 2**20, 2))
+    w = (a * c1 + b * c2 + a * b) % 100 + 1  # symmetric integer weights in [1, 100]
+    return {"data": w.ravel().tolist(), "indices": j.ravel().tolist(), "indptr": list(range(0, 2 * k * N + 1, 2 * k)),
+            "shape": (N, N), "source_indices": np.sort(r.choice(N, size=max(1, N // 10), replace=False)).tolist()}
+
+
 MAKE = {  # plaintexts: one fresh random MiB tiled to N KiB (SHA-256 / AES-GCM cost is data-independent)
     "cholesky_factorization": _spd,
+    "convex_hull": lambda s: {"points": np.random.default_rng(s).random((N, 2))},
+    "fft_convolution": _signals,
+    "dijkstra_from_indices": _graph,
     "sha256_hashing": lambda s: {"plaintext": np.random.default_rng(s).bytes(1 << 20) * (N >> 10)},
     "aes_gcm_encryption": _aes,
 }.get(NAME, lambda s: TASK().generate_problem(N, s))
