@@ -62,7 +62,7 @@ class CertifiedVerifierTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3) -> Path:
+    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3, target: str = "10") -> Path:
         path = self.root / filename
         path.write_text(textwrap.dedent(f"""\
             import sys
@@ -70,7 +70,7 @@ class CertifiedVerifierTests(unittest.TestCase):
 
             REFERENCE_MODULE = "slowref"
             CANDIDATE_MODULE = "candidate_pkg"
-            SPEEDUP_TARGET = 10
+            SPEEDUP_TARGET = {target!r}
             BATCH_SIZE = {batch_size}
 
             def warmup(): return 99
@@ -125,6 +125,20 @@ class CertifiedVerifierTests(unittest.TestCase):
         """
         self.assertEqual(self._run_verifier(slow)[0], 0)
         self.assertEqual(self._run_verifier(wrong)[0], 0)
+
+    def test_rational_targets_are_exact(self) -> None:
+        reference_speed = """\
+            import time
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b):
+                time.sleep(0.015)
+                return b.x * b.x
+        """
+        half = self._write_spec("half_spec.py", run_body="return lib.square(box)", target="1/2")
+        three_halves = self._write_spec("three_halves_spec.py", run_body="return lib.square(box)", target="1.5")
+        self.assertEqual(self._run_verifier(reference_speed, spec_path=half)[0], 1)
+        self.assertEqual(self._run_verifier(reference_speed, spec_path=three_halves)[0], 0)
 
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))
