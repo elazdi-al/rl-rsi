@@ -45,15 +45,15 @@ By moving orchestration directly into compiled Lean + C, the runtime TCB is now 
 
 ## 3. Audit Remediation Log (Regression-Verified)
 
-All five runtime/protocol issues found in the initial audit were fixed and are regression-tested in [`verifier/test_local.sh`](verifier/test_local.sh) and [`verifier/test_verifier.sh`](verifier/test_verifier.sh):
+All five runtime/protocol issues found in the initial audit were fixed and are regression-tested in [`verifier/test_verifier.py`](verifier/test_verifier.py) (both native and `--docker` modes):
 
 | Issue | Severity | Fix Implemented | Regression Test |
 |---|---|---|---|
-| Pre-clock case leakage & `prepare()` work-shifting | Critical | `bind` sends only `{spec, warmup}`; Lean discloses secret batch strictly after C `CLOCK_BOOTTIME` `startClock` | `prepare_work_shift` → `payout=0` |
-| Veto test suite running as `root` before verification | Critical | Lean locks `logsDir` (`0700`), runs veto tests via `ct_run_unprivileged` (UID 65534), reaps all `nobody` procs | `logs_chmod_0700`, `forger_daemon` → `payout=0` |
-| 32× intra-batch memoization on identical copies | High | Every batch enforces distinct cases; reference & candidate execute identical distinct batches 1-to-1 | `batch_memoize` → `payout=0` |
-| 256-byte reply ceiling on large exact outputs | Medium | Outputs `> 255` B automatically hash to 65-byte SHA-256 hex digests on both sides | `large_output_hash` → `payout=1` |
-| Python ↔ Lean protocol & timing drift | Medium | Compiled Lean (`Runner.lean`) directly drives `nextCommand`/`runProtocol` and invokes `verifyRun` | All 9 local & Docker tests + offline replay |
+| Pre-clock case leakage & `prepare()` work-shifting | Critical | `bind` sends only `{spec, warmup}`; Lean discloses secret batch strictly after C `CLOCK_BOOTTIME` `startClock` | `test_prepare_work_shifting_blocked` |
+| Veto test suite running as `root` before verification | Critical | Lean locks `logsDir` (`0700`), runs veto tests via `ct_run_unprivileged` (UID 65534), reaps all `nobody` procs | `test_honest_submission_passes` (`0700`) + `test_veto_forger_daemon_blocked` |
+| 32× intra-batch memoization on identical copies | High | Every batch enforces distinct cases; reference & candidate execute identical distinct batches 1-to-1 | `test_batch_memoization_blocked` |
+| 256-byte reply ceiling on large exact outputs | Medium | Outputs `> 255` B automatically hash to 65-byte SHA-256 hex digests on both sides | `test_large_output_hash_passes` |
+| Python ↔ Lean protocol & timing drift | Medium | Compiled Lean (`Runner.lean`) directly drives `nextCommand`/`runProtocol` and invokes `verifyRun` | All 8 tests + offline replay assertions |
 
 ---
 

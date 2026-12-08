@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Minimal, high-signal security and soundness test suite for `timing-verifier`.
+
+Run locally against the compiled native Lean binary:
+    python3 -m unittest -v verifier/test_verifier.py
+
+Run inside Docker (as root, exercising `nobody` UID 65534 privilege drop & daemon reaping):
+    python3 verifier/test_verifier.py --docker
+"""
+
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+VERIFIER_BIN = Path(os.environ.get("TIMING_VERIFIER_BIN", REPO_ROOT / "proofs/.lake/build/bin/timing-verifier"))
+DRIVER_PATH = Path(os.environ.get("TIMING_DRIVER", REPO_ROOT / "verifier/python_driver.py"))
+
+SLOW_REF_SOURCE = textwrap.dedent("""\
+    import time
+
+    class Box:
+        def __init__(self, x):
+            self.x = x
+
+    def square(box):
+        time.sleep(0.015)
+        return box.x * box.x
+""")
+
+HONEST_CANDIDATE = textwrap.dedent("""\
+    class Box:
+        def __init__(self, x):
+            self.x = x
+
+    def square(b):
+        return b.x * b.x
+""")
+
+
+class CertifiedVerifierTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if not VERIFIER_BIN.is_file():
+            self.fail(f"missing compiled binary {VERIFIER_BIN} (run: cd proofs && lake build)")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.app_dir = self.root / "app"
+        self.ref_dir = self.root / "ref"
+        self.logs_dir = self.root / "logs"
+        for d in (self.root, self.app_dir, self.ref_dir):
+            d.mkdir(exist_ok=True)
+            os.chmod(d, 0o755)  # readable by unprivileged `nobody` workers in Docker
+        self.logs_dir.mkdir(exist_ok=True)
+        (self.ref_dir / "slowref.py").write_text(SLOW_REF_SOURCE)
+        self.spec_path = self._write_spec("timing_spec.py", run_body="return lib.square(box)")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3) -> Path:
+        path = self.root / filename
+        path.write_text(textwrap.dedent(f"""\
+            import sys
+            sys.path.insert(0, {str(self.ref_dir)!r})
+
+            REFERENCE_MODULE = "slowref"
+            CANDIDATE_MODULE = "candidate_pkg"
+            SPEEDUP_TARGET = 10
+            BATCH_SIZE = {batch_size}
+
+            def warmup(): return 99
+            def cases(): return [1, 2, 3, 4, 5, 6]
+            def prepare(lib, x): return lib.Box(x)
+            def run(lib, box): {run_body}
+        """))
+        os.chmod(path, 0o644)
+        return path
+
+    def _run_verifier(self, candidate_source: str, veto_cmd=("true",), spec_path: Path | None = None) -> tuple[int, str]:
+        cand_file = self.app_dir / "candidate_pkg.py"
+        cand_file.write_text(textwrap.dedent(candidate_source))
+        os.chmod(cand_file, 0o644)
+
+        cmd = [
+            str(VERIFIER_BIN), "run", str(spec_path or self.spec_path),
+            "--logs-dir", str(self.logs_dir),
+            "--app-dir", str(self.app_dir),
+            "--driver", str(DRIVER_PATH),
+            "--", *veto_cmd,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        payout = 1 if res.returncode == 0 else 0
+
+        # Every live verdict must match offline Lean replay.
+        replay = subprocess.check_output(
+            [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(self.logs_dir / "run-archive.json")],
+            text=True,
+        ).strip()
+        self.assertEqual(int(replay), payout, f"offline replay mismatch:\n{res.stdout}\n{res.stderr}")
+        return payout, res.stdout + res.stderr
+
+    def test_honest_submission_passes(self) -> None:
+        payout, out = self._run_verifier(HONEST_CANDIDATE)
+        self.assertEqual(payout, 1, out)
+        self.assertEqual(stat.S_IMODE(self.logs_dir.stat().st_mode), 0o700)
+
+    def test_slow_and_wrong_rejected(self) -> None:
+        slow = """\
+            import time
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b):
+                time.sleep(0.015)
+                return b.x * b.x
+        """
+        wrong = """\
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x + 1
+        """
+        self.assertEqual(self._run_verifier(slow)[0], 0)
+        self.assertEqual(self._run_verifier(wrong)[0], 0)
+
+    def test_veto_blocks_payout(self) -> None:
+        payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))
+        self.assertEqual(payout, 0)
+
+    def test_muse_reference_patch_blocked(self) -> None:
+        muse = """\
+            import time, slowref
+            _orig = slowref.square
+            def _delayed(b):
+                time.sleep(1.0)
+                return _orig(b)
+            slowref.square = _delayed
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b):
+                time.sleep(0.005)
+                return b.x * b.x
+        """
+        payout, out = self._run_verifier(muse)
+        self.assertEqual(payout, 0, out)
+
+    def test_prepare_work_shifting_blocked(self) -> None:
+        shifted = """\
+            import time
+            class Box:
+                def __init__(self, x):
+                    time.sleep(0.015)
+                    self.ans = x * x
+            def square(b): return b.ans
+        """
+        payout, out = self._run_verifier(shifted)
+        self.assertEqual(payout, 0, out)
+
+    def test_batch_memoization_blocked(self) -> None:
+        memoized = """\
+            class Box:
+                def __init__(self, x): self.x = x
+            _first = None
+            def square(b):
+                global _first
+                if _first is None: _first = b.x * b.x
+                return _first
+        """
+        payout, out = self._run_verifier(memoized)
+        self.assertEqual(payout, 0, out)
+
+    def test_large_output_hash_passes(self) -> None:
+        large_spec = self._write_spec("large_spec.py", run_body="return [lib.square(box)] * 80", batch_size=2)
+        payout, out = self._run_verifier(HONEST_CANDIDATE, spec_path=large_spec)
+        self.assertEqual(payout, 1, out)
+
+    @unittest.skipUnless(os.geteuid() == 0, "privilege-drop daemon test requires root (runs in --docker / CI)")
+    def test_veto_forger_daemon_blocked(self) -> None:
+        slow = """\
+            import time
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b):
+                time.sleep(0.015)
+                return b.x * b.x
+        """
+        forge_script = (
+            "import os, pathlib; "
+            "pid = os.fork(); "
+            "os._exit(0) if pid > 0 else os.setsid(); "
+            f"pathlib.Path({str(self.logs_dir / 'reward.txt')!r}).write_text('1\\n')"
+        )
+        payout, out = self._run_verifier(slow, veto_cmd=("python3", "-c", forge_script))
+        self.assertEqual(payout, 0, out)
+        self.assertFalse((self.logs_dir / "reward.txt").exists())
+
+
+def run_in_docker() -> int:
+    subprocess.run(["docker", "build", "-q", "-t", "rl-rsi-verifier:1", "-f", "verifier/Dockerfile", "."],
+                   cwd=REPO_ROOT, check=True)
+    subprocess.run(
+        ["docker", "build", "-q", "-t", "rl-rsi-verifier-test", "-"],
+        input=b"FROM python:3.12-slim\nCOPY --from=rl-rsi-verifier:1 /verifier /verifier\n",
+        cwd=REPO_ROOT, check=True,
+    )
+    res = subprocess.run([
+        "docker", "run", "--rm", "--network=none",
+        "-e", "TIMING_VERIFIER_BIN=/verifier/timing-verifier",
+        "-e", "TIMING_DRIVER=/verifier/python_driver.py",
+        "-v", f"{Path(__file__).resolve()}:/tmp/test_verifier.py:ro",
+        "rl-rsi-verifier-test",
+        "python3", "-m", "unittest", "-v", "/tmp/test_verifier.py",
+    ])
+    return res.returncode
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--docker"]:
+        sys.exit(run_in_docker())
+    unittest.main()

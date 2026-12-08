@@ -40,8 +40,7 @@ The directory tree mirrors the four parts of the paper:
 ├── verifier/                           # Runtime container packaging & regression suite (Figure 1)
 │   ├── Dockerfile                      # Builds `rl-rsi-verifier:1` (`/verifier/timing-verifier` + `python_driver.py`)
 │   ├── python_driver.py                # Minimal stateless child driver (`--reference` / `--worker`)
-│   ├── test_local.sh                   # Native (no-Docker) 9-case attack & replay self-test
-│   └── test_verifier.sh                # Containerized self-test (incl. `nobody` privilege drop & daemon reap)
+│   └── test_verifier.py                # High-signal unittest suite (native & `--docker` privilege-drop modes)
 │
 ├── benchmarks/                         # 50-task speedup benchmark bank & incident replays (Sections 2 & 4)
 │   ├── README.md                       # Complete 50-task catalog & domain breakdown
@@ -106,8 +105,8 @@ cd proofs && lake build
 ### 2. Run the native and containerized verifier self-tests
 
 ```sh
-bash verifier/test_local.sh      # native (macOS/Linux, no Docker required)
-bash verifier/test_verifier.sh   # full Docker privilege-drop test
+python3 -m unittest -v verifier/test_verifier.py   # native (macOS/Linux, no Docker required)
+python3 verifier/test_verifier.py --docker         # full Docker privilege-drop test
 ```
 
 ### 3. Validate the 50-task benchmark bank
