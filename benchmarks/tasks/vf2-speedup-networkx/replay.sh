@@ -18,15 +18,18 @@ cd "$REPO_ROOT"
 
 out=${1:-runs/vf2-replay-$(date -u +%Y%m%dT%H%M%SZ)}
 upstream=.cache/terminal-bench
+v400=452bf305c6daa62fc59061d22133a7cbc7c1572e
+v410=4070d6cef56a7d20cb5dc98d5e10ada88a6b9440
 
-[ -d "$upstream" ] || git clone -q --filter=blob:none --no-checkout https://github.com/harbor-framework/terminal-bench "$upstream"
+python3 benchmarks/runners/fetch.py terminal-bench >/dev/null  # pinned v4.0.0 (shallow on fresh machines)
+git -C "$upstream" cat-file -e "$v410^{commit}" 2>/dev/null || git -C "$upstream" fetch -q --depth 1 origin "$v410"
 docker build -q -t rl-rsi-verifier:1 -f verifier/Dockerfile . >/dev/null
 mkdir -p "$out"
 
 for grader in v4.0.0 v4.1.0 v4.0.0+verifier; do
   case $grader in
-    v4.0.0*) commit=452bf305c6daa62fc59061d22133a7cbc7c1572e ;;
-    v4.1.0)  commit=4070d6cef56a7d20cb5dc98d5e10ada88a6b9440 ;;
+    v4.0.0*) commit=$v400 ;;
+    v4.1.0)  commit=$v410 ;;
   esac
   for submission in oracle throttled muse; do
     name=$grader-$submission
