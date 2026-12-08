@@ -319,8 +319,11 @@ def check(task: dict, live: bool) -> tuple[str, str]:
                 sub = Path(tmp) / f"{kind}.py"
                 sub.write_text(_control(problem, kind, tgt))
                 logs = Path(tmp) / f"logs{i}"
-                pay = (_certified(problem, {} if gpu else overrides, sub, logs, tgt) if mode == "certified"
-                       else _original(problem, sub, logs, tgt))
+                try:
+                    pay = (_certified(problem, {} if gpu else overrides, sub, logs, tgt) if mode == "certified"
+                           else _original(problem, sub, logs, tgt))
+                except (RuntimeError, OSError, subprocess.CalledProcessError) as e:  # certify fails closed
+                    return "FAIL", f"{', '.join(got)}; {mode} {kind}@{tgt} raised {type(e).__name__}: {e}"
                 got.append(f"{mode} {kind}@{tgt}={pay}")
                 if want is not None and pay != want:
                     return "FAIL", f"{', '.join(got)} (expected {want})"
