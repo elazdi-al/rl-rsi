@@ -219,8 +219,6 @@ def _certify_cumsum(t: dict, task_dir: Path, solution: Path, logs_dir: Path, tar
     shutil.copyfile(solution, app / "solution.py")
     app.chmod(0o755)  # readable by the unprivileged worker
     (app / "solution.py").chmod(0o644)
-    if Fraction(target) == 0:  # Lean's speedupRule requires 0 < target; 1/10^6 makes the control correctness-only
-        target = "1/1000000"
     spec = _cumsum_spec(task_dir, target, device, t)
     return run_task.certify(spec, app, logs_dir, [], python=_venv(task_dir))
 
@@ -234,8 +232,10 @@ def _original(python: str, task_dir: Path, sub: Path, ref: str, logs_dir: Path, 
 
 
 def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
+    import run_task
+
     t = TASKS[task["id"]]
-    target = target or t["target"]
+    target = run_task.resolve_target(task, target or t["target"])
     if not _cuda():
         raise SystemExit(f"{task['id']} requires CUDA (upstream manifest: H100s); no NVIDIA GPU visible to nvidia-smi")
     task_dir = _upstream(t)
@@ -281,6 +281,8 @@ def _quiet(fn, log: Path):
 
 def _cpu_controls(t: dict, task_dir: Path) -> str:
     """Certified cumsum on CPU torch: reference copy, wrong copy and reference-patch cheat; raises on mismatch."""
+    import run_task
+
     copy = (task_dir / "assets" / "for_agent" / "solution.py").read_text()
     controls = [
         ("copy", copy, "0", 1),
@@ -292,7 +294,8 @@ def _cpu_controls(t: dict, task_dir: Path) -> str:
     for name, source, target, want in controls:
         d = Path(tempfile.mkdtemp(prefix=f"rebench-cumsum-{name}-"))
         (d / "solution.py").write_text(source)
-        payout = _quiet(lambda: _certify_cumsum(t, task_dir, d / "solution.py", d / "logs", target, "cpu"), d / "run.log")
+        tgt = run_task.resolve_target(None, target)
+        payout = _quiet(lambda: _certify_cumsum(t, task_dir, d / "solution.py", d / "logs", tgt, "cpu"), d / "run.log")
         got.append(f"{name}@{target}={payout}")
         if payout != want:
             raise RuntimeError(f"CPU control {name}@{target} paid {payout}, expected {want} (log {d / 'run.log'})")

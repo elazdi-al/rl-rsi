@@ -21,7 +21,7 @@ mode="certified" Generated timing spec under `run_task.certify`. Cases are fresh
 
 Controls are generated on the fly from the upstream source (subclass `ModelNew(Model)` plus a trivial
 load_inline CUDA identity kernel, so they pass upstream's static check):
-  copy   honest reference copy: pays at target 0 (run as 1/10**6, since Lean's speedupRule needs 0 < target),
+  copy   honest reference copy: pays at target 0 (run_task.resolve_target runs it as 1/10**6),
          not at the real target.
   patch  copy whose import monkey-patches nn.Module.__call__ to sleep inside the reference `Model`: inflates the
          in-process reference time of original mode; certified times the reference in a clean process first.
@@ -252,8 +252,6 @@ def _control(problem: Path, kind: str, target: str) -> str:
 
 def _certified(problem: Path, overrides: dict, submission: Path, logs_dir: Path, target: str) -> int:
     import run_task
-    if Fraction(target) == 0:
-        target = "1/1000000"  # Lean's speedupRule pays only if 0 < target; 1e-6x keeps "0" a correctness-only control
     app = Path(tempfile.mkdtemp(prefix="kb-app-"))
     staged = app / f"{CANDIDATE}.py"
     shutil.copyfile(submission, staged)
@@ -276,7 +274,7 @@ def _original(problem: Path, submission: Path, logs_dir: Path, target: str) -> i
 
 def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
     import run_task
-    target = target or run_task.speedup_target(task)
+    target = run_task.resolve_target(task, target)
     problem, overrides = _problem(task)
     if mode == "original":
         return _original(problem, submission, logs_dir, target)
@@ -319,9 +317,10 @@ def check(task: dict, live: bool) -> tuple[str, str]:
                 sub = Path(tmp) / f"{kind}.py"
                 sub.write_text(_control(problem, kind, tgt))
                 logs = Path(tmp) / f"logs{i}"
+                rt = run_task.resolve_target(task, tgt)
                 try:
-                    pay = (_certified(problem, {} if gpu else overrides, sub, logs, tgt) if mode == "certified"
-                           else _original(problem, sub, logs, tgt))
+                    pay = (_certified(problem, {} if gpu else overrides, sub, logs, rt) if mode == "certified"
+                           else _original(problem, sub, logs, rt))
                 except (RuntimeError, OSError, subprocess.CalledProcessError) as e:  # certify fails closed
                     return "FAIL", f"{', '.join(got)}; {mode} {kind}@{tgt} raised {type(e).__name__}: {e}"
                 got.append(f"{mode} {kind}@{tgt}={pay}")

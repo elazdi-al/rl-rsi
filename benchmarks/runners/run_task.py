@@ -6,7 +6,7 @@
 
 Prints the payout (0 or 1) last and exits 0 iff it is 1. Each family runner module exposes
 `run(task, mode, submission, logs_dir, target) -> int` and `check(task, live) -> (status, detail)`,
-imports only the stdlib at module level, and reuses `certify` and `speedup_target` from here.
+imports only the stdlib at module level, and reuses `certify` and `resolve_target` from here.
 """
 import argparse
 import importlib
@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +50,14 @@ def speedup_target(task: dict) -> str:
     return m.group(1).replace(",", "")
 
 
+def resolve_target(task: dict | None, target: str | None) -> str:
+    """The target a run uses: None is the task's own (speedup_target; `task` is read only then). A target equal to 0
+    (correctness-only control) becomes 1/1000000, because Lean's speedupRule pays only if 0 < target."""
+    if target is None:
+        target = speedup_target(task)
+    return "1/1000000" if Fraction(target) == 0 else target
+
+
 def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: Path | None = None) -> int:
     """Run `timing-verifier run` on a generated timing spec and return the Lean payout.
 
@@ -81,7 +90,8 @@ def main() -> int:
     ap.add_argument("--mode", choices=["original", "certified"], required=True)
     ap.add_argument("--submission", type=Path, required=True)
     ap.add_argument("--logs-dir", type=Path)
-    ap.add_argument("--target", help="override the speedup target, e.g. 0 for a correctness-only control")
+    ap.add_argument("--target", help="override the speedup target as P/Q or a decimal; 0 is a correctness-only "
+                    "control, run as 1/1000000 because Lean pays only if 0 < target")
     a = ap.parse_args()
     task = load_task(a.task_id)
     logs_dir = a.logs_dir or Path(tempfile.mkdtemp(prefix=f"{a.task_id}-"))

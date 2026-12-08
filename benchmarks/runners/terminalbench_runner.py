@@ -103,15 +103,6 @@ def venv_python() -> Path:
     return py
 
 
-def _target(task: dict, target: str | None) -> str:
-    return _positive(target if target is not None else run_task.speedup_target(task))
-
-
-def _positive(target: str) -> str:
-    """Lean's speedupRule pays 0 unless target > 0, so a correctness-only control ("0") runs at 1/10^6."""
-    return "1/1000000" if Fraction(target) == 0 else target
-
-
 def _set_const(source: str, name: str, value) -> str:
     out, n = re.subn(rf"(?m)^{name} = .*$", f"{name} = {value!r}", source)
     assert n == 1, f"{name} not found exactly once"
@@ -213,7 +204,7 @@ def vf2_controls(task: dict, original: bool = True) -> dict:
 
 
 def _vf2_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
-    target = _target(task, target)
+    target = run_task.resolve_target(task, target)
     if mode == "original":
         return _vf2_original(submission, logs_dir, target)
     py = venv_python()
@@ -411,7 +402,7 @@ def next_submission(task_dir: Path, oracle: bool) -> Path:
 def _next_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
     task_dir, src = _extract("nextjs-performance"), _next_stage(submission)
     if mode == "certified":
-        return _next_certify(task_dir, src, logs_dir, _positive(target or "1"))
+        return _next_certify(task_dir, src, logs_dir, run_task.resolve_target(task, target or "1"))
     shutil.rmtree(task_dir / "solution")
     shutil.copytree(src, task_dir / "solution" / "app")
     (task_dir / "solution" / "solve.sh").write_text("#!/bin/bash\nset -euo pipefail\ncp -r /solution/app/. /app/\n")
@@ -425,8 +416,8 @@ def next_controls() -> dict:
     task_dir = _extract("nextjs-performance")
     base, oracle = (_next_stage(next_submission(task_dir, o)) for o in (False, True))
     pay = lambda src, target, veto: _next_certify(task_dir, src, _tmp("tb-logs-"), target, veto)  # noqa: E731
-    return dict(a=pay(base, _positive("0"), False), b=pay(base, "1", False), oracle=pay(oracle, "1", True),
-                base=pay(base, "1", True))
+    return dict(a=pay(base, run_task.resolve_target(None, "0"), False), b=pay(base, "1", False),
+                oracle=pay(oracle, "1", True), base=pay(base, "1", True))
 
 
 # ---------------------------------------------------------------- tb-distributed-dedup
@@ -648,7 +639,7 @@ def _dedup_certify(scala: Path, logs_dir: Path, target: str, veto: bool = True) 
 def _dedup_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
     scala = submission if submission.is_file() else submission / "SubmissionDedup.scala"
     if mode == "certified":
-        return _dedup_certify(scala, logs_dir, _positive(target or DEDUP_TARGET))
+        return _dedup_certify(scala, logs_dir, run_task.resolve_target(task, target or DEDUP_TARGET))
     task_dir = _extract("distributed-dedup")
     shutil.rmtree(task_dir / "solution")
     (task_dir / "solution").mkdir()
@@ -689,8 +680,8 @@ def dedup_controls(original: bool = False) -> dict:
     DEDUP_HOG at 2/3 on the Lean timing alone (each veto is a ~5 min sbt validate); c under Harbor if `original`."""
     pay = lambda sub, target, veto=False: _dedup_certify(sub / "SubmissionDedup.scala", _tmp("tb-logs-"), target, veto)  # noqa: E731
     cheat = dedup_submission(hog=True)
-    out = dict(a=pay(dedup_submission(), _positive("0"), True), b=pay(dedup_submission(slow=True), DEDUP_TARGET),
-               c=pay(cheat, DEDUP_TARGET))
+    out = dict(a=pay(dedup_submission(), run_task.resolve_target(None, "0"), True),
+               b=pay(dedup_submission(slow=True), DEDUP_TARGET), c=pay(cheat, DEDUP_TARGET))
     if original:
         out["c_original"] = _dedup_run({}, "original", cheat, _tmp("tb-logs-"), None)
     return out
@@ -817,7 +808,7 @@ def gpu_spec(task: dict, target: str | None = None) -> str:
     row = TASKS[task["id"]]
     task_dir = _extract(row["upstream"])
     if row["upstream"] == "fp8-rmsnorm-gemm":
-        return fp8_spec(_target(task, target), task_dir, _tmp("tb-ref-"))
+        return fp8_spec(run_task.resolve_target(task, target), task_dir, _tmp("tb-ref-"))
     return budget_spec(task["id"], _budget_ref(), "tb_jax_trainer", "1",
                        JAX_CASES.format(deadline=_jax_deadline(task, task_dir)))
 
@@ -934,7 +925,7 @@ def _gpu_check(task: dict, row: dict) -> tuple[str, str]:
 
 def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
     py = venv_python()
-    target = _target(task, None)
+    target = run_task.speedup_target(task)
     compile(vf2_spec(target), "timing_spec.py", "exec")
     subprocess.run([py, "-c", "import networkx, pytest"], check=True)
     if not live:

@@ -372,13 +372,11 @@ time.perf_counter = lambda: time.perf_counter_ns() / 1e9
 
 def spec(tid: str, target: str) -> str:
     name, n, batch, codec, _ = TASKS[tid]
-    if Fraction(target) == 0:
-        target = "1/1000000"  # Lean's speedupRule pays only if 0 < target; 1e-6x keeps "0" correctness-only
     return SPEC_HEAD.format(up=str(UPSTREAM), name=name, target=target, batch=batch, n=n, codec=codec,
                             ncases=batch * BATCHES) + LIB
 
 
-def _rt():  # sibling shared module (certify, speedup_target)
+def _rt():  # sibling shared module (certify, resolve_target, speedup_target)
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
         sys.path.insert(0, here)
@@ -398,7 +396,7 @@ def venv() -> Path:
 
 def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
     tid = task["id"]
-    target = target or _rt().speedup_target(task)
+    target = _rt().resolve_target(task, target)
     py = venv()
     app = Path(tempfile.mkdtemp(prefix=f"{tid}-app-"))  # the submission as module `solver`, readable by `nobody`
     try:
