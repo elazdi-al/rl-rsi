@@ -62,13 +62,14 @@ class CertifiedVerifierTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3, target: str = "10") -> Path:
+    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3, target: str = "10",
+                    reference: str = "slowref") -> Path:
         path = self.root / filename
         path.write_text(textwrap.dedent(f"""\
             import sys
             sys.path.insert(0, {str(self.ref_dir)!r})
 
-            REFERENCE_MODULE = "slowref"
+            REFERENCE_MODULE = {reference!r}
             CANDIDATE_MODULE = "candidate_pkg"
             SPEEDUP_TARGET = {target!r}
             BATCH_SIZE = {batch_size}
@@ -139,6 +140,29 @@ class CertifiedVerifierTests(unittest.TestCase):
         three_halves = self._write_spec("three_halves_spec.py", run_body="return lib.square(box)", target="1.5")
         self.assertEqual(self._run_verifier(reference_speed, spec_path=half)[0], 1)
         self.assertEqual(self._run_verifier(reference_speed, spec_path=three_halves)[0], 0)
+
+    def test_reference_noise_spike_cannot_inflate_speedup(self) -> None:
+        (self.ref_dir / "spikyref.py").write_text(textwrap.dedent("""\
+            import time
+            _seen = set()
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(box):
+                time.sleep(0.015 if box.x in _seen else 0.06)
+                _seen.add(box.x)
+                return box.x * box.x
+        """))
+        reference_speed = """\
+            import time
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b):
+                time.sleep(0.015)
+                return b.x * b.x
+        """
+        spec = self._write_spec("spiky_spec.py", run_body="return lib.square(box)", target="2", reference="spikyref")
+        payout, out = self._run_verifier(reference_speed, spec_path=spec)
+        self.assertEqual(payout, 0, out)
 
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))

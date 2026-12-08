@@ -82,14 +82,20 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
         if len(set(encoded_items)) != len(encoded_items):
             raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
 
-        gc.collect()
-        gc.disable()
-        try:
-            start_ns = read_clock_ns()
-            results = [spec.run(ref_lib, spec.prepare(ref_lib, c)) for c in batch]
-            end_ns = read_clock_ns()
-        finally:
-            gc.enable()
+        # Keep the fastest of REFERENCE_REPEATS clean runs: each is a genuine pre-candidate call, and the
+        # minimum only lowers L, so host noise during reference timing cannot inflate the speedup.
+        start_ns, end_ns = 0, 1 << 62
+        for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 3)))):
+            gc.collect()
+            gc.disable()
+            try:
+                t0 = read_clock_ns()
+                results = [spec.run(ref_lib, spec.prepare(ref_lib, c)) for c in batch]
+                t1 = read_clock_ns()
+            finally:
+                gc.enable()
+            if t1 - t0 < end_ns - start_ns:
+                start_ns, end_ns = t0, t1
 
         payload = json.dumps(batch, separators=(",", ":"))
         cases.append(
