@@ -917,12 +917,18 @@ def _gpu_check(task: dict, row: dict) -> tuple[str, str]:
     err = _docker_check(task_dir / "environment" / "Dockerfile", task_dir / "tests" / "Dockerfile")
     if err:
         return "FAIL", err
-    if row.get("budget") and _jax_deadline(task, task_dir) > LEAN_REPLY_TIMEOUT_S:
-        return "FAIL", (f"deadline {_jax_deadline(task, task_dir):.0f} s exceeds the Lean worker reply timeout "
-                        f"({LEAN_REPLY_TIMEOUT_S} s, Runner.lean): an honest run can never pay; needs a per-plan timeout")
+    note = ""
+    if row.get("budget"):
+        deadline = _jax_deadline(task, task_dir)
+        if row["budget"] > LEAN_REPLY_TIMEOUT_S:
+            return "FAIL", (f"budget {row['budget']} s (deadline {deadline:.0f} s) exceeds the Lean worker reply timeout "
+                            f"({LEAN_REPLY_TIMEOUT_S} s, Runner.lean): an honest run cannot reply in time; needs a per-plan timeout")
+        if deadline > LEAN_REPLY_TIMEOUT_S:
+            note = (f"; effective deadline is the {LEAN_REPLY_TIMEOUT_S} s Lean reply timeout, not budget x margin = "
+                    f"{deadline:.0f} s; warmup (XLA compile) must fit the 120 s ready timeout")
     cuda = "CUDA present" if _has_cuda() else "no CUDA here: run() fails cleanly with 'requires CUDA'"
     return "GPU-env-ready", (f"upstream {row['upstream']}@{PIN[:8]} extracted, spec + staged oracle compile, "
-                             f"Dockerfiles pass --check; {cuda}")
+                             f"Dockerfiles pass --check; {cuda}{note}")
 
 
 def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
