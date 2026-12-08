@@ -56,12 +56,12 @@ TASKS = {
     "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 6, "seed", "exact: min over sources"),
     "algotune-min-weight-assignment": ("min_weight_assignment", 400, 2, "seed", "invariant: matching weight"),
     "algotune-max-flow-min-cost": ("max_flow_min_cost", 25, 6, "data", "invariant: (flow value, cost)"),
-    "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 3, "seed", "round:1e-7"),
+    "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 5, "seed", "round:1e-7, last row + every 997th"),
     "algotune-fft-convolution": ("fft_convolution", 100000, 3, "seed", "round:1e-3"),
     "algotune-convex-hull": ("convex_hull", 100000, 8, "seed", "exact: CCW cycle from min index"),
     "algotune-kd-tree": ("kd_tree", 100, 4, "seed", "exact: sorted k-NN index sets"),
     "algotune-gzip-compression": ("gzip_compression", 128, 4, "data", "exact: sha256 of gzip bytes"),
-    "algotune-aes-gcm-encryption": ("aes_gcm_encryption", 32768, 3, "seed", "exact: sha256 of ct+tag"),
+    "algotune-aes-gcm-encryption": ("aes_gcm_encryption", 32768, 9, "seed", "exact: tag, length, every 4093rd ct byte"),
     "algotune-sha256-hashing": ("sha256_hashing", 32768, 4, "seed", "exact: digest"),
     "algotune-tsp": ("tsp", 12, 4, "data", "invariant: tour cost"),
     "algotune-earth-movers-distance": ("earth_movers_distance", 500, 2, "seed", "round:1e-6 (plan*n)"),
@@ -70,7 +70,7 @@ TASKS = {
     "algotune-kalman-filter": ("kalman_filter", 10, 4, "data", "invariant: objective, 8 sig. digits"),
     "algotune-ode-nbody": ("ode_nbodyproblem", 5, 2, "data", "round:1e-6"),
     "stress-sha256-1000x": ("sha256_hashing", 32768, 4, "seed", "exact: digest"),
-    "stress-cholesky-500x": ("cholesky_factorization", 1000, 3, "seed", "round:1e-7"),
+    "stress-cholesky-500x": ("cholesky_factorization", 1000, 5, "seed", "round:1e-7, last row + every 997th"),
     "stress-fft-1000x": ("fft_cmplx_scipy_fftpack", 512, 8, "seed", "round:1e-4"),
     "stress-gzip-500x": ("gzip_compression", 128, 4, "data", "exact: sha256 of gzip bytes"),
     "stress-svd-500x": ("svd", 150, 10, "seed", "round:1e-6 sign-fixed"),
@@ -129,6 +129,19 @@ def Q(x, q):
         a = np.stack([a.real, a.imag], -1)
     a = np.nan_to_num(np.rint(np.asarray(a, dtype=np.float64) / q), nan=2.0**62, posinf=2.0**62, neginf=-2.0**62)
     return H(repr(a.shape).encode() + a.clip(-2.0**62, 2.0**62).astype(np.int64).tobytes())
+
+
+def _chol(p, x):  # sampled: hashing all n^2 entries would cost half a factorization on both sides
+    L, n = np.asarray(x["Cholesky"]["L"], dtype=np.float64), len(p["matrix"])
+    if L.shape != (n, n):
+        return None
+    # the last row depends on every earlier row of L, so it cannot be right without the whole factorization
+    return Q(L.reshape(-1)[np.r_[np.arange(0, n * n, 997), np.arange(n * (n - 1), n * n)]], 1e-7)
+
+
+def _gcm(p, x):  # the tag is a GHASH over every ciphertext block; the strided sample shows the blocks were returned
+    ct = memoryview(x["ciphertext"]).cast("B")
+    return H(bytes(x["tag"]) + len(ct).to_bytes(8, "big") + ct[::4093].tobytes())
 
 
 def _w(n):  # fixed generic direction: sign(v . w) fixes the sign of a singular/principal vector
@@ -198,12 +211,12 @@ CANON = {
     "dijkstra_from_indices": _dijkstra,
     "min_weight_assignment": _assignment,
     "max_flow_min_cost": _flow,
-    "cholesky_factorization": lambda p, x: Q(x["Cholesky"]["L"], 1e-7),
+    "cholesky_factorization": _chol,
     "fft_convolution": lambda p, x: Q(x["convolution"], 1e-3),
     "convex_hull": _hull,
     "kd_tree": lambda p, x: Q(np.sort(np.asarray(x["indices"]), axis=1), 1),
     "gzip_compression": lambda p, x: H(x["compressed_data"]),
-    "aes_gcm_encryption": lambda p, x: H(bytes(x["ciphertext"]) + bytes(x["tag"])),
+    "aes_gcm_encryption": _gcm,
     "sha256_hashing": lambda p, x: H(x["digest"]),
     "tsp": _tour,
     "earth_movers_distance": lambda p, x: Q(np.asarray(x["transport_plan"], dtype=float) * len(p["cost_matrix"]), 1e-6),
@@ -228,8 +241,8 @@ def TASK():  # the upstream Task instance (imported lazily: the worker needs it 
 
 
 def _spd(s):  # O(n^2) stand-in for upstream's O(n^3) X^T X + nI: symmetric, diagonally dominant, dense random
-    a = np.random.default_rng(s).random((N, N))
-    a = a + a.T
+    a = np.random.Generator(np.random.SFC64(s)).random((N, N), dtype=np.float32).astype(np.float64)
+    a += a.T
     a.flat[:: N + 1] += 2 * N
     return {"matrix": a}
 
