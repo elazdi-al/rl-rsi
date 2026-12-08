@@ -494,19 +494,25 @@ def _original(tid: str, app: str, target: str, out: str) -> int:
     import statistics
     name, n = TASKS[tid][:2]
     sys.path.insert(0, str(UPSTREAM))
+    import orjson
+    from AlgoTuneTasks.base import _convert_large_ints_to_str
     from AlgoTuneTasks.factory import TaskFactory
     from AlgoTuner.utils.evaluator.baseline_manager import BaselineManager
     from AlgoTuner.utils.evaluator.main import evaluate_code_on_dataset
-    from AlgoTuner.utils.serialization import DatasetEncoder
+    from AlgoTuner.utils.serialization import DatasetEncoder, externalize_large_arrays
     from AlgoTuner.utils.streaming_json import stream_jsonl
 
     t0 = time.time()
     data = tempfile.TemporaryDirectory(prefix=f"{tid}-data-")
     task = TaskFactory(name, data_dir=data.name)
     path = Path(data.name, f"{name}_T100ms_n{n}_size{ORIGINAL_PROBLEMS}_test.jsonl")
-    seeds = random.SystemRandom().sample(range(1, 2**32), ORIGINAL_PROBLEMS)
-    path.write_text("".join(json.dumps({"id": i, "seed": s, "problem": task.generate_problem(n, s)},
-                                       cls=DatasetEncoder) + "\n" for i, s in enumerate(seeds)))
+    encoder = DatasetEncoder()
+    with open(path, "wb") as f:  # the record format and write path of upstream Task.load_dataset (base.py)
+        for s in random.SystemRandom().sample(range(1, 2**32), ORIGINAL_PROBLEMS):
+            rec = {"k": n, "seed": s, "problem": task.generate_problem(n, s), "median_oracle_time_ms": -1}
+            rec = encoder._preprocess_for_json(externalize_large_arrays(rec, Path(data.name)))
+            f.write(orjson.dumps(_convert_large_ints_to_str(rec), default=encoder.default,
+                                 option=orjson.OPT_APPEND_NEWLINE))
     # Same order as scripts/evaluate_results.py: baselines first, then CODE_DIR and the isolated solver runs.
     os.environ.update(SKIP_DATASET_GEN="1", AGENT_MODE="1", ISOLATED_EVAL="1")
     baseline = BaselineManager(task).get_baseline_times(subset="test")
