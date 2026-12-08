@@ -84,7 +84,7 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
 
         # Keep the fastest of REFERENCE_REPEATS clean runs: each is a genuine pre-candidate call, and the
         # minimum only lowers L, so host noise during reference timing cannot inflate the speedup.
-        start_ns, end_ns = 0, 1 << 62
+        start_ns, end_ns, best_results = 0, 1 << 62, None
         for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 3)))):
             gc.collect()
             gc.disable()
@@ -95,14 +95,14 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
             finally:
                 gc.enable()
             if t1 - t0 < end_ns - start_ns:
-                start_ns, end_ns = t0, t1
+                start_ns, end_ns, best_results = t0, t1, results
 
         payload = json.dumps(batch, separators=(",", ":"))
         cases.append(
             dict(
                 nonce=secrets.token_hex(16),
                 input=sha256_hex(payload.encode()),
-                expectedAnswer=format_reply(results),
+                expectedAnswer=format_reply(best_results),
                 referenceStartNs=start_ns,
                 referenceEndNs=end_ns,
             )
