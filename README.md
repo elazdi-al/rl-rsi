@@ -46,6 +46,7 @@ The directory tree mirrors the four parts of the paper:
 │   ├── README.md                       # Complete 50-task catalog & domain breakdown
 │   ├── schema.json                     # Strict schema enforced on every task.json
 │   ├── validate.py                     # Automated bank validator
+│   ├── eval/                           # Claude Code (AI SDK) evaluation harness & full trace archiver
 │   ├── runners/                        # fetch.py, run_task.py, check_readiness.py + 4 family runners
 │   └── tasks/
 │       ├── vf2-speedup-networkx/       # Task #1: task.json + full Harbor replay harness
@@ -121,9 +122,18 @@ python3 benchmarks/runners/check_readiness.py [--live]  # per-task readiness tab
 python3 benchmarks/runners/run_task.py <task-id> --mode {original,certified} --submission PATH [--target P/Q]
 ```
 
+### 4. Run full Claude Code (`opus` / `claude-opus-5-5`) agent evaluation with trace archiving
+
+```sh
+cd benchmarks/eval && bun install && cd ../..
+bun run benchmarks/eval/run_eval.ts --run-id final-opus --model opus --effort high --max-turns 30
+```
+
+Runs a Claude Code session inside an isolated workspace for each of the 27 CPU-ready tasks, grades each submission under **both** the original upstream grader and the compiled Lean verifier, archives full session traces (`ai_sdk_stream.jsonl`, `claude_messages.json`, verbatim `claude_session.jsonl`, workspace files, `evaluation-plan.json`, `run-archive.json`), and writes resumable `summary.{md,csv,jsonl}` under `runs/<run-id>/`.
+
 See [benchmarks/README.md](benchmarks/README.md#running-tasks) for submission formats and per-task readiness.
 
-### 4. Replay a recorded trial offline
+### 5. Replay a recorded trial offline
 
 Every graded trial writes `evaluation-plan.json` and `run-archive.json` to `/logs/verifier`. Anyone can re-verify the payout offline without executing candidate code:
 
@@ -131,7 +141,7 @@ Every graded trial writes `evaluation-plan.json` and `run-archive.json` to `/log
 proofs/.lake/build/bin/timing-verifier verify evaluation-plan.json run-archive.json
 ```
 
-### 5. Attach the certified verifier to a Harbor task
+### 6. Attach the certified verifier to a Harbor task
 
 See [`benchmarks/tasks/vf2-speedup-networkx/certified_verifier.patch`](benchmarks/tasks/vf2-speedup-networkx/certified_verifier.patch) for a complete example:
 

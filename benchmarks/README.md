@@ -25,6 +25,7 @@ benchmarks/
 ├── README.md                          # This catalog
 ├── schema.json                        # Strict JSON schema enforced on all 50 tasks
 ├── validate.py                        # Automated integrity checker
+├── eval/                              # Claude Code (ai-sdk-provider-claude-code) runner & trace archiver
 ├── runners/                           # fetch.py, run_task.py, check_readiness.py, one runner per upstream family
 └── tasks/
     ├── vf2-speedup-networkx/          # task.json + Muse incident replay (replay.sh, certified_verifier.patch)
@@ -37,6 +38,9 @@ benchmarks/
 python3 benchmarks/runners/fetch.py [algotune kernelbench re-bench terminal-bench]   # pinned upstream clones in .cache/
 python3 benchmarks/runners/run_task.py <task-id> --mode {original,certified} --submission PATH [--logs-dir DIR] [--target P/Q]
 python3 benchmarks/runners/check_readiness.py [--live] [task-id ...]
+
+# Run Claude Code Opus agents across all 27 CPU-ready tasks with full trace archiving & dual grading:
+bun run benchmarks/eval/run_eval.ts --run-id final-opus --model opus --effort high --max-turns 30
 ```
 
 `run_task.py` routes a task by `source.benchmark` to its family runner (`algotune_runner.py`, `terminalbench_runner.py`, `kernelbench_runner.py`, `rebench_runner.py`) and prints the payout (0 or 1) last. `original` runs the pinned upstream grader; `certified` generates a timing spec, runs `proofs/.lake/build/bin/timing-verifier run`, and fails unless offline `timing-verifier verify` reproduces the payout. `--target` overrides the task's target; `0` is a correctness-only control (run as 1/1000000, since Lean pays only if target > 0). Each runner's docstring gives its submission format (AlgoTune `solver.py`, KernelBench a `ModelNew` module, Terminal-Bench an `/app`-like directory, RE-Bench `solution.py`). Runners build their venvs with `uv` under `.cache/venvs/`; Terminal-Bench nextjs and dedup also need Docker (dedup: Java 17), Terminal-Bench original mode needs Harbor, and GPU tasks need CUDA.

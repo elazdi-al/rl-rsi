@@ -3,4 +3,5 @@
 runs/
 .lake/
 __pycache__/
+node_modules/
 /paper/build/
