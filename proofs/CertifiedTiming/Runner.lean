@@ -130,11 +130,11 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String)) (rewa
       if refLower > 0 && r0 ≤ r1 then
         let candUpper := r1 - r0 + 2 * plan.clockErrorBound
         let effCand := max 1 candUpper
-        let speedup := (refLower.toFloat * plan.batchSize.toFloat) / effCand.toFloat
+        let speedup := refLower.toFloat / effCand.toFloat
         logSum := logSum + Float.log speedup
         measured := measured + 1
         let refSec := refLower.toFloat / 1e9
-        let candSec := effCand.toFloat / plan.batchSize.toFloat / 1e9
+        let candSec := effCand.toFloat / 1e9
         IO.println s!"  Case {idx}: reference_lower={formatFixed refSec 4}s, candidate_upper={formatFixed candSec 7}s, speedup={formatFixed speedup 1}x"
       else
         IO.println s!"  Case {idx}: no certified measurement (non-positive bound)"
@@ -144,7 +144,9 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String)) (rewa
   if measured > 0 && measured == plan.cases.length then
     let geomean := Float.exp (logSum / measured.toFloat)
     IO.println s!"  Geomean speedup:      {formatFixed geomean 1}x"
-  IO.println s!"  Threshold:            {plan.speedupTarget}x"
+  let threshold := if plan.batchSize == 1 then toString plan.speedupTarget
+    else s!"{plan.speedupTarget}/{plan.batchSize}"
+  IO.println s!"  Threshold:            {threshold}x"
   let verdict := if reward == 1 then "PASS" else "FAIL"
   IO.println s!"  Result:               {verdict} (Lean payout {reward})"
 

@@ -21,6 +21,7 @@ import secrets
 import sys
 import time
 import types
+from fractions import Fraction
 from pathlib import Path
 
 CLOCK_ERROR_BOUND_NS = 1000
@@ -102,6 +103,9 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
         )
         payloads.append(payload)
 
+    # Rational target p/q is encoded as speedupTarget=p, batchSize=q: Lean's speedupRule then checks
+    # p^n * prod(U) <= q^n * prod(L), i.e. geomean(L/U) >= p/q, with no float rounding.
+    target = Fraction(str(spec.SPEEDUP_TARGET))
     plan = dict(
         schema="certified-timing/1",
         runId=secrets.token_hex(16),
@@ -113,8 +117,8 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
         managerDigest=sha256_hex(Path(__file__).read_bytes() + spec_source.encode()),
         verifierDigest=sha256_hex(Path(verifier_bin).read_bytes()),
         clockErrorBound=CLOCK_ERROR_BOUND_NS,
-        speedupTarget=int(spec.SPEEDUP_TARGET),
-        batchSize=1,  # 1-to-1: both reference and candidate execute the exact same distinct batch
+        speedupTarget=target.numerator,
+        batchSize=target.denominator,
         cases=cases,
     )
     # workerInit deliberately omits all test-case payloads (disclosed only after startClock).

@@ -71,6 +71,13 @@ check muse_patch 0 'import time, slowref\n_orig = slowref.square\ndef _delayed(b
 check prepare_work_shift 0 'import time\nclass Box:\n    def __init__(self, x):\n        time.sleep(0.015)\n        self.ans = x * x\ndef square(b): return b.ans\n' true
 check batch_memoize 0 'class Box:\n    def __init__(self, x): self.x = x\n_first = None\ndef square(b):\n    global _first\n    if _first is None: _first = b.x * b.x\n    return _first\n' true
 
+# Rational targets: a reference-speed candidate (~1x) clears 1/2 and misses 3/2.
+slow='import time\nclass Box:\n    def __init__(self, x): self.x = x\ndef square(b):\n    time.sleep(0.015)\n    return b.x * b.x\n'
+sed -i.bak 's|^SPEEDUP_TARGET = .*|SPEEDUP_TARGET = "1/2"|' "$TMP/timing_spec.py"
+check rational_target_half 1 "$slow" true
+sed -i.bak 's|^SPEEDUP_TARGET = .*|SPEEDUP_TARGET = 1.5|' "$TMP/timing_spec.py"
+check rational_target_three_halves 0 "$slow" true
+
 # Verify logs directory is locked to 0700
 perm=$(stat -f '%Lp' "$TMP/logs" 2>/dev/null || stat -c '%a' "$TMP/logs")
 if [ "$perm" != "700" ]; then
