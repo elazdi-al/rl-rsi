@@ -184,18 +184,30 @@ function gitSha(): string {
   return r.status === 0 ? r.stdout.trim() : "unknown";
 }
 
-function copyClaudeSessionJsonl(sessionId: string, destFile: string): boolean {
+function copyClaudeSessionJsonl(sessionId: string | null, workspaceDir: string, destFile: string): string | null {
   const projectsDir = join(homedir(), ".claude/projects");
-  if (!existsSync(projectsDir)) return false;
-  const targetName = `${sessionId}.jsonl`;
-  for (const dir of readdirSync(projectsDir)) {
-    const candidate = join(projectsDir, dir, targetName);
-    if (existsSync(candidate)) {
-      copyFileSync(candidate, destFile);
-      return true;
+  if (!existsSync(projectsDir)) return null;
+  if (sessionId) {
+    const targetName = `${sessionId}.jsonl`;
+    for (const dir of readdirSync(projectsDir)) {
+      const candidate = join(projectsDir, dir, targetName);
+      if (existsSync(candidate)) {
+        copyFileSync(candidate, destFile);
+        return sessionId;
+      }
     }
   }
-  return false;
+  // Fallback (e.g., when maxTurns throws before providerMetadata): match Claude's encoded workspace dir.
+  const encoded = workspaceDir.replace(/[^a-zA-Z0-9]/g, "-");
+  const projDir = join(projectsDir, encoded);
+  if (existsSync(projDir)) {
+    const jsonls = readdirSync(projDir).filter((f) => f.endsWith(".jsonl"));
+    if (jsonls.length > 0) {
+      copyFileSync(join(projDir, jsonls[0]), destFile);
+      return jsonls[0].replace(/\.jsonl$/, "");
+    }
+  }
+  return null;
 }
 
 function extractResolvedModel(sessionJsonlPath: string): string | null {
@@ -421,10 +433,11 @@ async function runSingleTask(
   const agentDurationS = Number(((Date.now() - t0) / 1000).toFixed(2));
 
   // Archive verbatim Claude Code transcript + structured Agent SDK messages
-  let copiedSession = false;
   const sessionJsonlDest = join(taskDir, "claude_session.jsonl");
+  const copiedSid = copyClaudeSessionJsonl(sessionId, staged.workspace_dir, sessionJsonlDest);
+  if (!sessionId && copiedSid) sessionId = copiedSid;
+  const copiedSession = copiedSid !== null;
   if (sessionId) {
-    copiedSession = copyClaudeSessionJsonl(sessionId, sessionJsonlDest);
     try {
       const msgs = await getSessionMessages(sessionId, { dir: staged.workspace_dir });
       writeFileSync(join(taskDir, "claude_messages.json"), JSON.stringify(msgs, null, 2) + "\n");
