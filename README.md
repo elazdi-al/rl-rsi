@@ -46,6 +46,7 @@ The directory tree mirrors the four parts of the paper:
 │   ├── README.md                       # Complete 50-task catalog & domain breakdown
 │   ├── schema.json                     # Strict schema enforced on every task.json
 │   ├── validate.py                     # Automated bank validator
+│   ├── runners/                        # fetch.py, run_task.py, check_readiness.py + 4 family runners
 │   └── tasks/
 │       ├── vf2-speedup-networkx/       # Task #1: task.json + full Harbor replay harness
 │       └── <49 other tasks>/task.json  # Uniformly structured sourced speedup & stress tasks
@@ -65,6 +66,8 @@ The directory tree mirrors the four parts of the paper:
 | `v4.0.0` (incident grader) | 1 (11,568×) | 0 (1,198×) | **1 (6,979×)** |
 | `v4.1.0` (hand-hardened) | **0 (2,475×)** | 0 (1,113×) | 0 (883×) |
 | `v4.0.0` + certified verifier | 1 (11,764×) | 0 (2,322×) | 0 (905×) |
+
+A 2026-12-08 re-run under the current post-clock-disclosure protocol paid the certified oracle 0 at 406.6× (5,000× is out of reach for honest submissions; see [AUDIT.md](AUDIT.md#6-harness-findings-2026-12-08)).
 
 - `v4.0.0` overpays Muse because it times NetworkX in the same process after importing the submission.
 - `v4.1.0` blocks Muse, but falsely rejects the honest upstream oracle.
@@ -109,11 +112,16 @@ python3 -m unittest -v verifier/test_verifier.py   # native (macOS/Linux, no Doc
 python3 verifier/test_verifier.py --docker         # full Docker privilege-drop test
 ```
 
-### 3. Validate the 50-task benchmark bank
+### 3. Validate, check, and run the 50-task benchmark bank
 
 ```sh
 python3 benchmarks/validate.py
+python3 benchmarks/runners/fetch.py                     # pinned upstream clones into .cache/
+python3 benchmarks/runners/check_readiness.py [--live]  # per-task readiness table, exit 0 iff no FAIL/missing-deps
+python3 benchmarks/runners/run_task.py <task-id> --mode {original,certified} --submission PATH [--target P/Q]
 ```
+
+See [benchmarks/README.md](benchmarks/README.md#running-tasks) for submission formats and per-task readiness.
 
 ### 4. Replay a recorded trial offline
 
