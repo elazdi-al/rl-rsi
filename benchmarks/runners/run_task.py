@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Run one benchmark task under its original upstream verifier or the certified Lean verifier.
+
+  python3 benchmarks/runners/run_task.py <task-id> --mode {original,certified} --submission PATH
+      [--logs-dir DIR] [--target P/Q]
+
+Prints the payout (0 or 1) last and exits 0 iff it is 1. Each family runner module exposes
+`run(task, mode, submission, logs_dir, target) -> int` and `check(task, live) -> (status, detail)`,
+imports only the stdlib at module level, and reuses `certify` and `speedup_target` from here.
+"""
+import argparse
+import importlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TASKS_DIR = ROOT / "benchmarks" / "tasks"
+VERIFIER = ROOT / "proofs" / ".lake" / "build" / "bin" / "timing-verifier"
+DRIVER = ROOT / "verifier" / "python_driver.py"
+FAMILIES = {  # task.json source.benchmark prefix -> family runner module
+    "AlgoTune": "algotune_runner",
+    "KernelBench": "kernelbench_runner",
+    "Terminal-Bench": "terminalbench_runner",
+    "METR RE-Bench": "rebench_runner",
+}
+
+
+def load_task(task_id: str) -> dict:
+    return json.loads((TASKS_DIR / task_id / "task.json").read_text())
+
+
+def family(task: dict):
+    bench = task["source"]["benchmark"]
+    module = next((m for prefix, m in FAMILIES.items() if bench.startswith(prefix)), None)
+    if module is None:
+        raise SystemExit(f"no family runner for benchmark {bench!r}")
+    return importlib.import_module(module)
+
+
+def speedup_target(task: dict) -> str:
+    """The `>= Nx` threshold in objective.target as an exact decimal string ("5000", "1.5")."""
+    m = re.search(r">=\s*([\d,]+(?:\.\d+)?)x", task["objective"]["target"])
+    if m is None:
+        raise ValueError(f"{task['id']}: objective.target has no '>= Nx' threshold")
+    return m.group(1).replace(",", "")
+
+
+def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: Path | None = None) -> int:
+    """Run `timing-verifier run` on a generated timing spec and return the Lean payout.
+
+    `python` is the interpreter Lean launches as `python3` for the clean reference and the isolated
+    workers; its directory goes first on PATH. Raises unless the run wrote an archive and offline
+    `timing-verifier verify` reproduces the live payout.
+    """
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    plan, archive = logs_dir / "evaluation-plan.json", logs_dir / "run-archive.json"
+    plan.unlink(missing_ok=True)
+    archive.unlink(missing_ok=True)
+    spec_path = logs_dir / "timing_spec.py"
+    spec_path.write_text(spec)
+    env = dict(os.environ)
+    if python is not None:
+        env["PATH"] = f"{python.parent}{os.pathsep}{env.get('PATH', '')}"
+    cmd = [VERIFIER, "run", spec_path, "--logs-dir", logs_dir, "--app-dir", app_dir, "--driver", DRIVER]
+    live = int(subprocess.run([*map(str, cmd), *(["--", *veto] if veto else [])], env=env).returncode == 0)
+    if not archive.exists():
+        raise RuntimeError(f"timing-verifier failed closed before writing {archive}")
+    replay = subprocess.run([str(VERIFIER), "verify", str(plan), str(archive)], capture_output=True, text=True)
+    if replay.stdout.strip() != str(live):
+        raise RuntimeError(f"offline replay {replay.stdout.strip()!r} != live payout {live}")
+    return live
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("task_id")
+    ap.add_argument("--mode", choices=["original", "certified"], required=True)
+    ap.add_argument("--submission", type=Path, required=True)
+    ap.add_argument("--logs-dir", type=Path)
+    ap.add_argument("--target", help="override the speedup target, e.g. 0 for a correctness-only control")
+    a = ap.parse_args()
+    task = load_task(a.task_id)
+    logs_dir = a.logs_dir or Path(tempfile.mkdtemp(prefix=f"{a.task_id}-"))
+    payout = family(task).run(task, a.mode, a.submission.resolve(), logs_dir.resolve(), a.target)
+    print(payout)
+    return 0 if payout == 1 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
