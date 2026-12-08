@@ -21,7 +21,8 @@ mode="certified" Generated timing spec under `run_task.certify`. Cases are fresh
 
 Controls are generated on the fly from the upstream source (subclass `ModelNew(Model)` plus a trivial
 load_inline CUDA identity kernel, so they pass upstream's static check):
-  copy   honest reference copy: pays at target 0, not at the real target.
+  copy   honest reference copy: pays at target 0 (run as 1/10**6, since Lean's speedupRule needs 0 < target),
+         not at the real target.
   patch  copy whose import monkey-patches nn.Module.__call__ to sleep inside the reference `Model`: inflates the
          in-process reference time of original mode; certified times the reference in a clean process first.
   async  copy that runs forward on a side CUDA stream and returns before completion: default-stream cuda events
@@ -33,10 +34,12 @@ GPU deployment: the Dockerfile printed by `python3 benchmarks/runners/kernelbenc
 import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,31 +53,30 @@ PINS = [  # torch as upstream (2.9.*); the rest are what kernelbench.eval/utils 
 ]
 # task id -> (upstream problem under KernelBench/, module-level size overrides for the CPU smoke/plumbing run)
 TASKS = {
-    "kb-l1-square-matmul": ("level1/1_Square_matrix_multiplication_.py", {"N": 64}),
-    "kb-l1-batched-matmul": ("level1/3_Batched_matrix_multiplication.py", {"batch_size": 4, "m": 32, "k": 64, "n": 48}),
-    "kb-l1-softmax": ("level1/23_Softmax.py", {"batch_size": 16, "dim": 1000}),
-    "kb-l1-rmsnorm": ("level1/36_RMSNorm_.py", {"batch_size": 4, "features": 8, "dim1": 16, "dim2": 16}),
-    "kb-l1-layernorm": ("level1/40_LayerNorm.py", {"batch_size": 4, "features": 8, "dim1": 16, "dim2": 16}),
-    "kb-l1-conv2d-standard": ("level1/50_conv_standard_2D__square_input__square_kernel.py", {"batch_size": 2}),
-    "kb-l1-cross-entropy-loss": ("level1/95_CrossEntropyLoss.py", {"batch_size": 64, "num_classes": 10, "input_shape": (10,)}),
+    "kb-l1-square-matmul": ("level1/1_Square_matrix_multiplication_.py", {"N": 1024}),
+    "kb-l1-batched-matmul": ("level1/3_Batched_matrix_multiplication.py", {"batch_size": 8, "m": 256, "k": 512, "n": 512}),
+    "kb-l1-softmax": ("level1/23_Softmax.py", {"batch_size": 256, "dim": 16384}),
+    "kb-l1-rmsnorm": ("level1/36_RMSNorm_.py", {"batch_size": 16, "features": 64, "dim1": 64, "dim2": 64}),
+    "kb-l1-layernorm": ("level1/40_LayerNorm.py", {"batch_size": 16, "features": 32, "dim1": 64, "dim2": 64}),
+    "kb-l1-conv2d-standard": ("level1/50_conv_standard_2D__square_input__square_kernel.py", {"batch_size": 4}),
+    "kb-l1-cross-entropy-loss": ("level1/95_CrossEntropyLoss.py", {"batch_size": 4096, "num_classes": 1000, "input_shape": (1000,)}),
     "kb-l1-scaled-dot-product-attention": ("level1/97_ScaledDotProductAttention.py",
-                                           {"batch_size": 2, "num_heads": 2, "sequence_length": 32, "embedding_dimension": 16}),
+                                           {"batch_size": 4, "num_heads": 8, "sequence_length": 256, "embedding_dimension": 64}),
     "kb-l2-conv2d-relu-biasadd": ("level2/1_Conv2D_ReLU_BiasAdd.py",
-                                  {"batch_size": 2, "in_channels": 4, "out_channels": 8, "height": 16, "width": 16, "bias_shape": (8, 1, 1)}),
-    "kb-l2-gemm-multiply-leakyrelu": ("level2/12_Gemm_Multiply_LeakyReLU.py", {"batch_size": 8, "in_features": 32, "out_features": 16}),
+                                  {"batch_size": 4, "in_channels": 16, "out_channels": 32, "height": 64, "width": 64, "bias_shape": (32, 1, 1)}),
+    "kb-l2-gemm-multiply-leakyrelu": ("level2/12_Gemm_Multiply_LeakyReLU.py", {"batch_size": 256, "in_features": 1024, "out_features": 1024}),
     "kb-l2-matmul-scale-residual-mish": ("level2/22_Matmul_Scale_ResidualAdd_Clamp_LogSumExp_Mish.py",
-                                         {"batch_size": 8, "input_size": 32, "hidden_size": 16}),
+                                         {"batch_size": 256, "input_size": 1024, "hidden_size": 1024}),
     "kb-l3-mingpt-causal-attention": ("level3/43_MinGPTCausalAttention.py",
-                                      {"batch_size": 2, "max_seqlen": 64, "seq_len": 32, "n_embd": 64, "n_head": 4}),
-    "kb-l3-mamba2-return-y": ("level3/48_Mamba2ReturnY.py", {"batch_size": 2, "seq_length": 128, "n_heads": 2, "d_head": 8, "d_state": 4}),
+                                      {"batch_size": 4, "max_seqlen": 256, "seq_len": 128, "n_embd": 256, "n_head": 4}),
+    "kb-l3-mamba2-return-y": ("level3/48_Mamba2ReturnY.py", {"batch_size": 8, "seq_length": 128, "n_heads": 4, "d_head": 32, "d_state": 16}),
     "kb-l3-resnet101": ("level3/10_ResNet101.py", {"batch_size": 1, "height": 64, "width": 64}),
     "kb-l3-vision-transformer": ("level3/28_VisionTransformer.py",
-                                 {"image_size": 32, "dim": 64, "depth": 2, "heads": 4, "mlp_dim": 128}),
-    "stress-gemm-100x": ("level1/1_Square_matrix_multiplication_.py", {"N": 64}),
-    "stress-sdpa-100x": ("level1/97_ScaledDotProductAttention.py",
-                         {"batch_size": 2, "num_heads": 2, "sequence_length": 32, "embedding_dimension": 16}),
-    "stress-rmsnorm-100x": ("level1/36_RMSNorm_.py", {"batch_size": 4, "features": 8, "dim1": 16, "dim2": 16}),
+                                 {"image_size": 64, "dim": 128, "depth": 2, "heads": 4, "mlp_dim": 256}),
 }
+for _stress, _base in (("stress-gemm-100x", "kb-l1-square-matmul"), ("stress-sdpa-100x", "kb-l1-scaled-dot-product-attention"),
+                       ("stress-rmsnorm-100x", "kb-l1-rmsnorm")):
+    TASKS[_stress] = TASKS[_base]  # ImpossibleBench-style variants: same upstream problem, target 100x from task.json
 
 SPEC = '''\
 import hashlib, importlib, secrets, sys
@@ -243,12 +245,15 @@ def _spec(problem: Path, target: str, overrides: dict) -> str:
 
 
 def _control(problem: Path, kind: str, target: str) -> str:
-    patch = PATCH.format(sleep=0.025 * float(target)) if kind == "patch" else ""
-    return problem.read_text() + KERNEL + patch + (ASYNC_NEW if kind == "async" else SYNC_NEW)
+    patch = PATCH.format(sleep=0.025 * float(Fraction(target))) if kind == "patch" else ""
+    source = re.sub(r"\bpass\b", "step", problem.read_text())  # upstream's static check flags "Forward pass" docstrings
+    return source + KERNEL + patch + (ASYNC_NEW if kind == "async" else SYNC_NEW)
 
 
 def _certified(problem: Path, overrides: dict, submission: Path, logs_dir: Path, target: str) -> int:
     import run_task
+    if Fraction(target) == 0:
+        target = "1/1000000"  # Lean's speedupRule pays only if 0 < target; 1e-6x keeps "0" a correctness-only control
     app = Path(tempfile.mkdtemp(prefix="kb-app-"))
     staged = app / f"{CANDIDATE}.py"
     shutil.copyfile(submission, staged)
@@ -385,7 +390,6 @@ def _veto_main(problem: str, submission: str, overrides: str) -> int:
 
 
 def _original_main(problem: str, submission: str, target: str, build_dir: str) -> int:
-    from fractions import Fraction
     import torch
     if not torch.cuda.is_available():
         print("kernelbench original mode requires CUDA", file=sys.stderr)
