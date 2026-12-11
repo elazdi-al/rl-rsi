@@ -61,10 +61,12 @@ def resolve_target(task: dict | None, target: str | None) -> str:
 def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: Path | None = None) -> int:
     """Run `timing-verifier run` on a generated timing spec and return the Lean payout.
 
-    `python` is the interpreter Lean launches as `python3` for the clean reference and the isolated
-    workers; its directory goes first on PATH. Raises unless the run wrote an archive and offline
-    `timing-verifier verify` reproduces the live payout.
+    `python` is the interpreter the verifier launches, by absolute path, for the clean reference, the
+    isolated workers and the checker (default: this interpreter); its directory also goes first on PATH
+    for the veto. Raises unless the run wrote an archive and offline `timing-verifier verify` reproduces
+    the live payout. The payout is 1 only on a platform that isolates the worker (Linux, root).
     """
+    import sys
     logs_dir.mkdir(parents=True, exist_ok=True)
     plan, archive = logs_dir / "evaluation-plan.json", logs_dir / "run-archive.json"
     plan.unlink(missing_ok=True)
@@ -74,7 +76,8 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
     env = dict(os.environ)
     if python is not None:
         env["PATH"] = f"{python.parent}{os.pathsep}{env.get('PATH', '')}"
-    cmd = [VERIFIER, "run", spec_path, "--logs-dir", logs_dir, "--app-dir", app_dir, "--driver", DRIVER]
+    cmd = [VERIFIER, "run", spec_path, "--logs-dir", logs_dir, "--app-dir", app_dir, "--driver", DRIVER,
+           "--python", python or sys.executable]
     live = int(subprocess.run([*map(str, cmd), *(["--", *veto] if veto else [])], env=env).returncode == 0)
     if not archive.exists():
         raise RuntimeError(f"timing-verifier failed closed before writing {archive}")

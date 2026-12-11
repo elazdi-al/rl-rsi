@@ -251,7 +251,8 @@ static lean_external_class *get_worker_class(void) {
     return g_worker_class;
 }
 
-/* ct_worker_spawn : Array String -> String -> UInt32 -> Bool -> IO Worker */
+/* ct_worker_spawn : Array String -> String -> UInt32 -> Bool -> IO Worker
+ * `args[0]` is executed as given, never resolved through PATH. */
 LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, lean_obj_arg world) {
     int p_in[2] = {-1, -1}, p_out[2] = {-1, -1};
     if (pipe(p_in) != 0 || pipe(p_out) != 0) {
@@ -289,7 +290,7 @@ LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd
         clean_env[2] = NULL;
         environ = clean_env;
         enter_sandbox((uid_t)uid, strict);
-        execvp(argv[0], argv);
+        execv(argv[0], argv);
         _exit(127);
     }
     free_argv(argv);

@@ -1,8 +1,10 @@
 """Trusted stateless Python driver invoked by the compiled native Lean `timing-verifier`.
 
-A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, SPEEDUP_TARGET, `cases()`, `prepare(lib, case)`,
-`run(lib, state)`, optionally BATCH_SIZE, REFERENCE_REPEATS, REVEAL_TIMEOUT_MS, MAX_REVEAL_BYTES, `warmup()`, and
-two optional correctness hooks:
+A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, `cases()`, `prepare(lib, case)`, `run(lib, state)`,
+and exactly one rule: SPEEDUP_TARGET (geometric-mean speedup, an integer, decimal or "P/Q" string) or DEADLINE_NS
+(every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (3),
+READY_TIMEOUT_MS (120000), REPLY_TIMEOUT_MS (60000, or the deadline plus one second), REVEAL_TIMEOUT_MS (60000),
+MAX_REVEAL_BYTES (64 MiB), `warmup()`, and two correctness hooks:
 
   encode(output) -> bytes                                   default: compact JSON
   check(case, reference_bytes, candidate_bytes) -> bool     default: byte equality
@@ -103,6 +105,13 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
     app_dir, logs_dir = Path(app_dir_str), Path(logs_dir_str)
     spec_source = Path(spec_path).read_text()
     spec = load_spec(spec_source)
+    has_deadline = hasattr(spec, "DEADLINE_NS")
+    if has_deadline == hasattr(spec, "SPEEDUP_TARGET"):
+        raise ValueError("timing_spec must define exactly one of SPEEDUP_TARGET and DEADLINE_NS")
+    # Rational target p/q: Lean's speedupRule checks p^n * prod(U) <= q^n * prod(L), i.e. geomean(L/U) >= p/q,
+    # with no float rounding.
+    target = Fraction(0) if has_deadline else Fraction(str(spec.SPEEDUP_TARGET))
+    deadline_ns = int(spec.DEADLINE_NS) if has_deadline else 0
     artifact = hash_candidate_artifact(app_dir, spec.CANDIDATE_MODULE)
 
     ref_lib = importlib.import_module(spec.REFERENCE_MODULE)
@@ -151,9 +160,6 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
             )
         )
 
-    # Rational target p/q is encoded as speedupTarget=p, batchSize=q: Lean's speedupRule then checks
-    # p^n * prod(U) <= q^n * prod(L), i.e. geomean(L/U) >= p/q, with no float rounding.
-    target = Fraction(str(spec.SPEEDUP_TARGET))
     plan = dict(
         schema="certified-timing/2",
         runId=secrets.token_hex(16),
@@ -163,8 +169,12 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
         **json.loads(manager_fields),
         managerDigest=sha256_hex(Path(__file__).read_bytes() + spec_source.encode()),
         verifierDigest=sha256_hex(Path(verifier_bin).read_bytes()),
-        speedupTarget=target.numerator,
-        batchSize=target.denominator,
+        rule="deadline" if has_deadline else "speedup",
+        speedupNum=target.numerator,
+        speedupDen=target.denominator,
+        deadlineNs=deadline_ns,
+        readyTimeoutMs=int(getattr(spec, "READY_TIMEOUT_MS", 120_000)),
+        replyTimeoutMs=int(getattr(spec, "REPLY_TIMEOUT_MS", deadline_ns // 10**6 + 1000 if has_deadline else 60_000)),
         revealTimeoutMs=int(getattr(spec, "REVEAL_TIMEOUT_MS", 60_000)),
         maxRevealBytes=int(getattr(spec, "MAX_REVEAL_BYTES", 1 << 26)),
         cases=cases,

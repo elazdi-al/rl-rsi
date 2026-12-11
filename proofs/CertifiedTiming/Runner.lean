@@ -59,6 +59,7 @@ structure RunConfig where
   logsDir : String := "/logs/verifier"
   appDir : String := "/app"
   driverPath : String := "/verifier/python_driver.py"
+  python : String := "/usr/bin/python3"
   ratePpm : Nat := 1000
   granularityFloorNs : Nat := 1000
   vetoCmd : Array String := #[]
@@ -83,7 +84,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
         | .issue =>
           pure (PlatformReply.value (ascii tc.nonce))
         | .bind =>
-          let w ← workerSpawn #["python3", "-I", cfg.driverPath, "--worker", cfg.appDir] "/tmp"
+          let w ← workerSpawn #[cfg.python, "-I", cfg.driverPath, "--worker", cfg.appDir] "/tmp"
             unprivilegedUid strict
           workerOpt := some w
           let _ ← workerWrite w (workerInit ++ "\n") 30000
@@ -91,7 +92,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
         | .ready =>
           match workerOpt with
           | some w =>
-            let (status, frame) ← workerReadFrame w readyFrameBytes 120000 true
+            let (status, frame) ← workerReadFrame w readyFrameBytes plan.readyTimeoutMs.toUInt32 true
             if status == "frame" && frame == "ready\n" then
               pure PlatformReply.done
             else
@@ -109,7 +110,8 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
         | .receive =>
           match workerOpt with
           | some w =>
-            let (status, frame) ← workerReadFrame w commitmentFrameBytes 60000 false
+            let (status, frame) ← workerReadFrame w commitmentFrameBytes
+              plan.replyTimeoutMs.toUInt32 false
             if status == "frame" then
               commitment := (frame.splitOn "\n").headD ""
               pure (PlatformReply.reply (ascii frame))
@@ -141,7 +143,7 @@ reveal is passed as `-` and rejected. If the checker fails, every case is reject
 def runChecker (cfg : RunConfig) (pending : List Verdict) : IO (List Verdict) := do
   let commitments := pending.map fun v => if v.reveal == "ok" then v.commitment else "-"
   let out ← IO.Process.output {
-    cmd := "python3"
+    cmd := cfg.python
     args := #["-I", cfg.driverPath, "--check", cfg.specPath, cfg.logsDir] ++ commitments.toArray
   }
   let results := (decodeJson out.stdout (List CheckResult)).getD []
@@ -195,9 +197,11 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
   if measured > 0 && measured == plan.cases.length then
     let geomean := Float.exp (logSum / measured.toFloat)
     IO.println s!"  Geomean speedup:      {formatFixed geomean 1}x"
-  let threshold := if plan.batchSize == 1 then toString plan.speedupTarget
-    else s!"{plan.speedupTarget}/{plan.batchSize}"
-  IO.println s!"  Threshold:            {threshold}x"
+  let threshold :=
+    if plan.rule == "deadline" then s!"every case within {formatFixed (plan.deadlineNs.toFloat / 1e9) 4}s"
+    else if plan.speedupDen == 1 then s!"{plan.speedupNum}x"
+    else s!"{plan.speedupNum}/{plan.speedupDen}x"
+  IO.println s!"  Threshold:            {threshold}"
   if isolation == "ok" then
     let verdict := if reward == 1 then "PASS" else "FAIL"
     IO.println s!"  Result:               {verdict} (Lean payout {reward})"
@@ -206,10 +210,18 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
 
 /-- Full certified timing workflow executed directly by the compiled native Lean binary. -/
 def runWorkflow (cfg : RunConfig) : IO UInt32 := do
+  -- The interpreter is executed exactly as named: a relative name would be resolved through PATH.
+  if !(System.FilePath.mk cfg.python).isAbsolute then
+    IO.eprintln s!"certified timing verifier failed closed: --python must be an absolute path, got {cfg.python}"
+    return 2
   -- Step 0: Lock logs directory so unprivileged candidate code cannot read plans or forge archives,
   -- then decide whether this platform can isolate the worker. Without isolation the run continues
   -- for development, but the archive records it and `verifyRun` pays 0.
   IO.FS.createDirAll cfg.logsDir
+  let absolute (path : String) : IO String := return (← IO.FS.realPath path).toString
+  let cfg := { cfg with
+    specPath := ← absolute cfg.specPath, logsDir := ← absolute cfg.logsDir,
+    appDir := ← absolute cfg.appDir, driverPath := ← absolute cfg.driverPath }
   chmod0700 cfg.logsDir
   reapUid unprivilegedUid
   let isolation ← isolationCheck cfg.logsDir unprivilegedUid
@@ -224,7 +236,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   let selfPath ← IO.appPath
 
   let reference ← IO.Process.output {
-    cmd := "python3"
+    cmd := cfg.python
     args := #["-I", cfg.driverPath, "--reference", cfg.specPath, cfg.appDir, cfg.logsDir,
       selfPath.toString, managerFields.compress]
   }

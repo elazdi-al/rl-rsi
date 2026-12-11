@@ -33,9 +33,13 @@ structure TestCase where
   referenceEndNs : Nat
   deriving FromJson, ToJson, DecidableEq
 
-/-- Full evaluation plan committed in `evaluation-plan.json`. `clockRatePpm` and
-`clockGranularityNs` are the interval clock model assumed for both clocks: the candidate clock
-(`CLOCK_BOOTTIME`, counts suspend) and the reference clock (`CLOCK_MONOTONIC`, does not). -/
+/-- Full evaluation plan committed in `evaluation-plan.json`.
+* `clockRatePpm` and `clockGranularityNs` are the interval clock model assumed for both clocks: the
+  candidate clock (`CLOCK_BOOTTIME`, counts suspend) and the reference clock (`CLOCK_MONOTONIC`,
+  does not).
+* `rule` is `"speedup"` (geometric-mean speedup at least `speedupNum / speedupDen`) or `"deadline"`
+  (every case within `deadlineNs`).
+* The three timeouts and `maxRevealBytes` bound the worker's ready signal, timed reply and reveal. -/
 structure EvaluationPlan where
   schema : String
   runId : String
@@ -48,8 +52,12 @@ structure EvaluationPlan where
   verifierDigest : String
   clockRatePpm : Nat
   clockGranularityNs : Nat
-  speedupTarget : Nat
-  batchSize : Nat
+  rule : String
+  speedupNum : Nat
+  speedupDen : Nat
+  deadlineNs : Nat
+  readyTimeoutMs : Nat
+  replyTimeoutMs : Nat
   revealTimeoutMs : Nat
   maxRevealBytes : Nat
   cases : List TestCase
@@ -92,11 +100,21 @@ def EvaluationPlan.toTask (p : EvaluationPlan) (verdicts : List Verdict) : Task 
 
 def EvaluationPlan.clock (p : EvaluationPlan) : ClockModel := ⟨p.clockRatePpm, p.clockGranularityNs⟩
 
+/-- The monotone scoring rule the plan selects. -/
+def EvaluationPlan.score (p : EvaluationPlan) : ScoringRule Nat :=
+  if p.rule = "deadline" then deadlineRule p.deadlineNs else speedupRule p.speedupNum p.speedupDen
+
+theorem EvaluationPlan.score_monotone (p : EvaluationPlan) : IsMonotone p.score := by
+  by_cases h : p.rule = "deadline"
+  · simp only [EvaluationPlan.score, h, ↓reduceIte]; exact deadlineRule_monotone _
+  · simp only [EvaluationPlan.score, h, ↓reduceIte]; exact speedupRule_monotone _ _
+
 def EvaluationPlan.toManifest (p : EvaluationPlan) : EvaluationManifest where
   runId := ascii p.runId
-  policy := ⟨ascii p.schema, 0, p.clock⟩
+  policy := ⟨ascii p.schema, p.deadlineNs, p.clock⟩
   checkerVersion := ascii "commit-reveal/1"
-  ruleId := ascii ("geomean/" ++ toString p.speedupTarget ++ "/" ++ toString p.batchSize)
+  ruleId := ascii (if p.rule = "deadline" then s!"deadline/{p.deadlineNs}"
+    else s!"geomean/{p.speedupNum}/{p.speedupDen}")
   referenceMode := .measured
   candidateArtifact := ascii p.candidateArtifact
   referenceArtifact := ascii p.referenceVersion
@@ -108,7 +126,7 @@ def EvaluationPlan.toManifest (p : EvaluationPlan) : EvaluationManifest where
 
 def EvaluationPlan.toEvaluator (p : EvaluationPlan) (verdicts : List Verdict) : Evaluator Nat :=
   ⟨ascii "certified-timing/2", ascii "commit-reveal/1", p.toManifest.ruleId, .measured,
-    p.toTask verdicts, fun _ => speedupRule p.speedupTarget p.batchSize⟩
+    p.toTask verdicts, fun _ => p.score⟩
 
 def RunArchive.toBundle (a : RunArchive) (p : EvaluationPlan) : EvaluationBundle :=
   ⟨a.plan.toManifest, a.trialEvents.map fun lines =>
@@ -119,12 +137,13 @@ def RunArchive.timingPayout (a : RunArchive) (p : EvaluationPlan) : Nat :=
   payout 0 (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p)
 
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
-platform isolated the worker, the archive carries exactly the expected plan, and case inputs are
-distinct. -/
+platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
+rule, and case inputs are distinct. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
-  decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧ (p.cases.map TestCase.input).Nodup)
+  decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
+    (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup)
 
-/-- Decides the final reward (`0` or `1`): the certified speedup rule, vetoed unless the archive is
+/-- Decides the final reward (`0` or `1`): the plan's certified rule, vetoed unless the archive is
 `admissible`. -/
 def verifyRun (p : EvaluationPlan) (a : RunArchive) : Nat :=
   withVeto 0 (a.timingPayout p) (a.admissible p)
@@ -141,7 +160,7 @@ theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
     verifyRun p a =
       withVeto 0 (payout 0 (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p))
         (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
-          (p.cases.map TestCase.input).Nodup)) := rfl
+          (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup)) := rfl
 
 /-- **Fail closed:** an archive recorded without isolation pays 0, whatever else it contains. -/
 theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolation ≠ "ok") :
@@ -155,8 +174,8 @@ theorem failed_timing_pays_zero (p : EvaluationPlan) (a : RunArchive)
   simp [verifyRun_uses_veto, withVeto, hFailed]
 
 /-- Soundness of the verdict on a decoded archive: under faithful reference and candidate
-observation, `verifyRun` never pays more than the earned speedup reward on the underlying executions,
-with correctness read from the archive's verdict record. -/
+observation, `verifyRun` never pays more than the reward earned under the plan's rule on the
+underlying executions, with correctness read from the archive's verdict record. -/
 theorem verifyRun_sound (p : EvaluationPlan) (a : RunArchive)
     (states : List ExecutionState) (refs : List ReferenceExecution)
     (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) p.toManifest) p.toManifest.cases refs)
@@ -164,9 +183,24 @@ theorem verifyRun_sound (p : EvaluationPlan) (a : RunArchive)
     verifyRun p a ≤ earnedReward 0 (p.toEvaluator a.verdicts) p.toManifest refs states := by
   unfold verifyRun withVeto
   split
-  · exact timing_guarantee 0 Nat.zero_le
-      (speedupRule_monotone p.speedupTarget p.batchSize) hCand hRefs
+  · exact timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs
   · exact Nat.zero_le _
+
+/-- **Deadline rule, end to end:** a paid deadline archive needs no reference clock assumption.
+Every case was answered correctly within `deadlineNs` true ticks of its disclosure. -/
+theorem deadline_archive_sound (p : EvaluationPlan) (a : RunArchive) (states : List ExecutionState)
+    (hRule : p.rule = "deadline")
+    (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) states)
+    (hPaid : verifyRun p a = 1) :
+    ∃ actuals, states.mapM (actualResult (p.toTask a.verdicts)) = some actuals ∧ actuals ≠ [] ∧
+      actuals.all (fun r => r.correct && decide (r.duration ≤ p.deadlineNs)) := by
+  have hEval : evaluate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) = some 1 := by
+    unfold verifyRun withVeto RunArchive.timingPayout payout at hPaid
+    split at hPaid
+    · cases h : evaluate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) <;> simp_all
+    · cases hPaid
+  exact deadline_pass_sound (by simp [EvaluationPlan.toEvaluator, EvaluationPlan.toManifest,
+    EvaluationPlan.score, hRule]) hCand hEval
 
 /-- **End-to-End Verifier Soundness:**
 `verifyArchiveJson` pays 0 on bytes that do not decode, and on a decoded archive never pays more
@@ -189,6 +223,7 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms unisolated_pays_zero
 #print axioms failed_timing_pays_zero
 #print axioms verifyRun_sound
+#print axioms deadline_archive_sound
 #print axioms verifier_sound
 
 end CertifiedTiming.Verifier

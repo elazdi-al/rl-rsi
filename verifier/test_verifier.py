@@ -12,6 +12,7 @@ the assertions below then apply to the uncertified score the report prints:
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -86,8 +87,9 @@ class CertifiedVerifierTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3, target: str = "10",
+    def _write_spec(self, filename: str, run_body: str, batch_size: int = 3, target: str | None = "10",
                     reference: str = "slowref", extra: str = "") -> Path:
+        rule = "" if target is None else f"SPEEDUP_TARGET = {target!r}"
         path = self.root / filename
         path.write_text(textwrap.dedent(f"""\
             import sys
@@ -95,7 +97,7 @@ class CertifiedVerifierTests(unittest.TestCase):
 
             REFERENCE_MODULE = {reference!r}
             CANDIDATE_MODULE = "candidate_pkg"
-            SPEEDUP_TARGET = {target!r}
+            {rule}
             BATCH_SIZE = {batch_size}
 
             def warmup(): return 99
@@ -110,6 +112,8 @@ class CertifiedVerifierTests(unittest.TestCase):
                       extra_args: tuple[str, ...] = ()) -> tuple[int, str]:
         cand_file = self.app_dir / "candidate_pkg.py"
         cand_file.write_text(textwrap.dedent(candidate_source))
+        # A same-second rewrite of equal size would otherwise run the previous candidate's cached bytecode.
+        shutil.rmtree(self.app_dir / "__pycache__", ignore_errors=True)
         os.chmod(cand_file, 0o644)
 
         cmd = [
@@ -117,6 +121,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             "--logs-dir", str(self.logs_dir),
             "--app-dir", str(self.app_dir),
             "--driver", str(DRIVER_PATH),
+            "--python", sys.executable,
             *extra_args,
             "--", *veto_cmd,
         ]
@@ -272,6 +277,37 @@ class CertifiedVerifierTests(unittest.TestCase):
         three_halves = self._write_spec("three_halves_spec.py", run_body="return lib.square(box)", target="1.5")
         self.assertEqual(self._run_verifier(reference_speed, spec_path=half)[0], 1)
         self.assertEqual(self._run_verifier(reference_speed, spec_path=three_halves)[0], 0)
+
+    def test_deadline_rule(self) -> None:
+        spec = self._write_spec("deadline_spec.py", run_body="return lib.square(box)", target=None,
+                                extra="DEADLINE_NS = 30_000_000\n")
+        slow = HONEST_CANDIDATE.replace("return b.x * b.x", "import time; time.sleep(0.015); return b.x * b.x")
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
+        self.assertEqual(score, 1, out)
+        self.assertEqual((self.archive["plan"]["rule"], self.archive["plan"]["deadlineNs"]), ("deadline", 30_000_000))
+        self.assertEqual(self._run_verifier(slow, spec_path=spec)[0], 0)
+        self.assertEqual(self._run_verifier(HONEST_CANDIDATE.replace("b.x * b.x", "b.x + 1"), spec_path=spec)[0], 0)
+
+    def test_plan_timeouts_bound_the_worker(self) -> None:
+        def stalled(where: str) -> tuple[int, list[str]]:
+            spec = self._write_spec(f"{where}_spec.py", run_body="return lib.square(box)",
+                                    extra=f"{where.upper()}_TIMEOUT_MS = 200\n")
+            sleep = "import time; time.sleep(1.5)"
+            source = HONEST_CANDIDATE.replace("return b.x * b.x", f"{sleep}; return b.x * b.x") if where == "reply" \
+                else HONEST_CANDIDATE + sleep + "\n"
+            score, _ = self._run_verifier(source, spec_path=spec)
+            self.assertEqual(self.archive["plan"][f"{where}TimeoutMs"], 200)
+            return score, [events[-1] for events in self.archive["trialEvents"]]
+
+        self.assertEqual(stalled("ready"), (0, ["failed ready-timeout"] * 2))
+        self.assertEqual(stalled("reply"), (0, ["failed reply-timeout"] * 2))
+
+    def test_interpreter_must_be_an_absolute_path(self) -> None:
+        res = subprocess.run([str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(self.logs_dir),
+                              "--python", "python3"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("absolute", res.stderr)
+        self.assertFalse((self.logs_dir / "run-archive.json").exists())
 
     def test_reference_noise_spike_cannot_inflate_speedup(self) -> None:
         (self.ref_dir / "spikyref.py").write_text(textwrap.dedent("""\
