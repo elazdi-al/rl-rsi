@@ -4,7 +4,7 @@ A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, `cases()`, `prepare(li
 and exactly one rule: SPEEDUP_TARGET (geometric-mean speedup, an integer, decimal or "P/Q" string) or DEADLINE_NS
 (every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (2),
 READY_TIMEOUT_MS (120000), REPLY_TIMEOUT_MS (60000, or the deadline plus one second), REVEAL_TIMEOUT_MS (60000),
-MAX_REVEAL_BYTES (64 MiB), `warmup()`, and two correctness hooks:
+MAX_REVEAL_BYTES (64 MiB), MAX_ARTIFACT_BYTES (1 GiB), SETTLE_MS (200), `warmup()`, and two correctness hooks:
 
   encode(output) -> bytes                                   default: compact JSON
   check(case, reference_bytes, candidate_bytes) -> bool     default: byte equality
@@ -12,27 +12,39 @@ MAX_REVEAL_BYTES (64 MiB), `warmup()`, and two correctness hooks:
 `encode` runs inside the timed region on both sides. `check` runs only in the checker and must parse the
 candidate bytes with a safe decoder (no pickle, no eval).
 
-Modes:
-  --reference <spec.py> <app_dir> <logs_dir> <verifier_bin> <manager_fields_json>
-      Runs before any candidate code is imported. Times the reference region (payload bytes in, encoded
-      output bytes out) REFERENCE_REPEATS times on each batch of distinct cases with a clock that does not
-      count suspend, stores `case-<i>.json` and `reference-<i>.bin` in the root-only log directory, and emits
-      `{plan, workerInit}`. `workerInit` holds no case payload. `manager_fields_json` holds the plan fields
-      the manager decides (clock identities, clock model, resource envelope).
+Every mode but `--worker` is a trusted stage. It reads frames from the manager on stdin and writes frames on
+stdout, a frame being an 8-byte big-endian length and that many bytes. The first frame each way is JSON. A stage
+never opens the log directory: the manager hands it the spec source, the case payloads and the stored outputs.
+Each stage reports the SHA-256 of what it loaded, and the verifier compares those digests with the plan.
 
-  --post <spec.py> <logs_dir> <case_count>
-      Runs after the candidate trials. Times the reference region once more on each stored batch and emits
-      the readings. The certified reference bound is the minimum over all runs, so these can only lower it.
+Modes:
+  --prepare <app_dir> <verifier_bin>        in: {spec}        out: {plan}
+      Reads the spec's parameters and hashes every entry of the artifact directory without following symbolic
+      links. `plan` is the draft plan without cases and without the manager's own fields. An empty artifact, or
+      one above MAX_ARTIFACT_BYTES, is refused: `candidateArtifact` then reads "refused: <reason>".
+
+  --reference                               in: {spec}        out: {cases, referenceVersion, payloads, workerInit},
+                                                                   then one frame per case: the reference output
+      Runs before any candidate code is imported. Draws the cases and times the reference region (payload bytes
+      in, encoded output bytes out) REFERENCE_REPEATS times on each batch of distinct cases with a clock that
+      does not count suspend. `workerInit` holds no case payload.
+
+  --post                                    in: {spec, payloads}   out: {managerDigest, inputs, runs}
+      Runs after the candidate trials. Times the reference region once more on each batch and emits the
+      readings. The certified reference bound is the minimum over all runs, so these can only lower it.
+
+  --check <app_dir>                         in: {spec, payloads, nonces, commitments}, then per case two frames,
+                                                the stored reference output and the reveal
+                                            out: {managerDigest, artifact, verdicts}
+      The trusted checker. Never imports reference or candidate code. It accepts case i iff the trial's nonce
+      followed by the revealed bytes hashes to the commitment and every item passes the spec's `check` against
+      the stored reference output. `artifact` is the artifact digest recomputed after the trials.
 
   --worker <app_dir>
       Runs unprivileged and sandboxed. Imports the candidate, warms up, writes `ready\\n`, waits for the
-      manager to start the clock and disclose a batch, replies with the SHA-256 commitment of its encoded
-      output, then reveals the output itself (8-byte big-endian length, then the bytes).
-
-  --check <spec.py> <logs_dir> <commitment | -> ...
-      The trusted checker. Never imports reference or candidate code. For case i it accepts iff the revealed
-      bytes in `reveal-<i>.bin` hash to the commitment and every item passes the spec's `check` against the
-      stored reference output.
+      manager to start the clock and disclose `<nonce> <batch>`, replies with the SHA-256 commitment to the
+      nonce followed by its encoded output, then reveals the output itself (8-byte big-endian length, then the
+      bytes).
 """
 
 import gc
@@ -41,6 +53,7 @@ import importlib
 import json
 import os
 import secrets
+import stat
 import sys
 import time
 import types
@@ -71,6 +84,32 @@ def write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[os.write(fd, view):]
+
+
+def read_frame(stream) -> bytes:
+    size = int.from_bytes(stream.read(8), "big")
+    data = stream.read(size)
+    if len(data) != size:
+        raise ValueError("truncated input frame")
+    return data
+
+
+def read_request() -> dict:
+    return json.loads(read_frame(sys.stdin.buffer))
+
+
+def emit(out: int, head: dict, blobs: list[bytes] = ()) -> None:
+    write_all(out, pack([json.dumps(head).encode(), *blobs]))
+
+
+def manager_digest(spec_source: str) -> str:
+    return sha256_hex(Path(__file__).read_bytes() + spec_source.encode())
+
+
+def commitment(nonce: bytes, frame: bytes) -> str:
+    h = hashlib.sha256(nonce)
+    h.update(frame)
+    return h.hexdigest()
 
 
 def pack(items: list[bytes]) -> bytes:
@@ -114,20 +153,39 @@ def time_reference(spec, ref_lib, payload: bytes) -> tuple[dict, bytes]:
     return dict(startReading=t0, endReading=t1), frame
 
 
-def hash_candidate_artifact(app_dir: Path, module_name: str) -> str:
-    h = hashlib.sha256()
-    paths = sorted([*app_dir.glob(module_name + ".py"), *app_dir.joinpath(module_name).rglob("*")])
-    for path in paths:
-        if path.is_file():
-            h.update(str(path.relative_to(app_dir)).encode() + b"\0" + path.read_bytes())
-    return h.hexdigest()
+def hash_artifact(app_dir: Path, limit: int) -> str:
+    """SHA-256 over every entry under `app_dir`, or "refused: <reason>". A symbolic link contributes its target
+    text and is never followed, so the digest covers exactly the bytes inside the directory."""
+    h, total, files = hashlib.sha256(), 0, 0
+    for root, dirs, names in os.walk(app_dir, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + names):
+            path = os.path.join(root, name)
+            info = os.lstat(path)
+            h.update(os.path.relpath(path, app_dir).encode() + b"\0")
+            if stat.S_ISLNK(info.st_mode):
+                h.update(b"link\0" + os.readlink(path).encode() + b"\0")
+            elif stat.S_ISREG(info.st_mode):
+                total += info.st_size
+                if total > limit:
+                    return f"refused: artifact exceeds {limit} bytes"
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                with open(fd, "rb") as f:
+                    data = f.read()
+                h.update(b"file\0" + len(data).to_bytes(8, "big") + data)
+                files += 1
+            else:
+                h.update(b"dir\0" if stat.S_ISDIR(info.st_mode) else b"other\0")
+    return h.hexdigest() if files else "refused: empty artifact"
 
 
-def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_bin: str, manager_fields: str) -> None:
+def artifact_limit(spec) -> int:
+    return int(getattr(spec, "MAX_ARTIFACT_BYTES", 1 << 30))
+
+
+def run_prepare(app_dir_str: str, verifier_bin: str) -> None:
     out = claim_stdout()
-    os.umask(0o077)
-    app_dir, logs_dir = Path(app_dir_str), Path(logs_dir_str)
-    spec_source = Path(spec_path).read_text()
+    spec_source = read_request()["spec"]
     spec = load_spec(spec_source)
     has_deadline = hasattr(spec, "DEADLINE_NS")
     if has_deadline == hasattr(spec, "SPEEDUP_TARGET"):
@@ -136,46 +194,13 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
     # with no float rounding.
     target = Fraction(0) if has_deadline else Fraction(str(spec.SPEEDUP_TARGET))
     deadline_ns = int(spec.DEADLINE_NS) if has_deadline else 0
-    artifact = hash_candidate_artifact(app_dir, spec.CANDIDATE_MODULE)
-
-    ref_lib, warmup_case = load_reference(spec)
-
-    raw_cases = list(spec.cases())
-    batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
-    batches = [raw_cases[i : i + batch_size] for i in range(0, len(raw_cases), batch_size)]
-    if not batches:
-        raise ValueError("timing_spec.cases() returned no cases")
-
-    cases = []
-    for index, batch in enumerate(batches):
-        # Enforce distinct cases within every batch to prevent intra-batch memoization.
-        encoded_items = [json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch]
-        if len(set(encoded_items)) != len(encoded_items):
-            raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
-        payload = json.dumps(batch, separators=(",", ":")).encode()
-
-        # Every run is recorded and the verifier takes the minimum bound, so host noise during reference
-        # timing cannot inflate the speedup. The first run's output is the stored reference output.
-        timed = [time_reference(spec, ref_lib, payload) for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 2))))]
-        (logs_dir / f"case-{index}.json").write_bytes(payload)
-        (logs_dir / f"reference-{index}.bin").write_bytes(timed[0][1])
-        cases.append(
-            dict(
-                nonce=secrets.token_hex(16),
-                input=sha256_hex(payload),
-                referenceDigest=sha256_hex(timed[0][1]),
-                referenceRuns=[run for run, _ in timed],
-            )
-        )
-
     plan = dict(
-        schema="certified-timing/2",
+        schema="certified-timing/3",
         runId=secrets.token_hex(16),
         consumer="harbor-verifier",
-        candidateArtifact=artifact,
-        referenceVersion=f"{spec.REFERENCE_MODULE} {getattr(ref_lib, '__version__', '')}".strip(),
-        **json.loads(manager_fields),
-        managerDigest=sha256_hex(Path(__file__).read_bytes() + spec_source.encode()),
+        candidateArtifact=hash_artifact(Path(app_dir_str), artifact_limit(spec)),
+        referenceVersion="",
+        managerDigest=manager_digest(spec_source),
         verifierDigest=sha256_hex(Path(verifier_bin).read_bytes()),
         rule="deadline" if has_deadline else "speedup",
         speedupNum=target.numerator,
@@ -185,21 +210,64 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
         replyTimeoutMs=int(getattr(spec, "REPLY_TIMEOUT_MS", deadline_ns // 10**6 + 1000 if has_deadline else 60_000)),
         revealTimeoutMs=int(getattr(spec, "REVEAL_TIMEOUT_MS", 60_000)),
         maxRevealBytes=int(getattr(spec, "MAX_REVEAL_BYTES", 1 << 26)),
-        cases=cases,
+        maxArtifactBytes=artifact_limit(spec),
+        settleMs=int(getattr(spec, "SETTLE_MS", 200)),
+        cases=[],
     )
-    worker_init = json.dumps(dict(spec=spec_source, warmup=warmup_case), separators=(",", ":"))
-    write_all(out, json.dumps(dict(plan=plan, workerInit=worker_init)).encode())
+    emit(out, dict(plan=plan))
 
 
-def run_post(spec_path: str, logs_dir_str: str, case_count: str) -> None:
+def run_reference() -> None:
     out = claim_stdout()
-    spec = load_spec(Path(spec_path).read_text())
+    spec_source = read_request()["spec"]
+    spec = load_spec(spec_source)
+    ref_lib, warmup_case = load_reference(spec)
+
+    raw_cases = list(spec.cases())
+    batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
+    batches = [raw_cases[i : i + batch_size] for i in range(0, len(raw_cases), batch_size)]
+    if not batches:
+        raise ValueError("timing_spec.cases() returned no cases")
+
+    # ponytail: every reference output stays in memory until the head is written; stream them if outputs grow
+    cases, payloads, outputs = [], [], []
+    for batch in batches:
+        # Enforce distinct cases within every batch to prevent intra-batch memoization.
+        encoded_items = [json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch]
+        if len(set(encoded_items)) != len(encoded_items):
+            raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
+        payload = json.dumps(batch, separators=(",", ":")).encode()
+
+        # Every run is recorded and the verifier takes the minimum bound, so host noise during reference
+        # timing cannot inflate the speedup. The first run's output is the stored reference output.
+        timed = [time_reference(spec, ref_lib, payload) for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 2))))]
+        payloads.append(payload.decode())
+        outputs.append(timed[0][1])
+        cases.append(
+            dict(input=sha256_hex(payload), referenceDigest=sha256_hex(timed[0][1]), referenceRuns=[run for run, _ in timed])
+        )
+
+    head = dict(
+        cases=cases,
+        referenceVersion=f"{spec.REFERENCE_MODULE} {getattr(ref_lib, '__version__', '')}".strip(),
+        payloads=payloads,
+        workerInit=json.dumps(dict(spec=spec_source, warmup=warmup_case), separators=(",", ":")),
+    )
+    emit(out, head, outputs)
+
+
+def run_post() -> None:
+    out = claim_stdout()
+    request = read_request()
+    spec = load_spec(request["spec"])
     ref_lib, _ = load_reference(spec)
-    runs = [
-        [time_reference(spec, ref_lib, Path(logs_dir_str, f"case-{index}.json").read_bytes())[0]]
-        for index in range(int(case_count))
-    ]
-    write_all(out, json.dumps(runs).encode())
+    payloads = [payload.encode() for payload in request["payloads"]]
+    head = dict(
+        managerDigest=manager_digest(request["spec"]),
+        inputs=[sha256_hex(payload) for payload in payloads],
+        runs=[[time_reference(spec, ref_lib, payload)[0]] for payload in payloads],
+    )
+    emit(out, head)
 
 
 def run_worker(app_dir_str: str) -> None:
@@ -217,54 +285,64 @@ def run_worker(app_dir_str: str) -> None:
     gc.disable()
     os.write(reply_fd, b"ready\n")
 
-    # Block until the manager starts the clock and discloses the batch.
+    # Block until the manager starts the clock and discloses the trial's nonce and batch.
     disclosed = sys.stdin.buffer.readline()
     if not disclosed:
         return
-    frame = run_region(spec, cand_lib, disclosed)
-    os.write(reply_fd, sha256_hex(frame).encode() + b"\n")
+    nonce_hex, _, payload = disclosed.partition(b" ")
+    nonce = bytes.fromhex(nonce_hex.decode())
+    frame = run_region(spec, cand_lib, payload)
+    os.write(reply_fd, commitment(nonce, frame).encode() + b"\n")
     write_all(reply_fd, len(frame).to_bytes(8, "big") + frame)
 
 
-def run_check(spec_path: str, logs_dir_str: str, commitments: list[str]) -> None:
+def run_check(app_dir_str: str) -> None:
     out = claim_stdout()
-    logs_dir = Path(logs_dir_str)
-    spec = load_spec(Path(spec_path).read_text())
+    request = read_request()
+    spec = load_spec(request["spec"])
     check = getattr(spec, "check", lambda case, reference, candidate: reference == candidate)
 
     verdicts = []
-    for index, commitment in enumerate(commitments):
-        batch = json.loads((logs_dir / f"case-{index}.json").read_bytes())
-        reference = unpack((logs_dir / f"reference-{index}.bin").read_bytes())
+    for payload, nonce, committed in zip(request["payloads"], request["nonces"], request["commitments"]):
+        batch = json.loads(payload)
+        reference_frame, reveal = read_frame(sys.stdin.buffer), read_frame(sys.stdin.buffer)
 
         def accepted(frame: bytes) -> bool:
             try:
-                outputs = unpack(frame)
+                reference, outputs = unpack(reference_frame), unpack(frame)
                 return len(outputs) == len(batch) and all(
                     check(c, r, o) == True for c, r, o in zip(batch, reference, outputs)  # noqa: E712
                 )
             except Exception:
                 return False
 
-        reveal = (logs_dir / f"reveal-{index}.bin").read_bytes() if commitment != "-" else b""
         verdicts.append(
             dict(
-                accept=commitment != "-" and sha256_hex(reveal) == commitment and accepted(reveal),
-                referenceAccept=accepted(pack(reference)),
+                accept=committed != "-" and commitment(bytes.fromhex(nonce), reveal) == committed and accepted(reveal),
+                referenceAccept=accepted(reference_frame),
+                input=sha256_hex(payload.encode()),
+                reference=sha256_hex(reference_frame),
             )
         )
-    write_all(out, json.dumps(verdicts).encode())
+    head = dict(
+        managerDigest=manager_digest(request["spec"]),
+        artifact=hash_artifact(Path(app_dir_str), artifact_limit(spec)),
+        verdicts=verdicts,
+    )
+    emit(out, head)
 
 
 if __name__ == "__main__":
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
-    if mode == "--reference" and len(args) == 5:
-        run_reference(*args)
-    elif mode == "--post" and len(args) == 3:
-        run_post(*args)
+    if mode == "--prepare" and len(args) == 2:
+        run_prepare(*args)
+    elif mode == "--reference" and not args:
+        run_reference()
+    elif mode == "--post" and not args:
+        run_post()
     elif mode == "--worker" and len(args) == 1:
         run_worker(*args)
-    elif mode == "--check" and len(args) >= 2:
-        run_check(args[0], args[1], args[2:])
+    elif mode == "--check" and len(args) == 1:
+        run_check(*args)
     else:
         sys.exit(2)

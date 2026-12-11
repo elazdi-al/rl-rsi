@@ -10,16 +10,19 @@ the compiled native `timing-verifier run` task manager:
 * `evaluation-plan.json` (`EvaluationPlan`) — committed before candidate timing.
 * `run-archive.json` (`RunArchive`) — records the plan, the isolation precondition result, per-case
   protocol transcripts, the reference runs timed after the trials, the trusted checker's verdict per
-  case, the resource envelope read at every phase boundary, and the boolean veto verdict from the
-  unprivileged correctness test suite.
+  case with the trial's nonce, the digests of everything a trusted process reloaded, the resource
+  envelope read at every phase boundary, and the boolean veto verdict from the unprivileged
+  correctness test suite.
 * `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
 * `certifiedSpeedupMilli` — the continuous score `verify` prints next to the payout, proved never to
   exceed the same quantity on the true durations (`certifiedSpeedupMilli_sound`).
 * `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
 
-The candidate's timed reply is the SHA-256 commitment to its encoded output. Correctness of a case is
-the checker's recorded verdict for that commitment (`EvaluationPlan.toTask`).
+The candidate's timed reply is the SHA-256 commitment to the trial's nonce followed by its encoded
+output. Correctness of a case is the checker's recorded verdict for that commitment
+(`EvaluationPlan.toTask`). Lean computes no digest: every digest is computed by a trusted driver
+process, recorded, and compared here.
 -/
 
 namespace CertifiedTiming.Verifier
@@ -28,11 +31,10 @@ open CertifiedTiming Lean
 deriving instance FromJson, ToJson for ReferenceRun
 
 /-- One test case (or distinct-case batch) recorded in `evaluation-plan.json` after the clean
-reference runs. `input` is the SHA-256 of the disclosed payload, `referenceDigest` the SHA-256 of
-the stored reference output, and `referenceRuns` the clock readings of every reference run timed
-before the trials. Neither file holds an output. -/
+reference runs. `input` is the SHA-256 of the disclosed payload and identifies the case,
+`referenceDigest` is the SHA-256 of the stored reference output, and `referenceRuns` holds the clock
+readings of every reference run timed before the trials. Neither file holds an output. -/
 structure TestCase where
-  nonce : String
   input : String
   referenceDigest : String
   referenceRuns : List ReferenceRun
@@ -68,6 +70,9 @@ def EnvReading.agrees (a b : EnvReading) : Bool :=
 * `rule` is `"speedup"` (geometric-mean speedup at least `speedupNum / speedupDen`) or `"deadline"`
   (every case within `deadlineNs`).
 * The three timeouts and `maxRevealBytes` bound the worker's ready signal, timed reply and reveal.
+* `candidateArtifact` is the SHA-256 over every entry of the artifact directory, at most
+  `maxArtifactBytes` of regular files. The manager waits `settleMs` between hashing it and the
+  reference phase.
 * `envelope` is the resource envelope read before the reference phase. -/
 structure EvaluationPlan where
   schema : String
@@ -89,26 +94,38 @@ structure EvaluationPlan where
   replyTimeoutMs : Nat
   revealTimeoutMs : Nat
   maxRevealBytes : Nat
+  maxArtifactBytes : Nat
+  settleMs : Nat
   envelope : EnvReading
   cases : List TestCase
   deriving FromJson, ToJson, DecidableEq
 
-/-- The trusted checker's record for one case, in plan order.
+/-- The record of one trial and of the trusted checker's decision on it, in plan order.
+* `nonce` is the 256-bit value the manager drew for this trial and sent with the case (64 hex
+  digits).
 * `commitment` is the timed reply the verdict is about (64 hex digits, or empty if there was none).
 * `reveal` is `"ok"` iff the worker handed over its output within the size and time bounds.
-* `accept` holds iff the revealed bytes hash to `commitment` and pass the spec's `check` against the
-  stored reference output.
-* `referenceAccept` holds iff the reference output passes the same `check` against itself. -/
+* `accept` holds iff the nonce followed by the revealed bytes hashes to `commitment` and the bytes
+  pass the spec's `check` against the stored reference output.
+* `referenceAccept` holds iff the reference output passes the same `check` against itself.
+* `input` and `reference` are the SHA-256 of the case payload and of the stored reference output the
+  checker used. -/
 structure Verdict where
+  nonce : String
   commitment : String
   reveal : String
   accept : Bool
   referenceAccept : Bool
+  input : String
+  reference : String
   deriving FromJson, ToJson
 
 /-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
 platform met the isolation preconditions; any other value names the missing one. `postReference`
-holds, per case in plan order, the reference runs timed after the candidate trials. `environment`
+holds, per case in plan order, the reference runs timed after the candidate trials. `postInputs`
+holds the SHA-256 of each case payload the post-pass timed, `postManagerDigest` and
+`checkManagerDigest` the SHA-256 of the driver and spec the post-pass and the checker loaded, and
+`checkArtifact` the artifact digest the checker recomputed after the trials. `environment`
 holds the envelope read after the reference phase, after the candidate trials and after the
 post-pass; with `plan.envelope`, read before the reference phase, that is one reading before and
 one after each phase. -/
@@ -117,6 +134,10 @@ structure RunArchive where
   isolation : String
   trialEvents : List (List String)
   postReference : List (List ReferenceRun)
+  postInputs : List String
+  postManagerDigest : String
+  checkManagerDigest : String
+  checkArtifact : String
   environment : List EnvReading
   verdicts : List Verdict
   vetoTestsPassed : Bool
@@ -125,12 +146,19 @@ structure RunArchive where
 /-- A commitment or digest as the newline-terminated reply frame the protocol records. -/
 def replyFrame (hex : String) : Bytes := ascii (hex ++ "\n")
 
-/-- The task the archive certifies. A candidate reply is correct for an input iff the checker
-recorded an accepting verdict for exactly that commitment on that case, after a complete reveal. -/
+/-- A SHA-256 digest or a 256-bit nonce in the form every record uses: 64 lowercase hex digits. -/
+def isDigest (s : String) : Bool :=
+  s.length == 64 && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+/-- The task the archive certifies. A case is identified by the digest of its payload, which is also
+what the transcript records as disclosed. A candidate reply is correct for a case iff the checker
+recorded an accepting verdict for exactly that commitment on that case, after a complete reveal,
+and the payload and reference output the checker used hash to the plan's digests. -/
 def EvaluationPlan.toTask (p : EvaluationPlan) (verdicts : List Verdict) : Task where
-  generateInput n := ((p.cases.find? (fun c => ascii c.nonce == n)).map (ascii ·.input)).getD []
+  generateInput := id
   isCorrect x y := (p.cases.zip verdicts).any fun (c, v) =>
-    ascii c.input == x && replyFrame v.commitment == y && v.reveal == "ok" && v.accept
+    ascii c.input == x && replyFrame v.commitment == y && v.reveal == "ok" && v.accept &&
+      v.input == c.input && v.reference == c.referenceDigest
   referenceValid x y := (p.cases.zip verdicts).any fun (c, v) =>
     ascii c.input == x && replyFrame c.referenceDigest == y && v.referenceAccept
 
@@ -154,14 +182,14 @@ trials followed by its runs after them. -/
 def caseSpecs : List TestCase → List (List ReferenceRun) → List CaseSpec
   | [], _ => []
   | c :: cs, post =>
-    ⟨ascii c.nonce, .measured (c.referenceRuns ++ post.headD []) (replyFrame c.referenceDigest)⟩ ::
+    ⟨ascii c.input, .measured (c.referenceRuns ++ post.headD []) (replyFrame c.referenceDigest)⟩ ::
       caseSpecs cs post.tail
 
 def EvaluationPlan.toManifest (p : EvaluationPlan) (post : List (List ReferenceRun)) :
     EvaluationManifest where
   runId := ascii p.runId
   policy := ⟨ascii p.schema, p.deadlineNs, p.clock⟩
-  checkerVersion := ascii "commit-reveal/1"
+  checkerVersion := ascii "commit-reveal/2"
   ruleId := p.ruleId
   referenceMode := .measured
   candidateArtifact := ascii p.candidateArtifact
@@ -172,7 +200,7 @@ def EvaluationPlan.toManifest (p : EvaluationPlan) (post : List (List ReferenceR
   cases := caseSpecs p.cases post
 
 def EvaluationPlan.toEvaluator (p : EvaluationPlan) (verdicts : List Verdict) : Evaluator Nat :=
-  ⟨ascii "certified-timing/2", ascii "commit-reveal/1", p.ruleId, .measured,
+  ⟨ascii "certified-timing/3", ascii "commit-reveal/2", p.ruleId, .measured,
     p.toTask verdicts, fun _ => p.score⟩
 
 def RunArchive.toBundle (a : RunArchive) (p : EvaluationPlan) : EvaluationBundle :=
@@ -189,14 +217,28 @@ def RunArchive.environmentStable (a : RunArchive) (p : EvaluationPlan) : Bool :=
   let readings := p.envelope :: a.environment
   a.environment.length == 3 && readings.all fun x => readings.all x.agrees
 
+/-- Every trial has its own well-formed nonce: no commitment can be reused across trials. -/
+def RunArchive.noncesFresh (a : RunArchive) : Bool :=
+  a.verdicts.all (isDigest ·.nonce) && decide (a.verdicts.map (·.nonce)).Nodup
+
+/-- Every trusted process that ran after the plan was fixed loaded what the plan commits to: the
+post-pass and the checker ran the planned driver and spec, the post-pass timed the planned cases,
+and the artifact directory still hashes to the planned digest after the trials. The per-case
+payload and reference output of the checker are compared in `EvaluationPlan.toTask`. -/
+def RunArchive.reloadsMatch (a : RunArchive) (p : EvaluationPlan) : Bool :=
+  decide (a.postManagerDigest = p.managerDigest ∧ a.checkManagerDigest = p.managerDigest ∧
+    a.checkArtifact = p.candidateArtifact ∧ a.postInputs = p.cases.map TestCase.input)
+
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
 platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
-rule, case inputs are distinct, every case has a reference run timed after the trials, and the
-resource envelope did not change. -/
+rule, case inputs are distinct, every case has a reference run timed after the trials, the
+resource envelope did not change, every trial has a fresh nonce, and every reloaded input matches
+the plan. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
     (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
-    a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) && a.environmentStable p
+    a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) && a.environmentStable p &&
+    a.noncesFresh && a.reloadsMatch p
 
 /-- Decides the final reward (`0` or `1`): the plan's certified rule, vetoed unless the archive is
 `admissible`. -/
@@ -225,7 +267,7 @@ theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
         (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
           (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
           a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) &&
-          a.environmentStable p) := rfl
+          a.environmentStable p && a.noncesFresh && a.reloadsMatch p) := rfl
 
 /-- **Fail closed:** an archive recorded without isolation pays 0, whatever else it contains. -/
 theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolation ≠ "ok") :
@@ -235,6 +277,18 @@ theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolat
 /-- A recorded change of the resource envelope pays 0, whatever else the archive contains. -/
 theorem changed_environment_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (h : a.environmentStable p = false) : verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, h]
+
+/-- **Nonce per trial (M1):** an archive in which two trials share a nonce, or a nonce is not 64 hex
+digits, pays 0. -/
+theorem reused_nonce_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (h : a.noncesFresh = false) : verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, h]
+
+/-- **Reload binding:** if the post-pass or the checker loaded a driver, spec, case or artifact whose
+digest differs from the plan's, the archive pays 0. -/
+theorem reload_mismatch_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (h : a.reloadsMatch p = false) : verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
 
 /-- If the timing check earns 0, passing correctness tests can never raise the final payout. -/
@@ -293,7 +347,7 @@ theorem verifyRun_sound_in_envelope (p : EvaluationPlan) (a : RunArchive)
       withVeto 0 (earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states)
         unchanged :=
   withHardwareConstraint_sound (a.admissible p) unchanged
-    (fun h => hEnv (Bool.and_eq_true_iff.1 h).2)
+    (fun h => hEnv (by simp only [RunArchive.admissible, Bool.and_eq_true] at h; simp [h]))
     (timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs)
 
 /-- **The continuous score is sound:** under faithful observation the certified speedup never
@@ -353,6 +407,8 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms verifyRun_uses_veto
 #print axioms unisolated_pays_zero
 #print axioms changed_environment_pays_zero
+#print axioms reused_nonce_pays_zero
+#print axioms reload_mismatch_pays_zero
 #print axioms failed_timing_pays_zero
 #print axioms verifyRun_sound_in_envelope
 #print axioms certifiedSpeedupMilli_sound

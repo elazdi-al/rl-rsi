@@ -9,6 +9,8 @@
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
  *   - directory permission locking (chmod 0700)
  *   - non-blocking pipe I/O with deadlines, bounded newline framing, and a bounded reveal to a file
+ *   - one runner for every other child: framed input from the manager, framed output, a deadline
+ *   - random bytes for the per-trial nonce
  */
 
 #define _GNU_SOURCE
@@ -21,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -316,6 +319,244 @@ LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg
     reap_uid((uid_t)uid);
     uint32_t code = WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : 1;
     return lean_io_result_mk_ok(lean_box_uint32(code));
+}
+
+/* ct_random_hex : UInt32 -> IO String
+ * `nbytes` bytes from the kernel's random generator, as lowercase hex. */
+LEAN_EXPORT lean_obj_res ct_random_hex(uint32_t nbytes, lean_obj_arg world) {
+    unsigned char raw[64];
+    char hex[2 * sizeof(raw) + 1];
+    if (nbytes > sizeof(raw) || getentropy(raw, nbytes) != 0) {
+        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("no random bytes")));
+    }
+    for (uint32_t i = 0; i < nbytes; i++) snprintf(hex + 2 * i, 3, "%02x", raw[i]);
+    hex[2 * nbytes] = '\0';
+    return lean_io_result_mk_ok(lean_mk_string(hex));
+}
+
+static void put_be64(unsigned char out[8], uint64_t v) {
+    for (int i = 7; i >= 0; i--) { out[i] = (unsigned char)(v & 0xff); v >>= 8; }
+}
+
+/* What the manager writes to a child's stdin: frame 0 is `head`, then one frame per file. A frame is an
+ * 8-byte big-endian length and that many bytes. A file that cannot be opened is an empty frame. */
+typedef struct {
+    const char *head;
+    size_t head_len;
+    b_lean_obj_arg files;
+    size_t file_idx;
+    int fd;
+    uint64_t left;
+    int phase; /* 0 head length, 1 head, 2 file length, 3 file bytes */
+    unsigned char len8[8];
+    char chunk[65536];
+    const char *buf;
+    size_t len, off;
+} ChildInput;
+
+/* Loads the next bytes to write. Returns 0 when the input is complete and -1 when a file came up short. */
+static int child_input_next(ChildInput *in) {
+    for (;;) {
+        in->off = 0;
+        if (in->phase == 0) {
+            put_be64(in->len8, in->head_len);
+            in->buf = (const char *)in->len8; in->len = 8; in->phase = 1;
+            return 1;
+        }
+        if (in->phase == 1) {
+            in->buf = in->head; in->len = in->head_len; in->phase = 2;
+            if (in->len > 0) return 1;
+        } else if (in->phase == 2) {
+            if (in->file_idx == lean_array_size(in->files)) return 0;
+            struct stat st;
+            in->fd = open(lean_string_cstr(lean_array_get_core(in->files, in->file_idx)), O_RDONLY | O_NOFOLLOW);
+            in->left = (in->fd >= 0 && fstat(in->fd, &st) == 0 && S_ISREG(st.st_mode)) ? (uint64_t)st.st_size : 0;
+            put_be64(in->len8, in->left);
+            in->buf = (const char *)in->len8; in->len = 8; in->phase = 3;
+            return 1;
+        } else if (in->left == 0) {
+            if (in->fd >= 0) close(in->fd);
+            in->fd = -1; in->file_idx++; in->phase = 2;
+        } else {
+            size_t want = in->left < sizeof(in->chunk) ? (size_t)in->left : sizeof(in->chunk);
+            ssize_t n = read(in->fd, in->chunk, want);
+            if (n <= 0) return -1;
+            in->buf = in->chunk; in->len = (size_t)n; in->left -= (uint64_t)n;
+            return 1;
+        }
+    }
+}
+
+#define MAX_HEAD_BYTES ((uint64_t)1 << 30)
+#define MAX_RAW_BYTES ((uint64_t)1 << 20)
+
+/* What the manager does with a child's stdout. Framed: frame 0 is kept in memory as the head and frame
+ * j >= 1 goes to the file `<prefix><j-1>.bin`. Raw: at most MAX_RAW_BYTES go to the file `prefix`. */
+typedef struct {
+    int raw;
+    const char *prefix;
+    unsigned char len8[8];
+    size_t len8_have;
+    uint64_t left;
+    size_t index;
+    char *head;
+    size_t head_len;
+    int fd;
+    uint64_t raw_written;
+    int bad;
+} ChildOutput;
+
+static void child_output_end_frame(ChildOutput *out) {
+    if (out->fd >= 0) close(out->fd);
+    out->fd = -1; out->len8_have = 0; out->index++;
+}
+
+static void child_output_take(ChildOutput *out, const char *p, size_t n) {
+    if (out->raw) {
+        size_t keep = out->raw_written + n > MAX_RAW_BYTES ? (size_t)(MAX_RAW_BYTES - out->raw_written) : n;
+        if (keep > 0 && out->fd >= 0 && write(out->fd, p, keep) != (ssize_t)keep) out->bad = 1;
+        out->raw_written += keep;
+        return;
+    }
+    while (n > 0 && !out->bad) {
+        if (out->len8_have < 8) {
+            out->len8[out->len8_have++] = (unsigned char)*p++; n--;
+            if (out->len8_have < 8) continue;
+            out->left = 0;
+            for (int i = 0; i < 8; i++) out->left = (out->left << 8) | out->len8[i];
+            if (out->index == 0) {
+                out->head = out->left <= MAX_HEAD_BYTES ? (char *)malloc((size_t)out->left + 1) : NULL;
+                if (!out->head) out->bad = 1;
+            } else {
+                char path[4096];
+                int len = snprintf(path, sizeof(path), "%s%zu.bin", out->prefix, out->index - 1);
+                out->fd = len < (int)sizeof(path) ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600) : -1;
+                if (out->fd < 0) out->bad = 1;
+            }
+            if (out->left == 0 && !out->bad) child_output_end_frame(out);
+            continue;
+        }
+        size_t take = out->left < n ? (size_t)out->left : n;
+        if (out->index == 0) {
+            memcpy(out->head + out->head_len, p, take);
+            out->head_len += take;
+        } else if (write(out->fd, p, take) != (ssize_t)take) {
+            out->bad = 1;
+        }
+        p += take; n -= take; out->left -= take;
+        if (out->left == 0) child_output_end_frame(out);
+    }
+}
+
+static lean_obj_res child_result(const char *status, const char *head, size_t head_len) {
+    lean_object *pair = lean_alloc_ctor(0, 2, 0);
+    lean_ctor_set(pair, 0, lean_mk_string(status));
+    lean_ctor_set(pair, 1, lean_mk_string_from_bytes(head ? head : "", head_len));
+    return lean_io_result_mk_ok(pair);
+}
+
+/* ct_run_child : Array String -> UInt32 -> Bool -> String -> Array String -> String -> Bool -> UInt64
+ *                -> IO (String × String)
+ * Runs `args` (args[0] executed as given, never resolved through PATH) to completion or to the deadline
+ * and returns (status, head). `status` is "ok", "exit-<n>", "signal", "timeout", "bad-output" or "io".
+ * Framed mode (`raw` false): the child reads `input` and the files of `input_files` as frames on stdin,
+ * keeps the manager's stderr and environment, and writes frames on stdout. The head must be ASCII.
+ * Raw mode: stdin is /dev/null and the first MAX_RAW_BYTES of stdout and stderr go to the file `out_prefix`.
+ * With uid 0 the child keeps the manager's uid; otherwise it enters the sandbox as `uid`. */
+LEAN_EXPORT lean_obj_res ct_run_child(
+    b_lean_obj_arg args, uint32_t uid, uint8_t strict, b_lean_obj_arg input, b_lean_obj_arg input_files,
+    b_lean_obj_arg out_prefix, uint8_t raw, uint64_t timeout_ms, lean_obj_arg world
+) {
+    signal(SIGPIPE, SIG_IGN);
+    char **argv = lean_array_size(args) > 0 ? lean_array_to_argv(args) : NULL;
+    int to_child[2] = {-1, -1}, from_child[2] = {-1, -1};
+    if (!argv || pipe(from_child) != 0 || (!raw && pipe(to_child) != 0)) {
+        free_argv(argv);
+        return child_result("io", NULL, 0);
+    }
+    static ChildInput in;
+    memset(&in, 0, sizeof(in));
+    in.head = lean_string_cstr(input); in.head_len = lean_string_size(input) - 1;
+    in.files = input_files; in.fd = -1;
+    ChildOutput out = { .raw = raw, .prefix = lean_string_cstr(out_prefix), .fd = -1 };
+    if (raw) out.fd = open(out.prefix, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int stdin_fd = raw ? open("/dev/null", O_RDONLY) : to_child[0];
+        if (stdin_fd < 0 || dup2(stdin_fd, 0) < 0 || dup2(from_child[1], 1) < 0 || (raw && dup2(from_child[1], 2) < 0)) {
+            _exit(127);
+        }
+        if (uid == 0) { close_inherited_fds(); setsid(); }
+        else enter_sandbox((uid_t)uid, strict);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    free_argv(argv);
+    close(from_child[1]);
+    if (!raw) close(to_child[0]);
+    int in_fd = raw ? -1 : to_child[1], out_fd = from_child[0];
+    if (pid < 0) {
+        if (in_fd >= 0) close(in_fd);
+        close(out_fd);
+        if (out.fd >= 0) close(out.fd);
+        return child_result("io", NULL, 0);
+    }
+    if (in_fd >= 0) fcntl(in_fd, F_SETFL, O_NONBLOCK);
+    fcntl(out_fd, F_SETFL, O_NONBLOCK);
+
+    uint64_t start = monotonic_ns();
+    uint64_t deadline = timeout_ms > (UINT64_MAX - start) / 1000000ULL ? UINT64_MAX : start + timeout_ms * 1000000ULL;
+    int timed_out = 0, short_input = 0, exited = 0;
+    static char buf[65536];
+    while (!exited) {
+        uint64_t now = monotonic_ns();
+        if (now >= deadline) { timed_out = 1; break; }
+        if (out_fd < 0) {
+            /* stdout is closed: wait for the exit without reaping, so the process group id stays reserved */
+            siginfo_t info;
+            info.si_pid = 0;
+            if (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid == pid) exited = 1;
+            else { struct timespec nap = {0, 1000000}; nanosleep(&nap, NULL); }
+            continue;
+        }
+        struct pollfd pfds[2] = { { .fd = out_fd, .events = POLLIN }, { .fd = in_fd, .events = POLLOUT } };
+        uint64_t wait_ms = (deadline - now) / 1000000ULL + 1;
+        int rc = poll(pfds, in_fd >= 0 ? 2 : 1, wait_ms > 1000 ? 1000 : (int)wait_ms);
+        if (rc <= 0) continue;
+        if (pfds[0].revents) {
+            ssize_t n = read(out_fd, buf, sizeof(buf));
+            if (n > 0) child_output_take(&out, buf, (size_t)n);
+            else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { close(out_fd); out_fd = -1; }
+        }
+        if (in_fd >= 0 && pfds[1].revents) {
+            int more = in.off < in.len ? 1 : child_input_next(&in);
+            ssize_t n = more > 0 ? write(in_fd, in.buf + in.off, in.len - in.off) : 0;
+            if (n > 0) in.off += (size_t)n;
+            if (more < 0) short_input = 1;
+            if (more <= 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { close(in_fd); in_fd = -1; }
+        }
+    }
+    if (in_fd >= 0) close(in_fd);
+    if (out_fd >= 0) close(out_fd);
+    if (in.fd >= 0) close(in.fd);
+    if (out.fd >= 0) close(out.fd);
+    (void)kill(-pid, SIGKILL);
+    (void)kill(pid, SIGKILL);
+    int status = 0;
+    (void)waitpid(pid, &status, 0);
+    if (uid != 0) reap_uid((uid_t)uid);
+
+    char code[32] = "signal";
+    if (WIFEXITED(status)) snprintf(code, sizeof(code), WEXITSTATUS(status) == 0 ? "ok" : "exit-%d", WEXITSTATUS(status));
+    int complete = out.raw || (out.index >= 1 && out.len8_have == 0);
+    for (size_t i = 0; i < out.head_len && complete; i++) {
+        if ((unsigned char)out.head[i] >= 0x80 || out.head[i] == '\0') complete = 0;
+    }
+    const char *result = timed_out ? "timeout" : short_input ? "io" : (out.bad || (!complete && WIFEXITED(status) && WEXITSTATUS(status) == 0)) ? "bad-output" : code;
+    lean_obj_res res = child_result(result, strcmp(result, "ok") == 0 ? out.head : NULL, strcmp(result, "ok") == 0 ? out.head_len : 0);
+    free(out.head);
+    return res;
 }
 
 /* Worker handle packed as a Lean External object holding {pid, in_fd, out_fd, uid}. */

@@ -29,7 +29,7 @@ def ascii (s : String) : Bytes := s.toList.map Char.toNat
 
 /-! ## Task, Policy, and Trial Binding -/
 
-/-- A task derives the test-case input from an issued nonce and decides correctness.
+/-- A task derives the test-case input from an issued case identifier and decides correctness.
 `isCorrect input reply` judges a candidate's timed reply, which in the deployed protocol is the
 commitment to its output. `referenceValid input reply` judges the reference's recorded reply. -/
 structure Task where
@@ -104,7 +104,7 @@ structure TimingPolicy where
 
 /-- Per-case binding committed after the candidate submission is fixed. -/
 structure TrialBinding where
-  nonce : Bytes
+  caseId : Bytes
   candidateArtifact : Bytes
   clockId : Bytes
   deriving DecidableEq, Repr
@@ -115,7 +115,7 @@ structure TrialBinding where
 record completed I/O. `workerFailed` ends a trial when the worker fails I/O; `seal false` aborts
 on a platform failure. -/
 inductive Event
-  | issue (nonce : Bytes)
+  | issue (caseId : Bytes)
   | bind (artifact : Bytes)
   | ready
   | startClock (clockId : Bytes) (reading : Nat)
@@ -319,7 +319,7 @@ def checkTrial (T : Task) (π : TimingPolicy) (b : TrialBinding) :
     List Event → Option CandidateResult
   | [.issue n, .bind artifact, .ready, .startClock clk₀ r₀, .disclose x,
       .receive y, .stopClock clk₁ r₁, .seal true] =>
-    if n = b.nonce ∧ artifact = b.candidateArtifact ∧ clk₀ = b.clockId ∧ clk₁ = b.clockId ∧
+    if n = b.caseId ∧ artifact = b.candidateArtifact ∧ clk₀ = b.clockId ∧ clk₁ = b.clockId ∧
         x = T.generateInput n ∧ r₀ ≤ r₁ ∧ isCompleteReply y ∧ π.clock.ratePpm < ppm then
       some ⟨x, y, T.isCorrect x y, π.clock.upperBound (r₁ - r₀)⟩
     else none
@@ -467,12 +467,12 @@ theorem accepted_trial_matches_execution {T : Task} {π : TimingPolicy} {b : Tri
     {s : ExecutionState} {res : CandidateResult}
     (hr : Reachable T s) (hc : checkTrial T π b s.events = some res) :
     ∃ t₀ t₁ t₂ t₃ t₄ t₅ t₆ t₇ r₀ r₁,
-      s.timedLog = [(t₀, .issue b.nonce), (t₁, .bind b.candidateArtifact), (t₂, .ready),
+      s.timedLog = [(t₀, .issue b.caseId), (t₁, .bind b.candidateArtifact), (t₂, .ready),
         (t₃, .startClock b.clockId r₀), (t₄, .disclose res.input), (t₅, .receive res.reply),
         (t₆, .stopClock b.clockId r₁), (t₇, .seal true)] ∧
       s.disclosed = some (t₄, res.input) ∧ s.delivered = some (t₅, res.reply) ∧
       isCompleteReply res.reply = true ∧
-      t₃ ≤ t₄ ∧ t₅ ≤ t₆ ∧ res.input = T.generateInput b.nonce ∧
+      t₃ ≤ t₄ ∧ t₅ ≤ t₆ ∧ res.input = T.generateInput b.caseId ∧
       res.correct = T.isCorrect res.input res.reply ∧
       r₀ ≤ r₁ ∧ res.duration = π.clock.upperBound (r₁ - r₀) ∧ π.clock.ratePpm < ppm := by
   have hi := reachable_inv hr
@@ -527,11 +527,11 @@ def checkEachTrial (T : Task) (π : TimingPolicy) :
     pure (r :: rs)
   | _, _ => none
 
-/-- Checks every case of an evaluation: nonces must be distinct and each case must appear
+/-- Checks every case of an evaluation: case identifiers must be distinct and each case must appear
 exactly once in order. -/
 def checkAllTrials (T : Task) (π : TimingPolicy) (bs : List TrialBinding) (ess : List (List Event)) :
     Option (List CandidateResult) :=
-  if (bs.map (·.nonce)).Nodup then checkEachTrial T π bs ess else none
+  if (bs.map (·.caseId)).Nodup then checkEachTrial T π bs ess else none
 
 theorem checkEachTrial_upper_bounds {T : Task} {π : TimingPolicy} :
     ∀ {bs : List TrialBinding} {ss : List ExecutionState} {certified : List CandidateResult},
@@ -558,8 +558,8 @@ local macro "step_ok" : tactic =>
 
 /-- Event log of a compliant candidate trial. -/
 def compliantEvents (T : Task) (b : TrialBinding) (y : Bytes) (r₀ r₁ : Nat) : List Event :=
-  [.issue b.nonce, .bind b.candidateArtifact, .ready, .startClock b.clockId r₀,
-    .disclose (T.generateInput b.nonce), .receive y, .stopClock b.clockId r₁, .seal true]
+  [.issue b.caseId, .bind b.candidateArtifact, .ready, .startClock b.clockId r₀,
+    .disclose (T.generateInput b.caseId), .receive y, .stopClock b.clockId r₁, .seal true]
 
 /-- Honest runs exist: a worker emitting arbitrary diagnostics and answering in `d` ticks
 produces a reachable state with zero clock error and actual duration `d`. -/
@@ -567,8 +567,8 @@ theorem compliant_trial_reachable (T : Task) (b : TrialBinding) (y diag : Bytes)
     (hy : isCompleteReply y = true) :
     ∃ s, Reachable T s ∧ s.events = compliantEvents T b y t₀ (t₀ + d) ∧
       s.diagnostics = [diag] ∧ ClockErrorBounded b.clockId 0 s ∧
-      actualResult T s = some ⟨T.generateInput b.nonce, y, T.isCorrect (T.generateInput b.nonce) y, d⟩ := by
-  have h₁ := (Reachable.init (T := T) t₀).step (.manager (.value b.nonce) (by step_ok) (by simp))
+      actualResult T s = some ⟨T.generateInput b.caseId, y, T.isCorrect (T.generateInput b.caseId) y, d⟩ := by
+  have h₁ := (Reachable.init (T := T) t₀).step (.manager (.value b.caseId) (by step_ok) (by simp))
   have h₂ := h₁.step (.manager (.value b.candidateArtifact) (by step_ok) (by simp))
   have h₃ := h₂.step (.manager .done (by step_ok) (by simp))
   have h₄ := h₃.step (.manager (.reading b.clockId t₀) (by step_ok) (by simp))

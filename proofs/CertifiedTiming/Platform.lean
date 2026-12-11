@@ -13,6 +13,8 @@ Minimal trusted OS bindings statically linked into the compiled `timing-verifier
   changes, ptrace, cross-process memory access and perf events
 * Unprivileged process reaping (`kill(-1, SIGKILL)` as `nobody`)
 * Non-blocking pipe I/O with deadlines, bounded newline reply framing, and a bounded reveal to a file
+* One runner for every other child: framed input from the manager, framed output, a deadline
+* Random bytes for the per-trial nonce
 -/
 
 namespace CertifiedTiming.Platform
@@ -46,6 +48,24 @@ opaque reapUid (uid : UInt32) : IO Unit
 @[extern "ct_run_unprivileged"]
 opaque runUnprivileged (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool) :
     IO UInt32
+
+/-- `nbytes` bytes (at most 64) from the kernel's random generator, as lowercase hex. -/
+@[extern "ct_random_hex"]
+opaque randomHex (nbytes : UInt32) : IO String
+
+/-- Runs a child to completion or to the deadline and returns `(status, head)`. A frame is an 8-byte
+big-endian length followed by that many bytes.
+* Framed mode (`raw = false`): the child reads `input` as frame 0 of its stdin, then one frame per
+  file of `inputFiles`. Frame 0 of its stdout is returned as `head` (ASCII only) and frame `j ≥ 1` is
+  written to `<outPrefix><j-1>.bin`. The child keeps the manager's stderr and environment.
+* Raw mode: stdin is `/dev/null` and at most 1 MiB of stdout and stderr goes to the file `outPrefix`.
+* `status` is `"ok"` iff the child exited 0 before the deadline with well-formed output; otherwise
+  `"exit-<n>"`, `"signal"`, `"timeout"`, `"bad-output"` or `"io"`, and `head` is empty.
+* `uid = 0` keeps the manager's uid; any other uid enters the worker sandbox as that uid. -/
+@[extern "ct_run_child"]
+opaque runChild (args : @& Array String) (uid : UInt32) (strict : Bool) (input : @& String)
+    (inputFiles : @& Array String) (outPrefix : @& String) (raw : Bool) (timeoutMs : UInt64) :
+    IO (String × String)
 
 @[extern "ct_worker_spawn"]
 opaque workerSpawn (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool) :

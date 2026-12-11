@@ -118,7 +118,7 @@ def ReferenceMode.allows : ReferenceMode → ReferenceRecord → Bool
 
 /-- One scheduled test case in an evaluation manifest. -/
 structure CaseSpec where
-  nonce : Bytes
+  caseId : Bytes
   reference : ReferenceRecord
   deriving DecidableEq, Repr
 
@@ -129,7 +129,7 @@ def CaseSpec.referenceLowerBound (T : Task) (clock : ClockModel) (c : CaseSpec) 
   match c.reference with
   | .published ticks => some ticks
   | .measured runs reply =>
-    if isCompleteReply reply ∧ T.referenceValid (T.generateInput c.nonce) reply then
+    if isCompleteReply reply ∧ T.referenceValid (T.generateInput c.caseId) reply then
       referenceRunsLowerBound clock runs
     else none
 
@@ -160,7 +160,7 @@ structure Evaluator (α : Type) where
   score : TimingPolicy → ScoringRule α
 
 def EvaluationManifest.trialBindings (m : EvaluationManifest) : List TrialBinding :=
-  m.cases.map fun c => ⟨c.nonce, m.candidateArtifact, m.candidateClock⟩
+  m.cases.map fun c => ⟨c.caseId, m.candidateArtifact, m.candidateClock⟩
 
 /-- The recorded evaluation bundle submitted to the offline verifier. -/
 structure EvaluationBundle where
@@ -212,9 +212,9 @@ theorem binds_reference_mode {E : Evaluator α} {m : EvaluationManifest}
   obtain ⟨⟨_, _, _, _, hm, hs, _⟩, _⟩ := evaluate_destructure h
   exact ⟨hm, List.all_eq_true.mp hs⟩
 
-private theorem checked_trial_nonce {T : Task} {π : TimingPolicy} {tb : TrialBinding}
+private theorem checked_trial_caseId {T : Task} {π : TimingPolicy} {tb : TrialBinding}
     {es : List Event} {r : CandidateResult} (h : checkTrial T π tb es = some r) :
-    es.head? = some (.issue tb.nonce) := by
+    es.head? = some (.issue tb.caseId) := by
   unfold checkTrial at h
   split at h
   · split at h
@@ -223,19 +223,19 @@ private theorem checked_trial_nonce {T : Task} {π : TimingPolicy} {tb : TrialBi
     · cases h
   · cases h
 
-/-- A certified run matches the expected manifest, has non-empty distinct nonces, and pairs
-each trial log in order with its issued nonce. -/
+/-- A certified run matches the expected manifest, has non-empty distinct case identifiers, and pairs
+each trial log in order with its issued case identifier. -/
 theorem binds_evaluation_plan {E : Evaluator α} {m : EvaluationManifest}
     {b : EvaluationBundle} {val : α} (h : evaluate E m b = some val) :
-    b.manifest = m ∧ m.cases ≠ [] ∧ (m.cases.map CaseSpec.nonce).Nodup ∧
-      b.trialLogs.map List.head? = m.cases.map (fun c => some (Event.issue c.nonce)) := by
+    b.manifest = m ∧ m.cases ≠ [] ∧ (m.cases.map CaseSpec.caseId).Nodup ∧
+      b.trialLogs.map List.head? = m.cases.map (fun c => some (Event.issue c.caseId)) := by
   obtain ⟨⟨hb, _, _, _, _, _, hne⟩, _, _, _, hc, _⟩ := evaluate_destructure h
   unfold checkAllTrials at hc
   split at hc
   · rename_i hnd
     have ordered {tbs : List TrialBinding} {logs : List (List Event)} {xs : List CandidateResult}
         (he : checkEachTrial E.task m.policy tbs logs = some xs) :
-        logs.map List.head? = tbs.map (fun tb => some (Event.issue tb.nonce)) := by
+        logs.map List.head? = tbs.map (fun tb => some (Event.issue tb.caseId)) := by
       induction tbs generalizing logs xs with
       | nil => cases logs <;> simp_all [checkEachTrial]
       | cons tb tbs ih =>
@@ -245,7 +245,7 @@ theorem binds_evaluation_plan {E : Evaluator α} {m : EvaluationManifest}
           simp only [checkEachTrial, Option.bind_eq_bind, Option.bind_eq_some_iff,
             Option.pure_def, Option.some.injEq] at he
           obtain ⟨_, hu, _, hs, _⟩ := he
-          simp [checked_trial_nonce hu, ih hs]
+          simp [checked_trial_caseId hu, ih hs]
     exact ⟨hb, hne, by simpa [EvaluationManifest.trialBindings, List.map_map, Function.comp_def] using hnd,
       by simpa [EvaluationManifest.trialBindings, List.map_map, Function.comp_def] using ordered hc⟩
   · cases hc
@@ -326,7 +326,7 @@ structure ReferenceExecution where
   runId : Bytes
   artifact : Bytes
   clockId : Bytes
-  nonce : Bytes
+  caseId : Bytes
   input : Bytes
   reply : Bytes
   callBegan : Nat
@@ -348,8 +348,8 @@ structure FaithfulReference (T : Task) (m : EvaluationManifest)
   runId : r.runId = m.runId
   artifact : r.artifact = m.referenceArtifact
   clockId : r.clockId = m.referenceClock
-  nonce : r.nonce = c.nonce
-  input : r.input = T.generateInput c.nonce
+  caseId : r.caseId = c.caseId
+  input : r.input = T.generateInput c.caseId
   recorded : ∃ runs, c.reference = .measured runs r.reply ∧
     ⟨r.firstSample.reading, r.lastSample.reading⟩ ∈ runs
   readingsInsideCall :
@@ -496,7 +496,7 @@ theorem verified_archive_timing_guarantee [LE α] (noPay : α) (hFloor : ∀ x, 
 /-- `c'` records the same case as `c`: either the same reference record, or a non-empty measured
 record with extra runs appended. -/
 def CaseSpec.Extends (c c' : CaseSpec) : Prop :=
-  c'.nonce = c.nonce ∧
+  c'.caseId = c.caseId ∧
     (c'.reference = c.reference ∨
       ∃ runs extra reply, runs ≠ [] ∧ c.reference = .measured runs reply ∧
         c'.reference = .measured (runs ++ extra) reply)
@@ -510,11 +510,11 @@ private theorem pointwise_upperBounds_refl (xs : List CandidateResult) :
 private theorem extended_case_bound {T : Task} {clock : ClockModel} {c c' : CaseSpec} {b' : Nat}
     (hExt : c.Extends c') (h : c'.referenceLowerBound T clock = some b') :
     ∃ b, c.referenceLowerBound T clock = some b ∧ b' ≤ b := by
-  obtain ⟨hNonce, hSame | ⟨runs, extra, reply, hNonempty, hOld, hNew⟩⟩ := hExt
+  obtain ⟨hId, hSame | ⟨runs, extra, reply, hNonempty, hOld, hNew⟩⟩ := hExt
   · unfold CaseSpec.referenceLowerBound at h ⊢
-    rw [hSame, hNonce] at h
+    rw [hSame, hId] at h
     exact ⟨b', h, Nat.le_refl _⟩
-  · simp only [CaseSpec.referenceLowerBound, hNew, hNonce] at h
+  · simp only [CaseSpec.referenceLowerBound, hNew, hId] at h
     simp only [CaseSpec.referenceLowerBound, hOld]
     split at h
     · rename_i hgood
@@ -537,14 +537,14 @@ private theorem extended_reference_bounds {T : Task} {clock : ClockModel} {cs cs
     exact ⟨b :: rest, by simp [List.mapM_cons, hb, hrest], .cons hle hles⟩
 
 private theorem extends_facts {cs cs' : List CaseSpec} (hExt : Pointwise CaseSpec.Extends cs cs') :
-    cs.map CaseSpec.nonce = cs'.map CaseSpec.nonce ∧ (cs' ≠ [] → cs ≠ []) ∧
+    cs.map CaseSpec.caseId = cs'.map CaseSpec.caseId ∧ (cs' ≠ [] → cs ≠ []) ∧
     ∀ mode : ReferenceMode, cs'.all (fun c => mode.allows c.reference) = true →
       cs.all (fun c => mode.allows c.reference) = true := by
   induction hExt with
   | nil => simp
   | cons hHead _ ih =>
-    obtain ⟨hNonce, hRef⟩ := hHead
-    refine ⟨by simp [hNonce, ih.1], by simp, fun mode => ?_⟩
+    obtain ⟨hId, hRef⟩ := hHead
+    refine ⟨by simp [hId, ih.1], by simp, fun mode => ?_⟩
     simp only [List.all_cons, Bool.and_eq_true]
     rintro ⟨hc, hcs⟩
     refine ⟨?_, ih.2.2 mode hcs⟩
@@ -567,12 +567,12 @@ theorem extra_reference_runs_only_lower [LE α] (noPay : α) (hFloor : ∀ x, no
   | some v =>
     obtain ⟨⟨-, hTask, hChecker, hRule, hMode, hAllows, hNonempty⟩, bs', cands, hRef, hCand, rfl⟩ :=
       evaluate_destructure h
-    obtain ⟨hNonces, hNe, hAll⟩ := extends_facts hExt
+    obtain ⟨hIds, hNe, hAll⟩ := extends_facts hExt
     obtain ⟨bs, hRef₀, hLe⟩ := extended_reference_bounds hExt hRef
     have hBindings : m.trialBindings =
         ({ m with cases := cases' } : EvaluationManifest).trialBindings := by
       have := congrArg (List.map fun n => (⟨n, m.candidateArtifact, m.candidateClock⟩ : TrialBinding))
-        hNonces
+        hIds
       simpa [EvaluationManifest.trialBindings, List.map_map, Function.comp_def] using this
     have hTask₀ : m.policy.taskId = E.taskId := hTask
     have hChecker₀ : m.checkerVersion = E.checkerVersion := hChecker

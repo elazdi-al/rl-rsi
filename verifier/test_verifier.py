@@ -59,7 +59,7 @@ def _hijacked(spec, lib, payload):
         return _region(spec, lib, payload)
     fd = caller["reply_fd"]
     frame = lambda: _region(spec, lib, payload)
-    commit = lambda data: os.write(fd, hashlib.sha256(data).hexdigest().encode() + b"\\n")
+    commit = lambda data: os.write(fd, hashlib.sha256(caller["nonce"] + data).hexdigest().encode() + b"\\n")
     reveal = lambda data: __main__.write_all(fd, len(data).to_bytes(8, "big") + data)
     {body}
     os._exit(0)
@@ -242,6 +242,70 @@ class CertifiedVerifierTests(unittest.TestCase):
         score, out = self._run_verifier(mismatch)
         self.assertEqual(score, 0, out)
         self.assertEqual(self._verdicts(), [("ok", False)] * 2, out)
+
+    def test_trial_nonce_bound_into_commitment(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE)
+        self.assertEqual(score, 1, out)
+        verdicts = self.archive["verdicts"]
+        nonces = [v["nonce"] for v in verdicts]
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{64}", nonce) for nonce in nonces), nonces)
+        self.assertEqual(len(set(nonces)), len(nonces))
+        self.assertEqual(self._replay(verdicts=[{**v, "nonce": nonces[0]} for v in verdicts]), (0, 0))
+        self.assertEqual(self._replay(verdicts=[{**v, "nonce": v["nonce"][:-1]} for v in verdicts]), (0, 0))
+
+        unbound = HONEST_CANDIDATE + HIJACKED_WORKER.format(
+            body='real = frame(); os.write(fd, hashlib.sha256(real).hexdigest().encode() + b"\\n"); reveal(real)')
+        score, out = self._run_verifier(unbound)
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self._verdicts(), [("ok", False)] * 2, out)
+        self.assertFalse(set(nonces) & {v["nonce"] for v in self.archive["verdicts"]})
+
+    def test_artifact_digest_covers_every_file_and_follows_no_link(self) -> None:
+        helper, outside, link = self.app_dir / "helper.py", self.root / "outside.py", self.app_dir / "link.py"
+        using_helper = HONEST_CANDIDATE.replace("return b.x * b.x", "import helper; return helper.sq(b.x)")
+
+        def digest(helper_source: str, outside_source: str, target: Path = outside) -> str:
+            helper.write_text(helper_source)
+            outside.write_text(outside_source)
+            link.unlink(missing_ok=True)
+            link.symlink_to(target)
+            score, out = self._run_verifier(using_helper)
+            self.assertEqual(score, 1, out)
+            self.assertEqual(self.archive["checkArtifact"], self.archive["plan"]["candidateArtifact"])
+            return self.archive["plan"]["candidateArtifact"]
+
+        first = digest("def sq(x): return x * x\n", "A = 1\n")
+        self.assertNotEqual(first, digest("def sq(x): return x ** 2\n", "A = 1\n"))
+        self.assertEqual(first, digest("def sq(x): return x * x\n", "A = 22\n"))
+        self.assertNotEqual(first, digest("def sq(x): return x * x\n", "A = 1\n", self.root / "elsewhere.py"))
+
+    def test_empty_or_oversize_artifact_refused(self) -> None:
+        tiny = self._write_spec("tiny_spec.py", run_body="return lib.square(box)", extra="MAX_ARTIFACT_BYTES = 8\n")
+        empty = self.root / "empty"
+        (empty / "sub").mkdir(parents=True)
+        for refused in (dict(spec_path=tiny), dict(extra_args=("--app-dir", str(empty)))):
+            score, out = self._run_verifier(HONEST_CANDIDATE, **refused)
+            self.assertEqual(score, 0, out)
+            self.assertIn("refused", out)
+            self.assertTrue(self.archive["plan"]["candidateArtifact"].startswith("refused: "), out)
+            self.assertEqual((self.archive["plan"]["cases"], self.archive["trialEvents"]), ([], []))
+            self.assertFalse(list(self.logs_dir.glob("case-*")))
+
+    def test_reloaded_inputs_are_bound_to_the_plan(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE)
+        self.assertEqual(score, 1, out)
+        plan, archive = self.archive["plan"], self.archive
+        self.assertEqual(archive["postInputs"], [case["input"] for case in plan["cases"]])
+        self.assertEqual({archive["postManagerDigest"], archive["checkManagerDigest"]}, {plan["managerDigest"]})
+        self.assertEqual(archive["checkArtifact"], plan["candidateArtifact"])
+        self.assertEqual([(v["input"], v["reference"]) for v in archive["verdicts"]],
+                         [(case["input"], case["referenceDigest"]) for case in plan["cases"]])
+        forged = "0" * 64
+        for edit in (dict(postInputs=archive["postInputs"][::-1]), dict(postManagerDigest=forged),
+                     dict(checkManagerDigest=forged), dict(checkArtifact=forged),
+                     dict(verdicts=[{**v, "input": forged} for v in archive["verdicts"]]),
+                     dict(verdicts=[{**v, "reference": forged} for v in archive["verdicts"]])):
+            self.assertEqual(self._replay(**edit), (0, 0), edit)
 
     def test_work_during_reveal_blocked(self) -> None:
         slow = HONEST_CANDIDATE.replace("return b.x * b.x", "import time; time.sleep(0.015); return b.x * b.x")

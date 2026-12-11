@@ -37,7 +37,7 @@ private def isIsomorphism (input reply : Bytes) : Bool :=
 
 /-- Three-vertex graph isomorphism task: reply gives vertex images `[a, b, c, '\n']`. -/
 def graphIsoTask : Task where
-  generateInput nonce := if nonce == [1] then [5, 3] else [3, 6]
+  generateInput caseId := if caseId == [1] then [5, 3] else [3, 6]
   isCorrect := isIsomorphism
   referenceValid := isIsomorphism
 
@@ -63,8 +63,8 @@ private def makeManifest (refTicks : Nat) : EvaluationManifest where
 
 private def committedPlan := makeManifest 3000000
 
-private def bindingFor (nonce : Bytes) : TrialBinding :=
-  ⟨nonce, committedPlan.candidateArtifact, committedPlan.candidateClock⟩
+private def bindingFor (caseId : Bytes) : TrialBinding :=
+  ⟨caseId, committedPlan.candidateArtifact, committedPlan.candidateClock⟩
 
 private def makeBundle (ticksA ticksB : Nat) : EvaluationBundle :=
   ⟨committedPlan,
@@ -73,12 +73,12 @@ private def makeBundle (ticksA ticksB : Nat) : EvaluationBundle :=
 
 /-- Clean reference runs for both cases (10 ticks after the last inner sample are omitted from
 the reference lower bound). -/
-private def cleanRef (nonce reply : Bytes) : ReferenceExecution where
+private def cleanRef (caseId reply : Bytes) : ReferenceExecution where
   runId := committedPlan.runId
   artifact := committedPlan.referenceArtifact
   clockId := committedPlan.referenceClock
-  nonce := nonce
-  input := graphIsoTask.generateInput nonce
+  caseId := caseId
+  input := graphIsoTask.generateInput caseId
   reply := reply
   callBegan := 0
   firstSample := ⟨0, 0⟩

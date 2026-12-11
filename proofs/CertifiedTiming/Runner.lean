@@ -7,46 +7,80 @@ import Lean.Data.Json
 
 Executes the certified timing workflow directly from compiled Lean -> C -> native machine code:
 
-1. **Preconditions.** Lock the log directory and decide whether the platform isolates the worker.
-   Without isolation the run continues for development and the archive pays 0. The resource
-   envelope is read here and again after every phase; a recorded change withholds the payout.
-2. **Reference phase.** The trusted driver times the reference before any candidate code is
-   imported and stores each case payload and reference output in the root-only log directory.
-   After the candidate phase it times the reference once more per case. The certified reference
-   bound is the minimum over all runs.
+0. **Preconditions.** Lock the log directory and decide whether the platform isolates the worker.
+   Without isolation the run continues for development and the archive pays 0.
+1. **Plan.** The trusted driver's `--prepare` stage hashes the whole artifact directory and reads the
+   spec's parameters. The manager adds its own fields (clocks, clock model, envelope). An empty or
+   oversize artifact is refused with payout 0. The manager then waits the plan's settle period.
+2. **Reference phase.** The `--reference` stage draws the cases and times the reference before any
+   candidate code is imported. It hands the case payloads and reference outputs to the manager, which
+   keeps the payloads in memory, stores both in the root-only log directory and completes the plan
+   with the reference record. After the candidate phase the reference is timed once more per case.
+   The certified reference bound is the minimum over all runs.
 3. **Candidate phase.** One fresh sandboxed worker per case, stepped by the proved `nextCommand` /
-   `runProtocol` state machine. The case is disclosed strictly after the start reading, the reply
-   inside the clock is the SHA-256 commitment to the output, and the output itself is revealed
-   after the stop reading, bounded in size and time.
+   `runProtocol` state machine. The manager draws a 256-bit nonce per trial. Nonce and case are
+   disclosed strictly after the start reading, the reply inside the clock is the SHA-256 commitment
+   to nonce and output, and the output itself is revealed after the stop reading, bounded in size
+   and time.
 4. **Check.** A trusted checker process, which never loads candidate code, decides each case on the
-   revealed bytes. The manager records its verdict per commitment.
+   revealed bytes. The manager records its verdict per commitment, together with the digests of
+   everything the post-pass and the checker loaded.
 5. **Veto.** The task's ordinary test suite runs sandboxed and can only withhold the payout.
 6. **Payout.** `verifyRun`, the function proved sound in `Verifier.lean`, evaluated in-process.
+
+Every driver stage reads its inputs from the manager on stdin and returns its results on stdout
+(`Platform.runChild`). The resource envelope is read before and after every phase; a recorded change
+withholds the payout.
 -/
 
 namespace CertifiedTiming.Runner
 open CertifiedTiming CertifiedTiming.Verifier CertifiedTiming.Platform Lean
 
 def unprivilegedUid : UInt32 := 65534
+/-- The uid of the trusted driver stages. 0 keeps the manager's uid. -/
+def trustedUid : UInt32 := 0
 def readyFrameBytes : UInt32 := 256
 /-- A commitment frame is 64 hex digits and a newline. Reading no further leaves the reveal that
 follows it in the pipe. -/
 def commitmentFrameBytes : UInt32 := 65
+/-- Bound on a driver stage that has no timeout in the plan. -/
+def stageTimeoutMs : Nat := 3600000
 
-/-- Output emitted by `python_driver.py --reference` after timing the clean reference. -/
+/-- Head emitted by `python_driver.py --prepare`: the draft plan, without the manager's fields. -/
+structure PrepareStage where
+  plan : Json
+  deriving FromJson
+
+/-- Head emitted by `python_driver.py --reference` after timing the clean reference. `payloads` holds
+the case payloads in plan order. -/
 structure ReferenceStage where
-  plan : EvaluationPlan
+  cases : List TestCase
+  referenceVersion : String
+  payloads : List String
   workerInit : String
   deriving FromJson
 
-/-- One entry of the output emitted by `python_driver.py --check`. -/
+/-- Head emitted by `python_driver.py --post`. -/
+structure PostStage where
+  managerDigest : String
+  inputs : List String
+  runs : List (List ReferenceRun)
+  deriving FromJson
+
+/-- One entry of the head emitted by `python_driver.py --check`. -/
 structure CheckResult where
   accept : Bool
   referenceAccept : Bool
+  input : String
+  reference : String
   deriving FromJson
 
-def isCommitment (s : String) : Bool :=
-  s.length == 64 && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+/-- Head emitted by `python_driver.py --check`. -/
+structure CheckStage where
+  managerDigest : String
+  artifact : String
+  verdicts : List CheckResult
+  deriving FromJson
 
 private def words (s : String) : List String :=
   ((String.ofList (s.toList.map fun c => if c.isWhitespace then ' ' else c)).splitOn " ").filter (· ≠ "")
@@ -130,15 +164,29 @@ structure RunConfig where
   granularityFloorNs : Nat := 1000
   vetoCmd : Array String := #[]
 
+/-- Runs one trusted driver stage. `request` and then the files of `inputFiles` reach it as frames on
+stdin, the first frame of its stdout is decoded as `α`, and later frames are stored as
+`<outPrefix><j>.bin`. An error names what went wrong. -/
+def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
+    (request : List (String × Json)) (timeoutMs : Nat) (inputFiles : Array String := #[])
+    (outPrefix : String := "") : IO (Except String α) := do
+  let (status, head) ← runChild (#[cfg.python, "-I", "-B", cfg.driverPath] ++ mode) trustedUid false
+    (Json.mkObj request).compress inputFiles outPrefix false (min timeoutMs (2 ^ 62)).toUInt64
+  if status != "ok" then return .error status
+  return match decodeJson head α with
+    | some value => .ok value
+    | none => .error "undecodable output"
+
 /-- Runs one candidate trial under the proved Lean protocol (`nextCommand` / `runProtocol`), with
 native C `CLOCK_BOOTTIME` readings, then collects the reveal into `reveal-<index>.bin`. Returns the
-transcript and the verdict record with the checker's fields still unset. -/
+transcript and the verdict record with the checker's fields still unset. The nonce is drawn here, at
+the issue step, and reaches the worker in the same write as the case. -/
 def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : String)
-    (strict : Bool) (index : Nat) (tc : TestCase) : IO (List String × Verdict) := do
+    (strict : Bool) (index : Nat) (tc : TestCase) (payload : String) : IO (List String × Verdict) := do
   let task := plan.toTask []
   let logs := System.FilePath.mk cfg.logsDir
-  let payload ← IO.FS.readFile (logs / s!"case-{index}.json")
   let mut replies : List PlatformReply := []
+  let mut nonce := ""
   let mut commitment := ""
   let mut reveal := "no-commitment"
   let mut workerOpt : Option Worker := none
@@ -148,9 +196,10 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
       if cmd == .halt then break
       let rep ← match cmd with
         | .issue =>
-          pure (PlatformReply.value (ascii tc.nonce))
+          nonce ← randomHex 32
+          pure (PlatformReply.value (ascii tc.input))
         | .bind =>
-          let w ← workerSpawn #[cfg.python, "-I", cfg.driverPath, "--worker", cfg.appDir] "/tmp"
+          let w ← workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir] "/tmp"
             unprivilegedUid strict
           workerOpt := some w
           let _ ← workerWrite w (workerInit ++ "\n") 30000
@@ -170,7 +219,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
         | .disclose _ =>
           match workerOpt with
           | some w =>
-            let ok ← workerWrite w (payload ++ "\n") 10000
+            let ok ← workerWrite w (nonce ++ " " ++ payload ++ "\n") 10000
             pure (if ok then PlatformReply.done else PlatformReply.failed (ascii "input"))
           | none => pure (PlatformReply.failed (ascii "no-worker"))
         | .receive =>
@@ -193,7 +242,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
           pure PlatformReply.broken
       replies := replies ++ [rep]
     if let some w := workerOpt then
-      if replies.length == 8 && isCommitment commitment then
+      if replies.length == 8 && isDigest commitment then
         reveal ← workerReveal w (logs / s!"reveal-{index}.bin").toString
           plan.maxRevealBytes.toUInt64 plan.revealTimeoutMs.toUInt32
   finally
@@ -201,37 +250,41 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
       workerKill w
     reapUid unprivilegedUid
   return (replies.map formatReplyLine,
-    { commitment := if isCommitment commitment then commitment else "", reveal,
-      accept := false, referenceAccept := false })
+    { nonce, commitment := if isDigest commitment then commitment else "", reveal,
+      accept := false, referenceAccept := false, input := "", reference := "" })
 
-/-- Times the reference region once more per case, after the candidate trials. A failed post-pass
-records no run, which `verifyRun` pays 0. -/
-def runPostPass (cfg : RunConfig) (plan : EvaluationPlan) : IO (List (List ReferenceRun)) := do
-  let out ← IO.Process.output {
-    cmd := cfg.python
-    args := #["-I", cfg.driverPath, "--post", cfg.specPath, cfg.logsDir, toString plan.cases.length]
-  }
-  match if out.exitCode == 0 then decodeJson out.stdout (List (List ReferenceRun)) else none with
-  | some runs => return runs
-  | none =>
-    IO.eprintln s!"certified timing verifier: reference post-pass failed, payout withheld:\n{out.stderr}"
-    return []
+/-- Times the reference region once more per case, after the candidate trials, on the payloads the
+manager holds. A failed post-pass records no run, which `verifyRun` pays 0. -/
+def runPostPass (cfg : RunConfig) (specSource : String) (payloads : List String) : IO PostStage := do
+  match ← runStage cfg PostStage #["--post"]
+      [("spec", toJson specSource), ("payloads", toJson payloads)] stageTimeoutMs with
+  | .ok stage => return stage
+  | .error reason =>
+    IO.eprintln s!"certified timing verifier: reference post-pass failed ({reason}), payout withheld"
+    return { managerDigest := "", inputs := [], runs := [] }
 
-/-- Asks the trusted checker for its verdict on every revealed output. A case with no complete
-reveal is passed as `-` and rejected. If the checker fails, every case is rejected. -/
-def runChecker (cfg : RunConfig) (pending : List Verdict) : IO (List Verdict) := do
-  let commitments := pending.map fun v => if v.reveal == "ok" then v.commitment else "-"
-  let out ← IO.Process.output {
-    cmd := cfg.python
-    args := #["-I", cfg.driverPath, "--check", cfg.specPath, cfg.logsDir] ++ commitments.toArray
-  }
-  let results := (decodeJson out.stdout (List CheckResult)).getD []
-  if out.exitCode != 0 || results.length != pending.length then
-    IO.eprintln s!"certified timing verifier: checker failed, every case rejected:\n{out.stderr}"
-    return pending
-  return List.zipWith (fun v r =>
-    { v with accept := v.reveal == "ok" && r.accept, referenceAccept := r.referenceAccept })
-    pending results
+/-- Asks the trusted checker for its verdict on every revealed output. It receives the payloads and
+nonces from the manager and the stored reference output and reveal of each case as frames. A case
+with no complete reveal is passed as `-` and rejected. If the checker fails, every case is rejected. -/
+def runChecker (cfg : RunConfig) (specSource : String) (payloads : List String)
+    (pending : List Verdict) : IO (CheckStage × List Verdict) := do
+  let logs := System.FilePath.mk cfg.logsDir
+  let files := (List.range pending.length).flatMap fun i =>
+    [(logs / s!"reference-{i}.bin").toString, (logs / s!"reveal-{i}.bin").toString]
+  let request := [("spec", toJson specSource), ("payloads", toJson payloads),
+    ("nonces", toJson (pending.map (·.nonce))),
+    ("commitments", toJson (pending.map fun v => if v.reveal == "ok" then v.commitment else "-"))]
+  match ← runStage cfg CheckStage #["--check", cfg.appDir] request stageTimeoutMs files.toArray with
+  | .ok stage =>
+    if stage.verdicts.length == pending.length then
+      return (stage, List.zipWith (fun v r =>
+        { v with accept := v.reveal == "ok" && r.accept, referenceAccept := r.referenceAccept,
+                 input := r.input, reference := r.reference }) pending stage.verdicts)
+    IO.eprintln "certified timing verifier: checker returned a wrong number of verdicts, every case rejected"
+    return (stage, pending)
+  | .error reason =>
+    IO.eprintln s!"certified timing verifier: checker failed ({reason}), every case rejected"
+    return ({ managerDigest := "", artifact := "", verdicts := [] }, pending)
 
 private def parseReadingLine (s : String) : Option Nat :=
   match s.splitOn " " with
@@ -245,19 +298,20 @@ private def formatFixed (x : Float) (decimals : Nat) : String :=
 /-- Prints a concise human-readable timing report matching Harbor's expected grep markers. Without
 isolation the score is printed as uncertified: `uncertified` is what the same archive would pay had
 the platform isolated the worker, shown for development only. -/
-def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
-    (post : List (List ReferenceRun)) (verdicts : List Verdict) (isolation : String)
-    (environmentStable : Bool) (reward uncertified speedupMilli : Nat) : IO Unit := do
+def printReport (plan : EvaluationPlan) (archive : RunArchive) (note : String) : IO Unit := do
+  let reward := verifyRun plan archive
+  let speedupMilli := certifiedSpeedupMilli plan archive
   IO.println "\n=== Certified Timing Report ==="
   let mut logSum : Float := 0.0
   let mut measured : Nat := 0
   let mut idx : Nat := 0
-  for (tc, evs) in plan.cases.zip trialEvents do
-    let check := match verdicts[idx]? with
+  for (tc, evs) in plan.cases.zip archive.trialEvents do
+    let check := match archive.verdicts[idx]? with
       | some v => if v.accept then "accept" else if v.reveal == "ok" then "reject" else s!"reject (reveal {v.reveal})"
       | none => "reject"
     let readings := evs.filterMap parseReadingLine
-    let refLower := (referenceRunsLowerBound plan.clock (tc.referenceRuns ++ (post[idx]?).getD [])).getD 0
+    let refLower := (referenceRunsLowerBound plan.clock
+      (tc.referenceRuns ++ (archive.postReference[idx]?).getD [])).getD 0
     match readings, evs.getLast? with
     | [r0, r1], some "done" =>
       if refLower > 0 && r0 ≤ r1 then
@@ -284,13 +338,34 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
   let thousandths := toString (speedupMilli % 1000)
   IO.println s!"  Certified speedup:    {speedupMilli / 1000}.{"".pushn '0' (3 - thousandths.length)}{thousandths}x"
   IO.println s!"  Threshold:            {threshold}"
-  if !environmentStable then
+  if note != "" then
+    IO.println s!"  Note:                 {note}"
+  if !archive.environmentStable plan then
     IO.println "  Environment:          changed during the run (payout withheld)"
-  if isolation == "ok" then
+  if archive.isolation == "ok" then
     let verdict := if reward == 1 then "PASS" else "FAIL"
     IO.println s!"  Result:               {verdict} (Lean payout {reward})"
   else
-    IO.println s!"  Result:               UNCERTIFIED (isolation absent: {isolation}; Lean payout {reward}; uncertified score {uncertified})"
+    let uncertified := verifyRun plan { archive with isolation := "ok" }
+    IO.println s!"  Result:               UNCERTIFIED (isolation absent: {archive.isolation}; Lean payout {reward}; uncertified score {uncertified})"
+
+/-- Writes the archive, prints the report and returns the exit code: 0 iff the payout is 1. -/
+def finish (cfg : RunConfig) (plan : EvaluationPlan) (archive : RunArchive) (note : String := "") :
+    IO UInt32 := do
+  IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "run-archive.json") (toJson archive).compress
+  printReport plan archive note
+  return if verifyRun plan archive == 1 then 0 else 1
+
+/-- Stops before any trial with payout 0: writes the plan without cases and an archive without
+records, which `verifyRun` pays 0. -/
+def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation reason : String) : IO UInt32 := do
+  let plan := { plan with cases := [] }
+  IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
+  finish cfg plan (note := s!"refused, {reason}") {
+    plan, isolation, trialEvents := [], postReference := [], postInputs := []
+    postManagerDigest := "", checkManagerDigest := "", checkArtifact := "", environment := []
+    verdicts := [], vetoTestsPassed := false
+  }
 
 /-- Full certified timing workflow executed directly by the compiled native Lean binary. -/
 def runWorkflow (cfg : RunConfig) : IO UInt32 := do
@@ -306,11 +381,15 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   let cfg := { cfg with
     specPath := ← absolute cfg.specPath, logsDir := ← absolute cfg.logsDir,
     appDir := ← absolute cfg.appDir, driverPath := ← absolute cfg.driverPath }
+  let logs := System.FilePath.mk cfg.logsDir
   chmod0700 cfg.logsDir
   reapUid unprivilegedUid
   let isolation ← isolationCheck cfg.logsDir unprivilegedUid
   let strict := isolation == "ok"
+  let specSource ← IO.FS.readFile cfg.specPath
 
+  -- Step 1: the driver hashes the artifact and reads the spec's parameters; the manager's own fields
+  -- override whatever the driver returned under the same names.
   let boot ← bootId
   let managerFields := Json.mkObj [
     ("candidateClock", toJson s!"boottime:{boot}"),
@@ -318,36 +397,54 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     ("clockRatePpm", toJson cfg.ratePpm),
     ("clockGranularityNs", toJson (max cfg.granularityFloorNs (← clockGranularityNs).toNat)),
     ("envelope", toJson (← readEnvironment))]
-  let selfPath ← IO.appPath
+  let prepared ← runStage cfg PrepareStage #["--prepare", cfg.appDir, (← IO.appPath).toString]
+    [("spec", toJson specSource)] stageTimeoutMs
+  let draft ← match prepared with
+    | .ok stage => match fromJson? (α := EvaluationPlan) (stage.plan.mergeObj managerFields) with
+      | .ok plan => pure { plan with cases := [], referenceVersion := "" }
+      | .error reason =>
+        IO.eprintln s!"certified timing verifier failed closed: could not decode the draft plan: {reason}"
+        return 1
+    | .error reason =>
+      IO.eprintln s!"certified timing verifier failed closed: prepare stage failed ({reason})"
+      return 1
+  if !isDigest draft.candidateArtifact then
+    return ← refuse cfg draft isolation draft.candidateArtifact
+  IO.FS.writeFile (logs / "evaluation-plan.json") (toJson draft).compress
+  IO.sleep (min draft.settleMs 0xFFFFFFFF).toUInt32
 
-  let reference ← IO.Process.output {
-    cmd := cfg.python
-    args := #["-I", cfg.driverPath, "--reference", cfg.specPath, cfg.appDir, cfg.logsDir,
-      selfPath.toString, managerFields.compress]
-  }
-  if reference.exitCode != 0 then
-    IO.eprintln s!"certified timing verifier failed closed: clean reference failed:\n{reference.stderr}"
+  -- Step 2: the envelope read here is the plan's. The reference stage draws the cases.
+  let draft := { draft with envelope := ← readEnvironment }
+  let stage ← match ← runStage cfg ReferenceStage #["--reference"] [("spec", toJson specSource)]
+      stageTimeoutMs #[] (logs / "reference-").toString with
+    | .ok stage => pure stage
+    | .error reason =>
+      IO.eprintln s!"certified timing verifier failed closed: clean reference failed ({reason})"
+      return 1
+  if stage.payloads.length != stage.cases.length then
+    IO.eprintln "certified timing verifier failed closed: reference stage returned mismatched cases"
     return 1
-  let some stage := decodeJson reference.stdout ReferenceStage | do
-    IO.eprintln "certified timing verifier failed closed: could not decode reference plan"
-    return 1
-  let plan := stage.plan
-  IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
+  let plan := { draft with cases := stage.cases, referenceVersion := stage.referenceVersion }
+  let mut index := 0
+  for payload in stage.payloads do
+    IO.FS.writeFile (logs / s!"case-{index}.json") payload
+    index := index + 1
+  IO.FS.writeFile (logs / "evaluation-plan.json") (toJson plan).compress
   let afterReference ← readEnvironment
 
   let mut trialEvents : List (List String) := []
   let mut pending : List Verdict := []
-  let mut index := 0
-  for tc in plan.cases do
-    let (lines, verdict) ← runIsolatedTrial plan cfg stage.workerInit strict index tc
+  index := 0
+  for (tc, payload) in plan.cases.zip stage.payloads do
+    let (lines, verdict) ← runIsolatedTrial plan cfg stage.workerInit strict index tc payload
     trialEvents := trialEvents ++ [lines]
     pending := pending ++ [verdict]
     index := index + 1
 
   let afterTrials ← readEnvironment
-  let postReference ← runPostPass cfg plan
+  let post ← runPostPass cfg specSource stage.payloads
   let afterPostPass ← readEnvironment
-  let verdicts ← runChecker cfg pending
+  let (check, verdicts) ← runChecker cfg specSource stage.payloads pending
 
   let vetoPassed ←
     if cfg.vetoCmd.isEmpty then
@@ -357,16 +454,12 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
       reapUid unprivilegedUid
       pure (rc == 0)
 
-  let archive : RunArchive := {
-    plan, isolation, trialEvents, postReference, verdicts
+  finish cfg plan {
+    plan, isolation, trialEvents, verdicts
+    postReference := post.runs, postInputs := post.inputs, postManagerDigest := post.managerDigest
+    checkManagerDigest := check.managerDigest, checkArtifact := check.artifact
     environment := [afterReference, afterTrials, afterPostPass]
     vetoTestsPassed := vetoPassed
   }
-  IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "run-archive.json") (toJson archive).compress
-
-  let reward := verifyRun plan archive
-  printReport plan trialEvents postReference verdicts isolation (archive.environmentStable plan) reward
-    (verifyRun plan { archive with isolation := "ok" }) (certifiedSpeedupMilli plan archive)
-  return if reward == 1 then 0 else 1
 
 end CertifiedTiming.Runner
