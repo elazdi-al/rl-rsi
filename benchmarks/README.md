@@ -54,6 +54,22 @@ bun run benchmarks/eval/run_eval.ts --run-id final-opus --model opus --effort hi
 | `GPU-env-ready` | Spec, staging and Dockerfiles check out; needs CUDA and has never run on a GPU. KernelBench and `rebench-triton-cumsum` also pass CPU plumbing controls under `--live`. |
 | `GPU-blocked` | Certified mode cannot run even on a GPU until `Runner.lean` changes (see [AUDIT.md](../AUDIT.md#6-harness-findings-2026-12-08)). |
 
+### Running on Modal
+
+`modal_run.py` runs the same graders on clean Linux x86-64 (gVisor, root), on CPU or GPU, at any git ref. The image is built from `git archive <ref>`, so uncommitted changes are not in it. Set `MODAL_PROFILE=<profile>` first.
+
+```sh
+M="modal run benchmarks/runners/modal_run.py"
+$M --task algotune-sha256-hashing --mode certified --submission solver.py --target 0 [--ref SHA] [--cpu 4]
+$M --task kb-l1-softmax --mode original --submission model_new.py --gpu A10G
+$M --jobs jobs.jsonl --out results.jsonl        # one container per job, in parallel
+$M --cmd 'python3 -m unittest -v verifier/test_verifier.py'
+```
+
+A jobs line is `{"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}`. A results line adds `payout` (null only if the grader did not run), `speedup`, `error`, `out_dir` and `seconds`. `out_dir` (default `runs/modal/<time>/<n>-<task>-<mode>`) holds `stdout.txt`, `stderr.txt`, the plan and the archive. Each container reserves `--cpu` cores (default 4) with an equal hard limit and has no network unless `--net` is given. `--submission` is mounted at `/submission`, also for `--cmd`. Terminal-Bench original mode, nextjs and dedup need Docker and stay local.
+
+Status 2026-12-11: the job logic passes on local Docker Linux. Nothing has run on Modal yet, because the assigned workspace was over its spend limit.
+
 ## Complete 50-Task Catalog
 
 Readiness is the `check_readiness.py --live` status of 2026-12-08: 27 `CPU-live-verified`, 21 `GPU-env-ready`, 2 `GPU-blocked`.
