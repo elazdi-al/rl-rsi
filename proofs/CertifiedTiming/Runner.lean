@@ -9,14 +9,19 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
 
 0. **Preconditions.** Lock the log directory and decide whether the platform isolates the worker.
    Without isolation the run continues for development and the archive pays 0.
-1. **Plan.** The trusted driver's `--prepare` stage hashes the whole artifact directory and reads the
-   spec's parameters. The manager adds its own fields (clocks, clock model, envelope). An empty or
-   oversize artifact is refused with payout 0. The manager then waits the plan's settle period.
-2. **Reference phase.** The `--reference` stage draws the cases and times the reference before any
-   candidate code is imported. It hands the case payloads and reference outputs to the manager, which
-   keeps the payloads in memory, stores both in the root-only log directory and completes the plan
-   with the reference record. After the candidate phase the reference is timed once more per case.
-   The certified reference bound is the minimum over all runs.
+1. **Plan.** The trusted driver's `--prepare` stage hashes the whole artifact directory, reads the
+   spec's parameters and fixes the reference-phase budget, from the spec or from a calibration pass
+   over freshly drawn cases that it discards. The manager adds its own fields (clocks, clock model,
+   envelope). An empty or oversize artifact is refused with payout 0. The manager then waits the
+   plan's settle period.
+2. **Reference phase.** The `--reference` stage draws the cases, with a seed the driver draws now
+   when the spec's generator takes one, and times the reference before any candidate code is
+   imported. It hands the case payloads and reference outputs to the manager, which keeps the
+   payloads in memory, stores both in the root-only log directory and completes the plan with the
+   reference record. The phase must be complete within the budget, or the run is refused with payout
+   0, and the manager waits until the budget has fully elapsed before it starts the first worker.
+   After the candidate phase the reference is timed once more per case. The certified reference
+   bound is the minimum over all runs.
 3. **Candidate phase.** One fresh sandboxed worker per case, stepped by the proved `nextCommand` /
    `runProtocol` state machine. The manager draws a 256-bit nonce per trial. Nonce and case are
    disclosed strictly after the start reading, the reply inside the clock is the SHA-256 commitment
@@ -43,8 +48,11 @@ def readyFrameBytes : UInt32 := 256
 /-- A commitment frame is 64 hex digits and a newline. Reading no further leaves the reveal that
 follows it in the pipe. -/
 def commitmentFrameBytes : UInt32 := 65
-/-- Bound on a driver stage that has no timeout in the plan. -/
-def stageTimeoutMs : Nat := 3600000
+/-- Bound on the prepare stage, which runs before the plan exists. -/
+def prepareTimeoutMs : Nat := 3600000
+
+def clampUInt32 (n : Nat) : UInt32 := (min n 0xFFFFFFFF).toUInt32
+def clampUInt64 (n : Nat) : UInt64 := (min n 0xFFFFFFFFFFFFFFFF).toUInt64
 
 /-- Head emitted by `python_driver.py --prepare`: the draft plan, without the manager's fields. -/
 structure PrepareStage where
@@ -110,20 +118,20 @@ private def readCpuFrequency : IO String := do
       parts := parts.push s!"{name}={" ".intercalate value}"
   return if parts.isEmpty then "unreadable" else " ".intercalate parts.toList
 
-private def readGpu : IO String := do
-  try
-    let out ← IO.Process.output {
-      cmd := "/usr/bin/nvidia-smi"
-      args := #["--query-gpu=index,power.limit,enforced.power.limit,clocks.max.graphics,clocks.max.memory",
-        "--format=csv,noheader"]
-    }
-    return if out.exitCode == 0 && !(words out.stdout).isEmpty then " ".intercalate (words out.stdout)
-      else "unreadable"
-  catch _ => return "unreadable"
+private def readGpu (logsDir : String) (timeoutMs : Nat) : IO String := do
+  let query : System.FilePath := "/usr/bin/nvidia-smi"
+  if !(← query.pathExists) then return "unreadable"
+  let out := System.FilePath.mk logsDir / "gpu-query.txt"
+  let (status, _) ← runChild #[query.toString,
+    "--query-gpu=index,power.limit,enforced.power.limit,clocks.max.graphics,clocks.max.memory",
+    "--format=csv,noheader"] 0 false "" #[] out.toString true (clampUInt64 timeoutMs)
+  let values := (← readWords out).getD []
+  return if status == "ok" && !values.isEmpty then " ".intercalate values else "unreadable"
 
 /-- Reads the resource envelope of this process, which its children inherit. Every source is
-readable without extra privilege where the platform exposes it. -/
-def readEnvironment : IO EnvReading := do
+readable without extra privilege where the platform exposes it. The GPU query writes to the log
+directory and is bounded by `queryTimeoutMs`. -/
+def readEnvironment (logsDir : String) (queryTimeoutMs : Nat) : IO EnvReading := do
   let status := (← readWords "/proc/self/status").getD []
   let cpuSet := match status.dropWhile (· ≠ "Cpus_allowed_list:") with
     | _ :: cpus :: _ => cpus
@@ -142,7 +150,7 @@ def readEnvironment : IO EnvReading := do
     cgroupMemoryMax := ← firstReadable (v2 "memory.max" ++
       [["/sys/fs/cgroup/memory/memory.limit_in_bytes"]])
     cpuFrequency := ← readCpuFrequency
-    gpu := ← readGpu
+    gpu := ← readGpu logsDir queryTimeoutMs
   }
 
 /-- Formats a `PlatformReply` into the canonical archive line parsed by `PlatformReply.parse`. -/
@@ -171,7 +179,7 @@ def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
     (request : List (String × Json)) (timeoutMs : Nat) (inputFiles : Array String := #[])
     (outPrefix : String := "") : IO (Except String α) := do
   let (status, head) ← runChild (#[cfg.python, "-I", "-B", cfg.driverPath] ++ mode) trustedUid false
-    (Json.mkObj request).compress inputFiles outPrefix false (min timeoutMs (2 ^ 62)).toUInt64
+    (Json.mkObj request).compress inputFiles outPrefix false (clampUInt64 timeoutMs)
   if status != "ok" then return .error status
   return match decodeJson head α with
     | some value => .ok value
@@ -202,7 +210,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
           let w ← workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir] "/tmp"
             unprivilegedUid strict
           workerOpt := some w
-          let _ ← workerWrite w (workerInit ++ "\n") 30000
+          let _ ← workerWrite w (workerInit ++ "\n") (clampUInt32 plan.readyTimeoutMs)
           pure (PlatformReply.value (ascii plan.candidateArtifact))
         | .ready =>
           match workerOpt with
@@ -219,7 +227,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
         | .disclose _ =>
           match workerOpt with
           | some w =>
-            let ok ← workerWrite w (nonce ++ " " ++ payload ++ "\n") 10000
+            let ok ← workerWrite w (nonce ++ " " ++ payload ++ "\n") (clampUInt32 plan.replyTimeoutMs)
             pure (if ok then PlatformReply.done else PlatformReply.failed (ascii "input"))
           | none => pure (PlatformReply.failed (ascii "no-worker"))
         | .receive =>
@@ -254,10 +262,12 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
       accept := false, referenceAccept := false, input := "", reference := "" })
 
 /-- Times the reference region once more per case, after the candidate trials, on the payloads the
-manager holds. A failed post-pass records no run, which `verifyRun` pays 0. -/
-def runPostPass (cfg : RunConfig) (specSource : String) (payloads : List String) : IO PostStage := do
+manager holds, within the reference-phase budget. A failed post-pass records no run, which
+`verifyRun` pays 0. -/
+def runPostPass (cfg : RunConfig) (plan : EvaluationPlan) (specSource : String)
+    (payloads : List String) : IO PostStage := do
   match ← runStage cfg PostStage #["--post"]
-      [("spec", toJson specSource), ("payloads", toJson payloads)] stageTimeoutMs with
+      [("spec", toJson specSource), ("payloads", toJson payloads)] plan.referenceBudgetMs with
   | .ok stage => return stage
   | .error reason =>
     IO.eprintln s!"certified timing verifier: reference post-pass failed ({reason}), payout withheld"
@@ -266,15 +276,15 @@ def runPostPass (cfg : RunConfig) (specSource : String) (payloads : List String)
 /-- Asks the trusted checker for its verdict on every revealed output. It receives the payloads and
 nonces from the manager and the stored reference output and reveal of each case as frames. A case
 with no complete reveal is passed as `-` and rejected. If the checker fails, every case is rejected. -/
-def runChecker (cfg : RunConfig) (specSource : String) (payloads : List String)
-    (pending : List Verdict) : IO (CheckStage × List Verdict) := do
+def runChecker (cfg : RunConfig) (plan : EvaluationPlan) (specSource : String)
+    (payloads : List String) (pending : List Verdict) : IO (CheckStage × List Verdict) := do
   let logs := System.FilePath.mk cfg.logsDir
   let files := (List.range pending.length).flatMap fun i =>
     [(logs / s!"reference-{i}.bin").toString, (logs / s!"reveal-{i}.bin").toString]
   let request := [("spec", toJson specSource), ("payloads", toJson payloads),
     ("nonces", toJson (pending.map (·.nonce))),
     ("commitments", toJson (pending.map fun v => if v.reveal == "ok" then v.commitment else "-"))]
-  match ← runStage cfg CheckStage #["--check", cfg.appDir] request stageTimeoutMs files.toArray with
+  match ← runStage cfg CheckStage #["--check", cfg.appDir] request plan.checkTimeoutMs files.toArray with
   | .ok stage =>
     if stage.verdicts.length == pending.length then
       return (stage, List.zipWith (fun v r =>
@@ -362,7 +372,7 @@ def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation reason : String)
   let plan := { plan with cases := [] }
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
   finish cfg plan (note := s!"refused, {reason}") {
-    plan, isolation, trialEvents := [], postReference := [], postInputs := []
+    plan, isolation, referencePhase := ⟨0, 0, 0⟩, trialEvents := [], postReference := [], postInputs := []
     postManagerDigest := "", checkManagerDigest := "", checkArtifact := "", environment := []
     verdicts := [], vetoTestsPassed := false
   }
@@ -396,9 +406,9 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     ("referenceClock", toJson s!"monotonic:{boot}"),
     ("clockRatePpm", toJson cfg.ratePpm),
     ("clockGranularityNs", toJson (max cfg.granularityFloorNs (← clockGranularityNs).toNat)),
-    ("envelope", toJson (← readEnvironment))]
+    ("envelope", toJson (⟨"unreadable", "unreadable", "unreadable", "unreadable", "unreadable"⟩ : EnvReading))]
   let prepared ← runStage cfg PrepareStage #["--prepare", cfg.appDir, (← IO.appPath).toString]
-    [("spec", toJson specSource)] stageTimeoutMs
+    [("spec", toJson specSource)] prepareTimeoutMs
   let draft ← match prepared with
     | .ok stage => match fromJson? (α := EvaluationPlan) (stage.plan.mergeObj managerFields) with
       | .ok plan => pure { plan with cases := [], referenceVersion := "" }
@@ -411,13 +421,20 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   if !isDigest draft.candidateArtifact then
     return ← refuse cfg draft isolation draft.candidateArtifact
   IO.FS.writeFile (logs / "evaluation-plan.json") (toJson draft).compress
-  IO.sleep (min draft.settleMs 0xFFFFFFFF).toUInt32
+  IO.sleep (clampUInt32 draft.settleMs)
 
-  -- Step 2: the envelope read here is the plan's. The reference stage draws the cases.
-  let draft := { draft with envelope := ← readEnvironment }
+  -- Step 2: the envelope read here is the plan's. The reference stage draws the cases. Everything
+  -- whose duration depends on them happens before the `done` reading, and no worker exists before
+  -- the budget has elapsed.
+  let readEnv := readEnvironment cfg.logsDir draft.queryTimeoutMs
+  let draft := { draft with envelope := ← readEnv }
+  let start := (← clockBoottimeNs).toNat
+  let deadline := start + draft.referenceBudgetMs * 1000000
   let stage ← match ← runStage cfg ReferenceStage #["--reference"] [("spec", toJson specSource)]
-      stageTimeoutMs #[] (logs / "reference-").toString with
+      draft.referenceBudgetMs #[] (logs / "reference-").toString with
     | .ok stage => pure stage
+    | .error "timeout" =>
+      return ← refuse cfg draft isolation s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
     | .error reason =>
       IO.eprintln s!"certified timing verifier failed closed: clean reference failed ({reason})"
       return 1
@@ -430,7 +447,15 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     IO.FS.writeFile (logs / s!"case-{index}.json") payload
     index := index + 1
   IO.FS.writeFile (logs / "evaluation-plan.json") (toJson plan).compress
-  let afterReference ← readEnvironment
+  let afterReference ← readEnv
+  let done := (← clockBoottimeNs).toNat
+  if done > deadline then
+    return ← refuse cfg draft isolation s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
+  let mut now := done
+  while now < deadline do
+    IO.sleep (clampUInt32 ((deadline - now) / 1000000 + 1))
+    now := (← clockBoottimeNs).toNat
+  let referencePhase : ReferencePhase := { start, done, release := now }
 
   let mut trialEvents : List (List String) := []
   let mut pending : List Verdict := []
@@ -441,21 +466,21 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     pending := pending ++ [verdict]
     index := index + 1
 
-  let afterTrials ← readEnvironment
-  let post ← runPostPass cfg specSource stage.payloads
-  let afterPostPass ← readEnvironment
-  let (check, verdicts) ← runChecker cfg specSource stage.payloads pending
+  let afterTrials ← readEnv
+  let post ← runPostPass cfg plan specSource stage.payloads
+  let afterPostPass ← readEnv
+  let (check, verdicts) ← runChecker cfg plan specSource stage.payloads pending
 
   let vetoPassed ←
     if cfg.vetoCmd.isEmpty then
       pure true
     else do
-      let rc ← runUnprivileged cfg.vetoCmd "/tmp" unprivilegedUid strict
+      let rc ← runUnprivileged cfg.vetoCmd "/tmp" unprivilegedUid strict (clampUInt64 plan.vetoTimeoutMs)
       reapUid unprivilegedUid
       pure (rc == 0)
 
   finish cfg plan {
-    plan, isolation, trialEvents, verdicts
+    plan, isolation, referencePhase, trialEvents, verdicts
     postReference := post.runs, postInputs := post.inputs, postManagerDigest := post.managerDigest
     checkManagerDigest := check.managerDigest, checkArtifact := check.artifact
     environment := [afterReference, afterTrials, afterPostPass]

@@ -287,9 +287,10 @@ static void free_argv(char **argv) {
     free(argv);
 }
 
-/* ct_run_unprivileged : Array String -> String -> UInt32 -> Bool -> IO UInt32
- * Runs a command (e.g. veto test suite) inside the sandbox and reaps its process group. */
-LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, lean_obj_arg world) {
+/* ct_run_unprivileged : Array String -> String -> UInt32 -> Bool -> UInt64 -> IO UInt32
+ * Runs a command (e.g. veto test suite) inside the sandbox and reaps its process group. A command still
+ * running after `timeout_ms` is killed and reported as exit code 124. */
+LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, uint64_t timeout_ms, lean_obj_arg world) {
     if (lean_array_size(args) == 0) {
         return lean_io_result_mk_ok(lean_box_uint32(0));
     }
@@ -312,12 +313,23 @@ LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg
         _exit(127);
     }
     free_argv(argv);
+    uint64_t start = monotonic_ns();
+    uint64_t deadline = timeout_ms > (UINT64_MAX - start) / 1000000ULL ? UINT64_MAX : start + timeout_ms * 1000000ULL;
     int status = 0;
-    (void)waitpid(pid, &status, 0);
+    pid_t reaped;
+    while ((reaped = waitpid(pid, &status, WNOHANG)) == 0 || (reaped < 0 && errno == EINTR)) {
+        if (monotonic_ns() >= deadline) { reaped = 0; break; }
+        struct timespec nap = {0, 1000000};
+        nanosleep(&nap, NULL);
+    }
     /* Kill any lingering process in the child's session/group and all processes owned by uid */
     (void)kill(-pid, SIGKILL);
+    if (reaped == 0) {
+        (void)kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
     reap_uid((uid_t)uid);
-    uint32_t code = WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : 1;
+    uint32_t code = reaped == 0 ? 124 : (reaped == pid && WIFEXITED(status)) ? (uint32_t)WEXITSTATUS(status) : 1;
     return lean_io_result_mk_ok(lean_box_uint32(code));
 }
 

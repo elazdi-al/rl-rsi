@@ -4,13 +4,24 @@ A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, `cases()`, `prepare(li
 and exactly one rule: SPEEDUP_TARGET (geometric-mean speedup, an integer, decimal or "P/Q" string) or DEADLINE_NS
 (every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (2),
 READY_TIMEOUT_MS (120000), REPLY_TIMEOUT_MS (60000, or the deadline plus one second), REVEAL_TIMEOUT_MS (60000),
-MAX_REVEAL_BYTES (64 MiB), MAX_ARTIFACT_BYTES (1 GiB), SETTLE_MS (200), `warmup()`, and two correctness hooks:
+MAX_REVEAL_BYTES (64 MiB), MAX_ARTIFACT_BYTES (1 GiB), SETTLE_MS (200), REFERENCE_BUDGET_MS (calibrated),
+CHECK_TIMEOUT_MS (600000), VETO_TIMEOUT_MS (3600000), QUERY_TIMEOUT_MS (10000), `warmup()`, and two correctness
+hooks:
 
   encode(output) -> bytes                                   default: compact JSON
   check(case, reference_bytes, candidate_bytes) -> bool     default: byte equality
 
 `encode` runs inside the timed region on both sides. `check` runs only in the checker and must parse the
 candidate bytes with a safe decoder (no pickle, no eval).
+
+`cases` may take one parameter. It then receives a 256-bit integer that the driver draws in the reference stage,
+after the artifact digest is recorded, and must derive every case from it. Without the parameter the spec draws
+its own randomness and the plan records that.
+
+The reference phase has a fixed length, REFERENCE_BUDGET_MS: it must finish within it and no candidate starts
+before it has elapsed, so its duration tells the candidate nothing about the cases. Without the field the prepare
+stage calibrates it: twice the time to load the reference, draw cases and run them REFERENCE_REPEATS times,
+plus one second, measured on cases it draws for this purpose and discards.
 
 Every mode but `--worker` is a trusted stage. It reads frames from the manager on stdin and writes frames on
 stdout, a frame being an 8-byte big-endian length and that many bytes. The first frame each way is JSON. A stage
@@ -19,9 +30,10 @@ Each stage reports the SHA-256 of what it loaded, and the verifier compares thos
 
 Modes:
   --prepare <app_dir> <verifier_bin>        in: {spec}        out: {plan}
-      Reads the spec's parameters and hashes every entry of the artifact directory without following symbolic
-      links. `plan` is the draft plan without cases and without the manager's own fields. An empty artifact, or
-      one above MAX_ARTIFACT_BYTES, is refused: `candidateArtifact` then reads "refused: <reason>".
+      Reads the spec's parameters, hashes every entry of the artifact directory without following symbolic
+      links and fixes the reference budget. `plan` is the draft plan without cases and without the manager's own
+      fields. An empty artifact, or one above MAX_ARTIFACT_BYTES, is refused: `candidateArtifact` then reads
+      "refused: <reason>".
 
   --reference                               in: {spec}        out: {cases, referenceVersion, payloads, workerInit},
                                                                    then one frame per case: the reference output
@@ -50,6 +62,7 @@ Modes:
 import gc
 import hashlib
 import importlib
+import inspect
 import json
 import os
 import secrets
@@ -141,6 +154,42 @@ def load_reference(spec):
     return ref_lib, warmup_case
 
 
+def seeded(spec) -> bool:
+    return bool(inspect.signature(spec.cases).parameters)
+
+
+def draw_payloads(spec) -> list[bytes]:
+    """Draws the cases and returns one payload per batch."""
+    raw_cases = list(spec.cases(secrets.randbits(256)) if seeded(spec) else spec.cases())
+    batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
+    batches = [raw_cases[i : i + batch_size] for i in range(0, len(raw_cases), batch_size)]
+    if not batches:
+        raise ValueError("timing_spec.cases() returned no cases")
+    for batch in batches:
+        # Enforce distinct cases within every batch to prevent intra-batch memoization.
+        encoded_items = [json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch]
+        if len(set(encoded_items)) != len(encoded_items):
+            raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
+    return [json.dumps(batch, separators=(",", ":")).encode() for batch in batches]
+
+
+def reference_repeats(spec) -> int:
+    return max(1, int(getattr(spec, "REFERENCE_REPEATS", 2)))
+
+
+def reference_budget_ms(spec) -> int:
+    if hasattr(spec, "REFERENCE_BUDGET_MS"):
+        return int(spec.REFERENCE_BUDGET_MS)
+    t0 = time.monotonic_ns()
+    ref_lib, _ = load_reference(spec)
+    payloads = draw_payloads(spec)
+    t1 = time.monotonic_ns()
+    for payload in payloads:
+        run_region(spec, ref_lib, payload)
+    t2 = time.monotonic_ns()
+    return -(-2 * ((t1 - t0) + reference_repeats(spec) * (t2 - t1)) // 10**6) + 1000
+
+
 def time_reference(spec, ref_lib, payload: bytes) -> tuple[dict, bytes]:
     gc.collect()
     gc.disable()
@@ -212,8 +261,16 @@ def run_prepare(app_dir_str: str, verifier_bin: str) -> None:
         maxRevealBytes=int(getattr(spec, "MAX_REVEAL_BYTES", 1 << 26)),
         maxArtifactBytes=artifact_limit(spec),
         settleMs=int(getattr(spec, "SETTLE_MS", 200)),
+        referenceBudgetMs=0,
+        caseRandomness="manager" if seeded(spec) else "spec",
+        checkTimeoutMs=int(getattr(spec, "CHECK_TIMEOUT_MS", 600_000)),
+        vetoTimeoutMs=int(getattr(spec, "VETO_TIMEOUT_MS", 3_600_000)),
+        queryTimeoutMs=int(getattr(spec, "QUERY_TIMEOUT_MS", 10_000)),
         cases=[],
     )
+    # A refused artifact stops the run, so nothing is calibrated for it.
+    if not plan["candidateArtifact"].startswith("refused"):
+        plan["referenceBudgetMs"] = reference_budget_ms(spec)
     emit(out, dict(plan=plan))
 
 
@@ -223,24 +280,12 @@ def run_reference() -> None:
     spec = load_spec(spec_source)
     ref_lib, warmup_case = load_reference(spec)
 
-    raw_cases = list(spec.cases())
-    batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
-    batches = [raw_cases[i : i + batch_size] for i in range(0, len(raw_cases), batch_size)]
-    if not batches:
-        raise ValueError("timing_spec.cases() returned no cases")
-
     # ponytail: every reference output stays in memory until the head is written; stream them if outputs grow
     cases, payloads, outputs = [], [], []
-    for batch in batches:
-        # Enforce distinct cases within every batch to prevent intra-batch memoization.
-        encoded_items = [json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch]
-        if len(set(encoded_items)) != len(encoded_items):
-            raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
-        payload = json.dumps(batch, separators=(",", ":")).encode()
-
+    for payload in draw_payloads(spec):
         # Every run is recorded and the verifier takes the minimum bound, so host noise during reference
         # timing cannot inflate the speedup. The first run's output is the stored reference output.
-        timed = [time_reference(spec, ref_lib, payload) for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 2))))]
+        timed = [time_reference(spec, ref_lib, payload) for _ in range(reference_repeats(spec))]
         payloads.append(payload.decode())
         outputs.append(timed[0][1])
         cases.append(

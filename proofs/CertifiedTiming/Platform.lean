@@ -45,9 +45,11 @@ opaque isolationCheck (logsDir : @& String) (uid : UInt32) : IO String
 @[extern "ct_reap_uid"]
 opaque reapUid (uid : UInt32) : IO Unit
 
+/-- Runs a command inside the sandbox. A command still running after `timeoutMs` is killed and
+reported as exit code 124. -/
 @[extern "ct_run_unprivileged"]
-opaque runUnprivileged (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool) :
-    IO UInt32
+opaque runUnprivileged (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool)
+    (timeoutMs : UInt64) : IO UInt32
 
 /-- `nbytes` bytes (at most 64) from the kernel's random generator, as lowercase hex. -/
 @[extern "ct_random_hex"]

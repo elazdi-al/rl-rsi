@@ -73,6 +73,13 @@ def EnvReading.agrees (a b : EnvReading) : Bool :=
 * `candidateArtifact` is the SHA-256 over every entry of the artifact directory, at most
   `maxArtifactBytes` of regular files. The manager waits `settleMs` between hashing it and the
   reference phase.
+* `referenceBudgetMs` is fixed before the cases are drawn. The reference phase must end within it and
+  the manager starts no worker before it has fully elapsed, so the duration of the phase carries no
+  information about the cases.
+* `caseRandomness` is `"manager"` when the driver drew the seed of the case generator after the
+  artifact digest was recorded, and `"spec"` when the generator takes no seed.
+* `checkTimeoutMs`, `vetoTimeoutMs` and `queryTimeoutMs` bound the checker, the veto tests and one
+  hardware query. The post-pass is bounded by `referenceBudgetMs`.
 * `envelope` is the resource envelope read before the reference phase. -/
 structure EvaluationPlan where
   schema : String
@@ -96,6 +103,11 @@ structure EvaluationPlan where
   maxRevealBytes : Nat
   maxArtifactBytes : Nat
   settleMs : Nat
+  referenceBudgetMs : Nat
+  caseRandomness : String
+  checkTimeoutMs : Nat
+  vetoTimeoutMs : Nat
+  queryTimeoutMs : Nat
   envelope : EnvReading
   cases : List TestCase
   deriving FromJson, ToJson, DecidableEq
@@ -120,6 +132,14 @@ structure Verdict where
   reference : String
   deriving FromJson, ToJson
 
+/-- The manager's readings of the candidate clock around the reference phase: at its start, once the
+reference record is complete, and when it releases the first trial. -/
+structure ReferencePhase where
+  start : Nat
+  done : Nat
+  release : Nat
+  deriving FromJson, ToJson
+
 /-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
 platform met the isolation preconditions; any other value names the missing one. `postReference`
 holds, per case in plan order, the reference runs timed after the candidate trials. `postInputs`
@@ -132,6 +152,7 @@ one after each phase. -/
 structure RunArchive where
   plan : EvaluationPlan
   isolation : String
+  referencePhase : ReferencePhase
   trialEvents : List (List String)
   postReference : List (List ReferenceRun)
   postInputs : List String
@@ -229,16 +250,22 @@ def RunArchive.reloadsMatch (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.postManagerDigest = p.managerDigest ∧ a.checkManagerDigest = p.managerDigest ∧
     a.checkArtifact = p.candidateArtifact ∧ a.postInputs = p.cases.map TestCase.input)
 
+/-- The reference phase kept its plan-fixed window: its record was complete within the budget, and
+the first trial was released only once the budget had fully elapsed. -/
+def RunArchive.referenceWindowHeld (a : RunArchive) (p : EvaluationPlan) : Bool :=
+  let deadline := a.referencePhase.start + p.referenceBudgetMs * 1000000
+  decide (a.referencePhase.done ≤ deadline ∧ deadline ≤ a.referencePhase.release)
+
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
 platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
 rule, case inputs are distinct, every case has a reference run timed after the trials, the
-resource envelope did not change, every trial has a fresh nonce, and every reloaded input matches
-the plan. -/
+resource envelope did not change, every trial has a fresh nonce, every reloaded input matches
+the plan, and the reference phase kept its window. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
     (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
     a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) && a.environmentStable p &&
-    a.noncesFresh && a.reloadsMatch p
+    a.noncesFresh && a.reloadsMatch p && a.referenceWindowHeld p
 
 /-- Decides the final reward (`0` or `1`): the plan's certified rule, vetoed unless the archive is
 `admissible`. -/
@@ -267,7 +294,8 @@ theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
         (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
           (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
           a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) &&
-          a.environmentStable p && a.noncesFresh && a.reloadsMatch p) := rfl
+          a.environmentStable p && a.noncesFresh && a.reloadsMatch p &&
+          a.referenceWindowHeld p) := rfl
 
 /-- **Fail closed:** an archive recorded without isolation pays 0, whatever else it contains. -/
 theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolation ≠ "ok") :
@@ -289,6 +317,12 @@ theorem reused_nonce_pays_zero (p : EvaluationPlan) (a : RunArchive)
 digest differs from the plan's, the archive pays 0. -/
 theorem reload_mismatch_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (h : a.reloadsMatch p = false) : verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, h]
+
+/-- **Fixed end of the reference phase (M2):** an archive whose reference record was completed after
+the budget, or whose first trial was released before the budget had elapsed, pays 0. -/
+theorem open_reference_window_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (h : a.referenceWindowHeld p = false) : verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
 
 /-- If the timing check earns 0, passing correctness tests can never raise the final payout. -/
@@ -409,6 +443,7 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms changed_environment_pays_zero
 #print axioms reused_nonce_pays_zero
 #print axioms reload_mismatch_pays_zero
+#print axioms open_reference_window_pays_zero
 #print axioms failed_timing_pays_zero
 #print axioms verifyRun_sound_in_envelope
 #print axioms certifiedSpeedupMilli_sound

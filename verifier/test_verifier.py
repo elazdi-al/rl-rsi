@@ -307,6 +307,64 @@ class CertifiedVerifierTests(unittest.TestCase):
                      dict(verdicts=[{**v, "reference": forged} for v in archive["verdicts"]])):
             self.assertEqual(self._replay(**edit), (0, 0), edit)
 
+    def test_reference_phase_has_a_fixed_window(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE)
+        self.assertEqual(score, 1, out)
+        phase, budget_ns = self.archive["referencePhase"], self.archive["plan"]["referenceBudgetMs"] * 10**6
+        deadline = phase["start"] + budget_ns
+        self.assertGreater(budget_ns, 10**9)
+        self.assertLess(phase["start"], phase["done"])
+        self.assertLessEqual(phase["done"], deadline)
+        self.assertLessEqual(deadline, phase["release"])
+        first_start = next(line for line in self.archive["trialEvents"][0] if line.startswith("reading "))
+        self.assertLessEqual(phase["release"], int(first_start.split()[-1]))
+        self.assertEqual(self._replay(referencePhase={**phase, "done": deadline + 1}), (0, 0))
+        self.assertEqual(self._replay(referencePhase={**phase, "release": deadline - 1}), (0, 0))
+
+        for stale in self.logs_dir.glob("reveal-*"):
+            stale.unlink()
+        short = self._write_spec("short_spec.py", run_body="return lib.square(box)", extra="REFERENCE_BUDGET_MS = 1\n")
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=short)
+        self.assertEqual(score, 0, out)
+        self.assertIn("refused, the reference phase exceeded its budget of 1 ms", out)
+        self.assertEqual(self.archive["plan"]["referenceBudgetMs"], 1)
+        self.assertEqual((self.archive["plan"]["cases"], self.archive["trialEvents"], self.archive["verdicts"]),
+                         ([], [], []))
+        self.assertFalse(list(self.logs_dir.glob("reveal-*")))
+
+    def test_case_seed_drawn_by_the_driver(self) -> None:
+        seeded = self._write_spec("seeded_spec.py", run_body="return lib.square(box)", extra="""
+            import random
+            def cases(seed):
+                assert isinstance(seed, int) and seed.bit_length() > 200
+                return random.Random(seed).sample(range(100, 10**9), 6)
+        """)
+
+        def drawn(spec: Path) -> tuple[str, list[str]]:
+            score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
+            self.assertEqual(score, 1, out)
+            return self.archive["plan"]["caseRandomness"], [case["input"] for case in self.archive["plan"]["cases"]]
+
+        first, second = drawn(seeded), drawn(seeded)
+        self.assertEqual((first[0], second[0]), ("manager", "manager"))
+        self.assertFalse(set(first[1]) & set(second[1]))
+        fixed = drawn(self.spec_path)
+        self.assertEqual(fixed[0], "spec")
+        self.assertEqual(fixed, drawn(self.spec_path))
+
+    def test_checker_timeout_rejects_every_case(self) -> None:
+        spec = self._write_spec("slow_check_spec.py", run_body="return lib.square(box)", extra="""
+            CHECK_TIMEOUT_MS = 300
+            def check(case, reference, candidate):
+                import time; time.sleep(2)
+                return reference == candidate
+        """)
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self.archive["plan"]["checkTimeoutMs"], 300)
+        self.assertIn("checker failed (timeout)", out)
+        self.assertEqual(self._verdicts(), [("ok", False)] * 2, out)
+
     def test_work_during_reveal_blocked(self) -> None:
         slow = HONEST_CANDIDATE.replace("return b.x * b.x", "import time; time.sleep(0.015); return b.x * b.x")
         early = slow + HIJACKED_WORKER.format(body='os.write(fd, b"0" * 64 + b"\\n"); reveal(frame())')
@@ -531,8 +589,13 @@ class CertifiedVerifierTests(unittest.TestCase):
         if len(allowed) < 2:
             self.skipTest("needs two CPUs to change the set")
         pid_file = self.root / "manager.pid"
+        # The first reveal marks the candidate phase: the manager now waits out the reference budget before it.
         narrowing = subprocess.Popen([sys.executable, "-c", (
-            "import os, time; time.sleep(1.2); "
+            "import os, sys, time\n"
+            "for _ in range(6000):\n"
+            f"    if os.path.exists({str(self.logs_dir / 'reveal-0.bin')!r}): break\n"
+            "    time.sleep(0.01)\n"
+            "else: sys.exit(1)\n"
             f"os.sched_setaffinity(int(open({str(pid_file)!r}).read()), {{{allowed[0]}}})"
         )])
         score, out = self._run_verifier("import time; time.sleep(1.0)\n" + HONEST_CANDIDATE,
@@ -542,12 +605,38 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertIn("Environment:          changed during the run", out)
         self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
         envelope = self.archive["plan"]["envelope"]
+        self.assertEqual(self.archive["environment"][0], envelope)
         self.assertNotEqual(self.archive["environment"][-1]["cpuSet"], envelope["cpuSet"])
         self.assertEqual(self._replay(environment=[envelope] * 3)[0], 1)
 
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))
         self.assertEqual(payout, 0)
+
+    def test_veto_timeout_withholds_payout(self) -> None:
+        spec = self._write_spec("veto_spec.py", run_body="return lib.square(box)", extra="VETO_TIMEOUT_MS = 200\n")
+        score, out = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("sleep", "20"), spec_path=spec)
+        self.assertEqual(score, 0, out)
+        self.assertEqual((self.archive["plan"]["vetoTimeoutMs"], self.archive["vetoTestsPassed"]), (200, False))
+        self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
+
+    @unittest.skipUnless(ISOLATED and not os.path.exists("/usr/bin/nvidia-smi"),
+                         "installs a stand-in hardware query: needs root and a host without a real one")
+    def test_hardware_query_recorded_and_bounded(self) -> None:
+        query = Path("/usr/bin/nvidia-smi")
+        self.addCleanup(query.unlink)
+        spec = self._write_spec("query_spec.py", run_body="return lib.square(box)", extra="QUERY_TIMEOUT_MS = 300\n")
+
+        def gpu(script: str) -> str:
+            query.write_text("#!/bin/sh\n" + script)
+            query.chmod(0o755)
+            score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
+            self.assertEqual(score, 1, out)
+            self.assertEqual(self.archive["environment"], [self.archive["plan"]["envelope"]] * 3, out)
+            return self.archive["plan"]["envelope"]["gpu"]
+
+        self.assertEqual(gpu('echo "0, 250.00 W,  250.00 W"\n'), "0, 250.00 W, 250.00 W")
+        self.assertEqual(gpu("sleep 20\n"), "unreadable")
 
     def test_muse_reference_patch_blocked(self) -> None:
         muse = """\
