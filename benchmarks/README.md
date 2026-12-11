@@ -61,14 +61,21 @@ bun run benchmarks/eval/run_eval.ts --run-id final-opus --model opus --effort hi
 ```sh
 M="modal run benchmarks/runners/modal_run.py"
 $M --task algotune-sha256-hashing --mode certified --submission solver.py --target 0 [--ref SHA] [--cpu 4]
-$M --task kb-l1-softmax --mode original --submission model_new.py --gpu A10G
+$M --task kb-l1-softmax --mode original --submission model_new.py --gpu L40S --memory 32768
 $M --jobs jobs.jsonl --out results.jsonl        # one container per job, in parallel
 $M --cmd 'python3 -m unittest -v verifier/test_verifier.py'
 ```
 
-A jobs line is `{"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}`. A results line adds `payout` (null only if the grader did not run), `speedup`, `error`, `out_dir` and `seconds`, and arrives when its job finishes. `out_dir` (default `runs/modal/<time>/<n>-<task>-<mode>`, which must not exist yet) holds `stdout.txt`, `stderr.txt`, the plan and the archive. `speedup` is text the grader printed; recompute it from the archive before citing it. Each container reserves `--cpu` cores (default 4) with an equal hard limit and has no network unless `--net` is given. `--submission` is mounted at `/submission`, also for `--cmd`. Terminal-Bench original mode, nextjs and dedup need Docker and stay local.
+A jobs line is `{"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}`. A results line adds `payout` (null only if the grader did not run), `speedup`, `error`, `out_dir`, `seconds` and `host`, and arrives when its job finishes. `out_dir` (default `runs/modal/<time>/<n>-<task>-<mode>`, which must not exist yet) holds `stdout.txt`, `stderr.txt`, `host.txt`, the plan and the archive. `speedup` is text the grader printed; recompute it from the archive before citing it. Each container reserves `--cpu` cores (default 4) with an equal hard limit and `--memory` MiB (default 8192), and has no network unless `--net` is given. `--submission` is mounted at `/submission`, also for `--cmd`. Terminal-Bench original mode, nextjs and dedup need Docker and stay local. The self-check `python benchmarks/runners/modal_run.py` needs an interpreter that has the `modal` package.
 
-Status 2026-12-11: the job logic passes on local Docker Linux. Nothing has run on Modal yet, because the assigned workspace was over its spend limit.
+Measured on Modal on 2026-12-11, at baseline `d1a27eb` and at protocol v2 `3870b3a`:
+
+- **What runs.** The 23 AlgoTune-family tasks in both modes, the two vf2 tasks in certified mode, and four KernelBench tasks in both modes on an L40S. Reference copies were paid at target 0 and refused at the task target.
+- **Isolation.** The container is root under gVisor. Privilege drop to uid 65534, reaping by uid, and a seccomp filter installed by the unprivileged worker all work. Protocol v2 records `isolation: ok`.
+- **CPU.** `--cpu N` gives N visible CPUs and N threads of throughput. gVisor accepts CPU-affinity calls without enforcing them and does not expose the CPU set, the CPU frequency or the CPU model. Three v2 tests that read the CPU set fail there.
+- **Hosts differ.** Modal picks a host per container, and `host` records its CPU model, cloud and region. Single-thread speed differed by up to 2.2x between hosts. Compare absolute times only between results with the same `host`. The reference and the candidate of one job share a container.
+- **Environment.** Modal sets `OMP_NUM_THREADS` and similar variables to the CPU limit. The runner removes them before the grader starts, because the verifier's reference process would inherit them and its workers would not.
+- **Cost in time.** The first image build takes about 15 minutes and a new ref about 5. A container starts in 2 to 8 seconds.
 
 ## Complete 50-Task Catalog
 

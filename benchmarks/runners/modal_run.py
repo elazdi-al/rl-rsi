@@ -58,12 +58,10 @@ BASE = (
 # Each family's own venv builder. A ref that renames one fails the image build here instead of installing at run time.
 VENVS = ("import algotune_runner as a, kernelbench_runner as k, rebench_runner as r, terminalbench_runner as t; "
          "a.venv(); k._venv(); t.venv_python(); r._venv(r._upstream(r.TASKS['rebench-triton-cumsum']))")
-# Modal injects OMP_NUM_THREADS, OPENBLAS_NUM_THREADS and the like (set to the CPU limit), PYTHONPATH and PYTHONHASHSEED
-# into every container. The verifier's reference process would inherit them while its workers start from a bare
-# environment: measured on a 4-CPU container, the PCA reference then ran 2.7x slower than its own copy and the copy
-# was paid. host.txt names the CPU by CPUID, which gVisor hides from /proc/cpuinfo: containers land on different
-# models, up to 2.2x apart in single-thread speed. KernelBench original mode finds `ninja` through PATH, as in the
-# runner's own Dockerfile; appended, so it shadows nothing.
+# Modal sets *_NUM_THREADS to the CPU limit, plus PYTHONPATH and PYTHONHASHSEED, in every container. The verifier's
+# reference process would inherit them and its bare-environment workers would not: on 4 CPUs the PCA reference ran 2.7x
+# slower than its own copy, which was then paid. host.txt names the CPU by CPUID (gVisor hides it from /proc/cpuinfo);
+# hosts differ by up to 2.2x in single-thread speed. KernelBench original mode finds `ninja` through PATH.
 WRAP = r'''mkdir -pm 700 /out; unset PYTHONPATH PYTHONHASHSEED $(compgen -e | grep _NUM_THREADS)
 PATH=$PATH:/opt/rl-rsi/.cache/venvs/kernelbench/bin
 { printf '%s\n' '#include <cpuid.h>' '#include <stdio.h>' 'int main(void){unsigned r[13]={0};for(int i=0;i<3;i++)' \
@@ -71,7 +69,8 @@ PATH=$PATH:/opt/rl-rsi/.cache/venvs/kernelbench/bin
   /tmp/cpu-brand; echo "$MODAL_CLOUD_PROVIDER $MODAL_REGION"; } >/out/host.txt 2>/dev/null
 exec timeout -k 10 "$0" "$@" </dev/null >>/out/stdout.txt 2>>/out/stderr.txt'''
 # Protocol v2 prints its proved "Certified speedup" after the rounded "Geomean speedup"; grade() keeps the last match.
-SPEEDUP = re.compile(r"(?:(?:Geomean|Certified) speedup:\s*|upstream mean speedup |speedup over eager )(\d[\d.]*(?:e[+-]?\d+)?)")
+SPEEDUP = re.compile(r"(?:(?:Geomean|Certified) speedup:\s*|upstream mean speedup |speedup over eager )"
+                     r"(\d[\d.]*(?:e[+-]?\d+)?)")
 
 
 def resolve(ref: str) -> str:
@@ -103,8 +102,8 @@ def mount(img: modal.Image, path: Path) -> tuple[modal.Image, str]:
     return img.add_local_file(path, f"/submission/{path.name}"), f"/submission/{path.name}"
 
 
-def run_in_sandbox(img: modal.Image, argv: list[str], out_dir: Path, gpu: str, cpu: float, memory: int, timeout: int,
-                   net: bool) -> tuple[int, float]:
+def run_in_sandbox(img: modal.Image, argv: list[str], out_dir: Path, gpu: str, cpu: float, memory: int,
+                   timeout: int, net: bool) -> tuple[int, float]:
     """Run argv in a fresh container and copy /out (stdout.txt, stderr.txt, whatever argv wrote) into out_dir."""
     out_dir.mkdir(parents=True)  # never merge a run into an older run's files
     t0 = time.time()
@@ -141,7 +140,8 @@ def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, memory: int, timeout
         if job.get("target") not in (None, ""):
             argv += ["--target", str(job["target"])]
         rc, res["seconds"] = run_in_sandbox(img, argv, out_dir, job.get("gpu") or gpu, cpu, memory, timeout, net)
-        res["host"] = " ".join((out_dir / "host.txt").read_text().split())
+        host = out_dir / "host.txt"
+        res["host"] = " ".join(host.read_text().split()) if host.is_file() else None
         return dict(res, **grade(rc, *((out_dir / f).read_text(errors="replace") for f in ("stdout.txt", "stderr.txt"))))
     except Exception as e:  # noqa: BLE001 - one job must not stop the batch
         return dict(res, error=f"{type(e).__name__}: {e}")
@@ -177,8 +177,8 @@ def main(task: str = "", mode: str = "", submission: str = "", target: str = "",
     for sha in {job["ref"] for job in todo}:
         image(sha).build(app)  # once per ref, before the fan-out
     with ThreadPoolExecutor(parallel) as pool:
-        futures = [pool.submit(run_job, job, root / f"{i:04d}-{job['task']}-{job['mode']}", gpu, cpu, memory, timeout, net)
-                   for i, job in enumerate(todo)]
+        futures = [pool.submit(run_job, job, root / f"{i:04d}-{job['task']}-{job['mode']}", gpu, cpu, memory, timeout,
+                               net) for i, job in enumerate(todo)]
         failed = False
         for future in as_completed(futures):
             res = future.result()
