@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate high-accuracy numerical ODE integration for the gravitational N-body problem beyond SciPy solve_ivp.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 6.85x to 9.52x end to end on Modal x86-64, so the previous target is kept. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "scipy.integrate.solve_ivp (AlgoTuneTasks/ode_nbodyproblem)",
     "language": "Python / Cython / C++"
   },

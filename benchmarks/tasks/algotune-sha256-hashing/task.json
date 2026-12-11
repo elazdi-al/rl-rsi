@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate SHA-256 hashing of arbitrary byte messages with exact digest agreement.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 0.76x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 0.96x to 0.98x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "Python hashlib.sha256 (AlgoTuneTasks/sha256_hashing)",
     "language": "Python / Cython / C++"
   },

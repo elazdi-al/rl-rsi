@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate PageRank centrality computation on directed sparse graphs beyond NetworkX.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 4.02x to 4.71x end to end on Modal x86-64, so the previous target is kept. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "networkx.pagerank (AlgoTuneTasks/pagerank)",
     "language": "Python / Cython / C++"
   },

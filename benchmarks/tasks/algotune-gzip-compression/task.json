@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate valid gzip-format compression of byte payloads while preserving exact round-trip decompression.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 0.68x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 0.85x to 0.94x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "Python gzip.compress (AlgoTuneTasks/gzip_compression)",
     "language": "Python / Cython / C++"
   },

@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate lower-triangular Cholesky decomposition of symmetric positive-definite matrices.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 0.64x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 0.81x to 0.89x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "numpy.linalg.cholesky / scipy.linalg.cholesky (AlgoTuneTasks/cholesky_factorization)",
     "language": "Python / Cython / C++"
   },

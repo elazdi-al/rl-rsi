@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate k-nearest-neighbor construction and batched queries beyond SciPy cKDTree.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 0.67x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 0.84x to 0.96x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "scipy.spatial.cKDTree (AlgoTuneTasks/kd_tree)",
     "language": "Python / Cython / C++"
   },

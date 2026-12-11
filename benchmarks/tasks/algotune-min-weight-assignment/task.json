@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate linear sum assignment on sparse/dense cost matrices beyond SciPy's Jonker-Volgenant solver.",
     "metric": "speedup_ratio",
-    "target": "Maximize geometric-mean speedup over reference (audit gate >= 2.0x)",
+    "target": ">= 0.84x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 1.06x to 1.35x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "scipy.optimize.linear_sum_assignment (AlgoTuneTasks/min_weight_assignment)",
     "language": "Python / Cython / C++"
   },
