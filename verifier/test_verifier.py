@@ -403,6 +403,40 @@ class CertifiedVerifierTests(unittest.TestCase):
         payout, out = self._run_verifier(reference_speed, spec_path=spec)
         self.assertEqual(payout, 0, out)
 
+    def test_reference_bound_is_minimum_over_runs_before_and_after_trials(self) -> None:
+        (self.ref_dir / "coolingref.py").write_text(textwrap.dedent("""\
+            import sys, time
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(box):
+                time.sleep(0.015 if "--post" in sys.argv else 0.06)
+                return box.x * box.x
+        """))
+        reference_speed = HONEST_CANDIDATE.replace("return b.x * b.x", "import time; time.sleep(0.015); return b.x * b.x")
+        spec = self._write_spec("cooling_spec.py", run_body="return lib.square(box)", target="2", reference="coolingref")
+        score, out = self._run_verifier(reference_speed, spec_path=spec)
+        self.assertEqual(score, 0, out)
+
+        def span(run: dict) -> int:
+            return run["endReading"] - run["startReading"]
+
+        before = [case["referenceRuns"] for case in self.archive["plan"]["cases"]]
+        after = self.archive["postReference"]
+        self.assertEqual(([len(runs) for runs in before], [len(runs) for runs in after]), ([2, 2], [1, 1]))
+        for pre, post in zip(before, after):
+            self.assertGreater(min(map(span, pre)), 3 * span(post[0]))
+
+        def replay(post_reference: list) -> int:
+            edited = self.root / "edited-archive.json"
+            edited.write_text(json.dumps({**self.archive, "postReference": post_reference}))
+            return int(subprocess.check_output(
+                [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)], text=True))
+
+        # Without the faster runs after the trials the same archive would have paid.
+        self.assertEqual(replay([runs[:1] for runs in before]), 1 if ISOLATED else 0)
+        self.assertEqual(replay([]), 0)
+        self.assertEqual(replay([[], []]), 0)
+
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))
         self.assertEqual(payout, 0)

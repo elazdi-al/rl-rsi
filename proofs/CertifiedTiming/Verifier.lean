@@ -9,8 +9,8 @@ the compiled native `timing-verifier run` task manager:
 
 * `evaluation-plan.json` (`EvaluationPlan`) — committed before candidate timing.
 * `run-archive.json` (`RunArchive`) — records the plan, the isolation precondition result, per-case
-  protocol transcripts, the trusted checker's verdict per case, and the boolean veto verdict from
-  the unprivileged correctness test suite.
+  protocol transcripts, the reference runs timed after the trials, the trusted checker's verdict per
+  case, and the boolean veto verdict from the unprivileged correctness test suite.
 * `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
 * `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
@@ -22,15 +22,17 @@ the checker's recorded verdict for that commitment (`EvaluationPlan.toTask`).
 namespace CertifiedTiming.Verifier
 open CertifiedTiming Lean
 
+deriving instance FromJson, ToJson for ReferenceRun
+
 /-- One test case (or distinct-case batch) recorded in `evaluation-plan.json` after the clean
-reference run. `input` is the SHA-256 of the disclosed payload and `referenceDigest` the SHA-256 of
-the stored reference output. Neither file holds an output. -/
+reference runs. `input` is the SHA-256 of the disclosed payload, `referenceDigest` the SHA-256 of
+the stored reference output, and `referenceRuns` the clock readings of every reference run timed
+before the trials. Neither file holds an output. -/
 structure TestCase where
   nonce : String
   input : String
   referenceDigest : String
-  referenceStartNs : Nat
-  referenceEndNs : Nat
+  referenceRuns : List ReferenceRun
   deriving FromJson, ToJson, DecidableEq
 
 /-- Readings of the resource envelope that need no privilege. A field that cannot be read holds
@@ -86,11 +88,13 @@ structure Verdict where
   deriving FromJson, ToJson
 
 /-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
-platform met the isolation preconditions; any other value names the missing one. -/
+platform met the isolation preconditions; any other value names the missing one. `postReference`
+holds, per case in plan order, the reference runs timed after the candidate trials. -/
 structure RunArchive where
   plan : EvaluationPlan
   isolation : String
   trialEvents : List (List String)
+  postReference : List (List ReferenceRun)
   verdicts : List Verdict
   vetoTestsPassed : Bool
   deriving FromJson, ToJson
@@ -118,39 +122,51 @@ theorem EvaluationPlan.score_monotone (p : EvaluationPlan) : IsMonotone p.score 
   · simp only [EvaluationPlan.score, h, ↓reduceIte]; exact deadlineRule_monotone _
   · simp only [EvaluationPlan.score, h, ↓reduceIte]; exact speedupRule_monotone _ _
 
-def EvaluationPlan.toManifest (p : EvaluationPlan) : EvaluationManifest where
+def EvaluationPlan.ruleId (p : EvaluationPlan) : Bytes :=
+  ascii (if p.rule = "deadline" then s!"deadline/{p.deadlineNs}"
+    else s!"geomean/{p.speedupNum}/{p.speedupDen}")
+
+/-- The manifest cases: each plan case with every reference run timed for it, the runs before the
+trials followed by its runs after them. -/
+def caseSpecs : List TestCase → List (List ReferenceRun) → List CaseSpec
+  | [], _ => []
+  | c :: cs, post =>
+    ⟨ascii c.nonce, .measured (c.referenceRuns ++ post.headD []) (replyFrame c.referenceDigest)⟩ ::
+      caseSpecs cs post.tail
+
+def EvaluationPlan.toManifest (p : EvaluationPlan) (post : List (List ReferenceRun)) :
+    EvaluationManifest where
   runId := ascii p.runId
   policy := ⟨ascii p.schema, p.deadlineNs, p.clock⟩
   checkerVersion := ascii "commit-reveal/1"
-  ruleId := ascii (if p.rule = "deadline" then s!"deadline/{p.deadlineNs}"
-    else s!"geomean/{p.speedupNum}/{p.speedupDen}")
+  ruleId := p.ruleId
   referenceMode := .measured
   candidateArtifact := ascii p.candidateArtifact
   referenceArtifact := ascii p.referenceVersion
   candidateClock := ascii p.candidateClock
   referenceClock := ascii p.referenceClock
   referenceClockModel := p.clock
-  cases := p.cases.map fun c =>
-    ⟨ascii c.nonce, .measured c.referenceStartNs c.referenceEndNs (replyFrame c.referenceDigest)⟩
+  cases := caseSpecs p.cases post
 
 def EvaluationPlan.toEvaluator (p : EvaluationPlan) (verdicts : List Verdict) : Evaluator Nat :=
-  ⟨ascii "certified-timing/2", ascii "commit-reveal/1", p.toManifest.ruleId, .measured,
+  ⟨ascii "certified-timing/2", ascii "commit-reveal/1", p.ruleId, .measured,
     p.toTask verdicts, fun _ => p.score⟩
 
 def RunArchive.toBundle (a : RunArchive) (p : EvaluationPlan) : EvaluationBundle :=
-  ⟨a.plan.toManifest, a.trialEvents.map fun lines =>
+  ⟨a.plan.toManifest a.postReference, a.trialEvents.map fun lines =>
     runProtocol (p.toTask a.verdicts) [] (lines.map fun s => PlatformReply.parse ((ascii s).splitOn 32))⟩
 
 /-- The certified timing score of an archive before any veto. -/
 def RunArchive.timingPayout (a : RunArchive) (p : EvaluationPlan) : Nat :=
-  payout 0 (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p)
+  payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p)
 
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
 platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
-rule, and case inputs are distinct. -/
+rule, case inputs are distinct, and every case has a reference run timed after the trials. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
-    (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup)
+    (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
+    a.postReference.length = p.cases.length ∧ [] ∉ a.postReference)
 
 /-- Decides the final reward (`0` or `1`): the plan's certified rule, vetoed unless the archive is
 `admissible`. -/
@@ -167,9 +183,10 @@ def verifyArchiveJson (p : EvaluationPlan) (archiveJson : String) : Nat :=
 /-- Shows `verifyRun` is an instance of generic veto composition (`withVeto`). -/
 theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
     verifyRun p a =
-      withVeto 0 (payout 0 (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p))
+      withVeto 0 (payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p))
         (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
-          (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup)) := rfl
+          (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
+          a.postReference.length = p.cases.length ∧ [] ∉ a.postReference)) := rfl
 
 /-- **Fail closed:** an archive recorded without isolation pays 0, whatever else it contains. -/
 theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolation ≠ "ok") :
@@ -178,18 +195,40 @@ theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolat
 
 /-- If the timing check earns 0, passing correctness tests can never raise the final payout. -/
 theorem failed_timing_pays_zero (p : EvaluationPlan) (a : RunArchive)
-    (hFailed : payout 0 (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) = 0) :
+    (hFailed : payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p) = 0) :
     verifyRun p a = 0 := by
   simp [verifyRun_uses_veto, withVeto, hFailed]
+
+private theorem caseSpecs_extends (cs : List TestCase) (post : List (List ReferenceRun))
+    (hRuns : ∀ c ∈ cs, c.referenceRuns ≠ []) :
+    Pointwise CaseSpec.Extends (caseSpecs cs []) (caseSpecs cs post) := by
+  induction cs generalizing post with
+  | nil => exact .nil
+  | cons c cs ih =>
+    exact .cons ⟨rfl, .inr ⟨c.referenceRuns, post.headD [], _, hRuns c (List.mem_cons_self ..),
+      by simp [List.headD], rfl⟩⟩ (ih _ fun c hc => hRuns c (List.mem_cons_of_mem _ hc))
+
+/-- **The post-pass can only lower the payout.** Whatever reference runs an archive records after
+the trials, its timing score is at most the score of the same archive without them. -/
+theorem post_pass_only_lowers (p : EvaluationPlan) (a : RunArchive) (hPlan : a.plan = p)
+    (hRuns : ∀ c ∈ p.cases, c.referenceRuns ≠ []) :
+    a.timingPayout p ≤ { a with postReference := [] }.timingPayout p := by
+  subst hPlan
+  exact extra_reference_runs_only_lower (E := a.plan.toEvaluator a.verdicts)
+    (m := a.plan.toManifest []) 0 Nat.zero_le _ a.plan.score_monotone
+    (caseSpecs_extends a.plan.cases a.postReference hRuns)
 
 /-- Soundness of the verdict on a decoded archive: under faithful reference and candidate
 observation, `verifyRun` never pays more than the reward earned under the plan's rule on the
 underlying executions, with correctness read from the archive's verdict record. -/
 theorem verifyRun_sound (p : EvaluationPlan) (a : RunArchive)
     (states : List ExecutionState) (refs : List ReferenceExecution)
-    (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) p.toManifest) p.toManifest.cases refs)
-    (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) states) :
-    verifyRun p a ≤ earnedReward 0 (p.toEvaluator a.verdicts) p.toManifest refs states := by
+    (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+      (p.toManifest a.postReference).cases refs)
+    (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) (p.toManifest a.postReference)
+      (a.toBundle p) states) :
+    verifyRun p a ≤
+      earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states := by
   unfold verifyRun withVeto
   split
   · exact timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs
@@ -199,14 +238,17 @@ theorem verifyRun_sound (p : EvaluationPlan) (a : RunArchive)
 Every case was answered correctly within `deadlineNs` true ticks of its disclosure. -/
 theorem deadline_archive_sound (p : EvaluationPlan) (a : RunArchive) (states : List ExecutionState)
     (hRule : p.rule = "deadline")
-    (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) states)
+    (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) (p.toManifest a.postReference)
+      (a.toBundle p) states)
     (hPaid : verifyRun p a = 1) :
     ∃ actuals, states.mapM (actualResult (p.toTask a.verdicts)) = some actuals ∧ actuals ≠ [] ∧
       actuals.all (fun r => r.correct && decide (r.duration ≤ p.deadlineNs)) := by
-  have hEval : evaluate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) = some 1 := by
+  have hEval : evaluate (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p) =
+      some 1 := by
     unfold verifyRun withVeto RunArchive.timingPayout payout at hPaid
     split at hPaid
-    · cases h : evaluate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) <;> simp_all
+    · cases h : evaluate (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p) <;>
+        simp_all
     · cases hPaid
   exact deadline_pass_sound (by simp [EvaluationPlan.toEvaluator, EvaluationPlan.toManifest,
     EvaluationPlan.score, hRule]) hCand hEval
@@ -217,12 +259,14 @@ than the true earned speedup reward on the underlying executions. -/
 theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
     (states : List ExecutionState) (refs : List ReferenceExecution)
     (hRefs : ∀ a, decodeJson archiveJson RunArchive = some a →
-      Pointwise (FaithfulReference (p.toTask a.verdicts) p.toManifest) p.toManifest.cases refs)
+      Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+        (p.toManifest a.postReference).cases refs)
     (hAuth : ∀ a, decodeJson archiveJson RunArchive = some a →
-      FaithfulCandidate (p.toEvaluator a.verdicts) p.toManifest (a.toBundle p) states) :
+      FaithfulCandidate (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p)
+        states) :
     verifyArchiveJson p archiveJson ≤
       ((decodeJson archiveJson RunArchive).map fun a =>
-        earnedReward 0 (p.toEvaluator a.verdicts) p.toManifest refs states).getD 0 := by
+        earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states).getD 0 := by
   unfold verifyArchiveJson
   cases h : decodeJson archiveJson RunArchive with
   | none => exact Nat.le_refl _
@@ -231,6 +275,7 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms verifyRun_uses_veto
 #print axioms unisolated_pays_zero
 #print axioms failed_timing_pays_zero
+#print axioms post_pass_only_lowers
 #print axioms verifyRun_sound
 #print axioms deadline_archive_sound
 #print axioms verifier_sound

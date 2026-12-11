@@ -10,8 +10,10 @@ Formalizes Section 3 of the paper (*Certifying time-based rewards*):
   The reference region is the trusted harness run on one case: decode the input, prepare, run the
   reference, encode the output. The task manager runs it where the candidate cannot influence it and
   takes both clock readings inside the region (`FaithfulReference`). Under the interval clock model
-  the certified lower bound is `L_i = max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋) ≤ t_ref(i)`
-  (`reference_lower_bound_sound`).
+  the certified lower bound of one run is `max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋)`. The region
+  is timed several times, before and after the candidate trials, and `L_i` is the minimum over all
+  runs, so `L_i ≤ t_ref(i)` for every faithfully observed run (`reference_lower_bound_sound`), and
+  runs added after the trials can only lower the payout (`extra_reference_runs_only_lower`).
 * **Candidate upper bound (`U_i ≥ t_cand(i)`):**
   From `Protocol.lean`, enclosing the isolated worker's work between start and stop readings yields
   `U_i = ⌈(r₁ - r₀ + 2g) / (1 - ρ)⌉ ≥ t_cand(i)`.
@@ -31,11 +33,80 @@ variable {α : Type}
 
 /-! ## Reference Timing Records (`L_i`) -/
 
-/-- Reference time for one test case: either a fixed published budget or two clock readings
-taken inside a clean reference region together with its reply. -/
+/-- One timed run of the reference region: the two clock readings taken inside it. -/
+structure ReferenceRun where
+  startReading : Nat
+  endReading : Nat
+  deriving DecidableEq, Repr
+
+/-- Certified lower bound on the true duration of one run. -/
+def ReferenceRun.lowerBound (clock : ClockModel) (r : ReferenceRun) : Nat :=
+  clock.lowerBound (r.endReading - r.startReading)
+
+/-- Certified reference lower bound from several runs of the same region: the minimum of the
+per-run bounds. There must be at least one run and no run may have reversed readings. -/
+def referenceRunsLowerBound (clock : ClockModel) : List ReferenceRun → Option Nat
+  | [] => none
+  | r :: rs =>
+    if (r :: rs).all (fun x => decide (x.startReading ≤ x.endReading)) then
+      some ((rs.map (ReferenceRun.lowerBound clock)).foldl min (r.lowerBound clock))
+    else none
+
+private theorem foldl_min_le (xs : List Nat) (a : Nat) :
+    xs.foldl min a ≤ a ∧ ∀ x ∈ xs, xs.foldl min a ≤ x := by
+  induction xs generalizing a with
+  | nil => simp
+  | cons y ys ih =>
+    obtain ⟨hInit, hRest⟩ := ih (min a y)
+    refine ⟨Nat.le_trans hInit (Nat.min_le_left a y), fun x hx => ?_⟩
+    rcases List.mem_cons.1 hx with rfl | hx
+    · exact Nat.le_trans hInit (Nat.min_le_right a x)
+    · exact hRest x hx
+
+/-- **The minimum of sound lower bounds is a sound lower bound.** If one recorded run soundly bounds
+a true duration `d` from below, so does the bound certified from all runs, whatever the other runs
+recorded. -/
+theorem min_lower_bound_sound {clock : ClockModel} {runs : List ReferenceRun} {bound d : Nat}
+    {run : ReferenceRun} (hBound : referenceRunsLowerBound clock runs = some bound)
+    (hMem : run ∈ runs) (hSound : run.lowerBound clock ≤ d) : bound ≤ d := by
+  cases runs with
+  | nil => cases hMem
+  | cons r rs =>
+    simp only [referenceRunsLowerBound] at hBound
+    split at hBound
+    · cases hBound
+      obtain ⟨hInit, hRest⟩ := foldl_min_le (rs.map (ReferenceRun.lowerBound clock)) (r.lowerBound clock)
+      rcases List.mem_cons.1 hMem with rfl | hMem
+      · exact Nat.le_trans hInit hSound
+      · exact Nat.le_trans (hRest _ (List.mem_map.2 ⟨run, hMem, rfl⟩)) hSound
+    · cases hBound
+
+/-- Appending runs to a non-empty record keeps it certifiable and can only lower its bound. -/
+theorem referenceRunsLowerBound_append {clock : ClockModel} {runs extra : List ReferenceRun}
+    {bound : Nat} (hNonempty : runs ≠ [])
+    (hBound : referenceRunsLowerBound clock (runs ++ extra) = some bound) :
+    ∃ bound', referenceRunsLowerBound clock runs = some bound' ∧ bound ≤ bound' := by
+  cases runs with
+  | nil => exact absurd rfl hNonempty
+  | cons r rs =>
+    simp only [List.cons_append, referenceRunsLowerBound] at hBound ⊢
+    split at hBound
+    · rename_i hOrdered
+      cases hBound
+      have hOrdered' : (r :: rs).all (fun x => decide (x.startReading ≤ x.endReading)) = true := by
+        simp only [List.all_cons, List.all_append, Bool.and_eq_true] at hOrdered ⊢
+        exact ⟨hOrdered.1, hOrdered.2.1⟩
+      simp only [hOrdered', ↓reduceIte]
+      refine ⟨_, rfl, ?_⟩
+      rw [List.map_append, List.foldl_append]
+      exact (foldl_min_le _ _).1
+    · cases hBound
+
+/-- Reference time for one test case: either a fixed published budget, or the clock readings of
+every timed run of the clean reference region together with the reference's reply. -/
 inductive ReferenceRecord
   | published (ticks : Nat)
-  | measured (startReading endReading : Nat) (reply : Bytes)
+  | measured (runs : List ReferenceRun) (reply : Bytes)
   deriving DecidableEq, Repr
 
 inductive ReferenceMode | published | measured
@@ -52,15 +123,14 @@ structure CaseSpec where
   deriving DecidableEq, Repr
 
 /-- Computes the certified reference lower bound `L_i` for a test case.
-For a measured reference, checks `startReading ≤ endReading`, a complete reply, and its validity,
-and returns `clock.lowerBound (endReading - startReading)`. -/
+For a measured reference, checks a complete and valid reply and returns the minimum over all runs
+of `clock.lowerBound (endReading - startReading)` (`referenceRunsLowerBound`). -/
 def CaseSpec.referenceLowerBound (T : Task) (clock : ClockModel) (c : CaseSpec) : Option Nat :=
   match c.reference with
   | .published ticks => some ticks
-  | .measured startReading endReading reply =>
-    if startReading ≤ endReading ∧ isCompleteReply reply ∧
-        T.referenceValid (T.generateInput c.nonce) reply then
-      some (clock.lowerBound (endReading - startReading))
+  | .measured runs reply =>
+    if isCompleteReply reply ∧ T.referenceValid (T.generateInput c.nonce) reply then
+      referenceRunsLowerBound clock runs
     else none
 
 /-! ## Evaluation Manifest, Evaluator, and Bundle -/
@@ -270,8 +340,9 @@ def ReferenceExecution.actualDuration (r : ReferenceExecution) : Nat :=
   r.callEnded - r.callBegan
 
 /-- Faithfulness premise for the clean reference (Paper Section 3, Workflow condition 2):
-both clock readings lie inside the clean reference region and the reference clock satisfies the
-interval model on them. -/
+one of the case's recorded runs is this execution, both of its clock readings lie inside the clean
+reference region, and the reference clock satisfies the interval model on them. Nothing is assumed
+about the other recorded runs. -/
 structure FaithfulReference (T : Task) (m : EvaluationManifest)
     (c : CaseSpec) (r : ReferenceExecution) : Prop where
   runId : r.runId = m.runId
@@ -279,7 +350,8 @@ structure FaithfulReference (T : Task) (m : EvaluationManifest)
   clockId : r.clockId = m.referenceClock
   nonce : r.nonce = c.nonce
   input : r.input = T.generateInput c.nonce
-  recorded : c.reference = .measured r.firstSample.reading r.lastSample.reading r.reply
+  recorded : ∃ runs, c.reference = .measured runs r.reply ∧
+    ⟨r.firstSample.reading, r.lastSample.reading⟩ ∈ runs
   readingsInsideCall :
     r.callBegan ≤ r.firstSample.trueInstant ∧
     r.firstSample.trueInstant ≤ r.lastSample.trueInstant ∧
@@ -295,19 +367,20 @@ theorem ClockSample.WithinBound.interval {first last : ClockSample} {ε : Nat}
   ClockModel.holds_of_reading_errors hFirst hLast
 
 /-- **Reference lower bound (Paper Section 3, Theorem):**
-`L_i = max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋) ≤ t_ref(i)`. -/
+`L_i = min over runs of max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋) ≤ t_ref(i)`, for the true
+duration `t_ref(i)` of any faithfully observed run. -/
 theorem reference_lower_bound_sound {T : Task} {m : EvaluationManifest}
     {c : CaseSpec} {r : ReferenceExecution} {bound : Nat}
     (hRef : FaithfulReference T m c r)
     (hBound : c.referenceLowerBound T m.referenceClockModel = some bound) :
     T.referenceValid r.input r.reply = true ∧ bound ≤ r.actualDuration := by
-  simp only [CaseSpec.referenceLowerBound, hRef.recorded] at hBound
+  obtain ⟨runs, hRecorded, hMem⟩ := hRef.recorded
+  simp only [CaseSpec.referenceLowerBound, hRecorded] at hBound
   split at hBound
   · rename_i hgood
-    cases hBound
-    refine ⟨hRef.input ▸ hgood.2.2, ?_⟩
+    refine ⟨hRef.input ▸ hgood.2, ?_⟩
     obtain ⟨hstart, _, hend⟩ := hRef.readingsInsideCall
-    have hL := ClockModel.lowerBound_sound hRef.clockBounded
+    have hL := min_lower_bound_sound hBound hMem (ClockModel.lowerBound_sound hRef.clockBounded)
     unfold ReferenceExecution.actualDuration
     omega
   · cases hBound
@@ -418,6 +491,101 @@ theorem verified_archive_timing_guarantee [LE α] (noPay : α) (hFloor : ∀ x, 
     simpa [verifiedArchivePayout, payout, h] using
       timing_guarantee noPay hFloor hMono (hAuth b h) hRefs
 
+/-! ## Reference Runs Added After the Trials -/
+
+/-- `c'` records the same case as `c`: either the same reference record, or a non-empty measured
+record with extra runs appended. -/
+def CaseSpec.Extends (c c' : CaseSpec) : Prop :=
+  c'.nonce = c.nonce ∧
+    (c'.reference = c.reference ∨
+      ∃ runs extra reply, runs ≠ [] ∧ c.reference = .measured runs reply ∧
+        c'.reference = .measured (runs ++ extra) reply)
+
+private theorem pointwise_upperBounds_refl (xs : List CandidateResult) :
+    Pointwise CandidateResult.UpperBounds xs xs := by
+  induction xs with
+  | nil => exact .nil
+  | cons _ _ ih => exact .cons ⟨rfl, rfl, rfl, Nat.le_refl _⟩ ih
+
+private theorem extended_case_bound {T : Task} {clock : ClockModel} {c c' : CaseSpec} {b' : Nat}
+    (hExt : c.Extends c') (h : c'.referenceLowerBound T clock = some b') :
+    ∃ b, c.referenceLowerBound T clock = some b ∧ b' ≤ b := by
+  obtain ⟨hNonce, hSame | ⟨runs, extra, reply, hNonempty, hOld, hNew⟩⟩ := hExt
+  · unfold CaseSpec.referenceLowerBound at h ⊢
+    rw [hSame, hNonce] at h
+    exact ⟨b', h, Nat.le_refl _⟩
+  · simp only [CaseSpec.referenceLowerBound, hNew, hNonce] at h
+    simp only [CaseSpec.referenceLowerBound, hOld]
+    split at h
+    · rename_i hgood
+      simp only [hgood, and_self, ↓reduceIte]
+      exact referenceRunsLowerBound_append hNonempty h
+    · cases h
+
+private theorem extended_reference_bounds {T : Task} {clock : ClockModel} {cs cs' : List CaseSpec}
+    {bs' : List Nat} (hExt : Pointwise CaseSpec.Extends cs cs')
+    (h : cs'.mapM (CaseSpec.referenceLowerBound T clock) = some bs') :
+    ∃ bs, cs.mapM (CaseSpec.referenceLowerBound T clock) = some bs ∧ Pointwise (· ≤ ·) bs' bs := by
+  induction hExt generalizing bs' with
+  | nil => cases h; exact ⟨[], rfl, .nil⟩
+  | cons hHead _ ih =>
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨b', hb', rest', hrest', rfl⟩ := h
+    obtain ⟨b, hb, hle⟩ := extended_case_bound hHead hb'
+    obtain ⟨rest, hrest, hles⟩ := ih hrest'
+    exact ⟨b :: rest, by simp [List.mapM_cons, hb, hrest], .cons hle hles⟩
+
+private theorem extends_facts {cs cs' : List CaseSpec} (hExt : Pointwise CaseSpec.Extends cs cs') :
+    cs.map CaseSpec.nonce = cs'.map CaseSpec.nonce ∧ (cs' ≠ [] → cs ≠ []) ∧
+    ∀ mode : ReferenceMode, cs'.all (fun c => mode.allows c.reference) = true →
+      cs.all (fun c => mode.allows c.reference) = true := by
+  induction hExt with
+  | nil => simp
+  | cons hHead _ ih =>
+    obtain ⟨hNonce, hRef⟩ := hHead
+    refine ⟨by simp [hNonce, ih.1], by simp, fun mode => ?_⟩
+    simp only [List.all_cons, Bool.and_eq_true]
+    rintro ⟨hc, hcs⟩
+    refine ⟨?_, ih.2.2 mode hcs⟩
+    rcases hRef with hSame | ⟨runs, extra, reply, -, hOld, hNew⟩
+    · rw [← hSame]; exact hc
+    · rw [hNew] at hc
+      rw [hOld]
+      cases mode <;> simp_all [ReferenceMode.allows]
+
+/-- **Reference runs added after the trials can only lower the payout.** Evaluating the same trial
+logs against a manifest whose cases carry extra reference runs never pays more than evaluating them
+against the original manifest. -/
+theorem extra_reference_runs_only_lower [LE α] (noPay : α) (hFloor : ∀ x, noPay ≤ x)
+    {E : Evaluator α} {m : EvaluationManifest} {cases' : List CaseSpec} (logs : List (List Event))
+    (hMono : IsMonotone (E.score m.policy)) (hExt : Pointwise CaseSpec.Extends m.cases cases') :
+    payout noPay E { m with cases := cases' } ⟨{ m with cases := cases' }, logs⟩ ≤
+      payout noPay E m ⟨m, logs⟩ := by
+  cases h : evaluate E { m with cases := cases' } ⟨{ m with cases := cases' }, logs⟩ with
+  | none => simpa [payout, h] using hFloor _
+  | some v =>
+    obtain ⟨⟨-, hTask, hChecker, hRule, hMode, hAllows, hNonempty⟩, bs', cands, hRef, hCand, rfl⟩ :=
+      evaluate_destructure h
+    obtain ⟨hNonces, hNe, hAll⟩ := extends_facts hExt
+    obtain ⟨bs, hRef₀, hLe⟩ := extended_reference_bounds hExt hRef
+    have hBindings : m.trialBindings =
+        ({ m with cases := cases' } : EvaluationManifest).trialBindings := by
+      have := congrArg (List.map fun n => (⟨n, m.candidateArtifact, m.candidateClock⟩ : TrialBinding))
+        hNonces
+      simpa [EvaluationManifest.trialBindings, List.map_map, Function.comp_def] using this
+    have hTask₀ : m.policy.taskId = E.taskId := hTask
+    have hChecker₀ : m.checkerVersion = E.checkerVersion := hChecker
+    have hRule₀ : m.ruleId = E.ruleId := hRule
+    have hMode₀ : m.referenceMode = E.referenceMode := hMode
+    have hAll₀ := hAll _ hAllows
+    have hNe₀ := hNe hNonempty
+    have hCand₀ : checkAllTrials E.task m.policy m.trialBindings logs = some cands := by
+      rw [hBindings]; exact hCand
+    have hEval : evaluate E m ⟨m, logs⟩ = some (E.score m.policy bs cands) := by
+      simp [evaluate, guard, hTask₀, hChecker₀, hRule₀, hMode₀, hAll₀, hNe₀, hRef₀, hCand₀]
+    simpa [payout, h, hEval] using hMono hLe (pointwise_upperBounds_refl cands)
+
 /-! ## Security Sanity Checks -/
 
 /-- Self-reported timings or arbitrary diagnostics emitted by isolated workers are invisible to
@@ -440,6 +608,9 @@ theorem outer_readings_cannot_lower_bound_reference (startReading stopReading cr
 #print axioms binds_evaluation_plan
 #print axioms binds_reference_mode
 #print axioms ClockSample.WithinBound.interval
+#print axioms min_lower_bound_sound
+#print axioms referenceRunsLowerBound_append
+#print axioms extra_reference_runs_only_lower
 #print axioms reference_lower_bound_sound
 #print axioms committed_score_sound
 #print axioms deadline_pass_sound

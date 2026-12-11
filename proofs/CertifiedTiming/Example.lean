@@ -59,7 +59,7 @@ private def makeManifest (refTicks : Nat) : EvaluationManifest where
   candidateClock := [21]
   referenceClock := [22]
   referenceClockModel := ⟨0, 0⟩
-  cases := [⟨[1], .measured 0 refTicks replyA⟩, ⟨[2], .measured 0 refTicks replyB⟩]
+  cases := [⟨[1], .measured [⟨0, refTicks⟩] replyA⟩, ⟨[2], .measured [⟨0, refTicks⟩] replyB⟩]
 
 private def committedPlan := makeManifest 3000000
 
@@ -94,9 +94,9 @@ private def expectedActuals (a b : Nat) : List CandidateResult :=
 private theorem faithful_clean_refs :
     Pointwise (FaithfulReference graphIsoTask committedPlan) committedPlan.cases cleanRefs := by
   apply Pointwise.cons
-  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide)
+  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide) | exact ⟨_, rfl, .head _⟩
   apply Pointwise.cons
-  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide)
+  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide) | exact ⟨_, rfl, .head _⟩
   exact .nil
 
 private theorem realize_candidate_runs (a b : Nat) (diagA diagB : Bytes) :
@@ -218,10 +218,17 @@ example : evaluate deadlineEvaluator publishedPlan ⟨publishedPlan, (makeBundle
     evaluate evaluator mismatchedModePlan ⟨mismatchedModePlan, validLogs⟩ = none := by decide +kernel
 
 -- Reversed reference clocks and wrong reference replies are rejected; 2g is subtracted conservatively.
-example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured 99 10 replyA⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured 0 10 replyB⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured 10 20 replyA⟩ = some 0 ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured 10 23 replyA⟩ = some 3 := by decide +kernel
+example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured [⟨99, 10⟩] replyA⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured [⟨0, 10⟩] replyB⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 20⟩] replyA⟩ = some 0 ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 23⟩] replyA⟩ = some 3 := by decide +kernel
+
+-- Several reference runs certify the minimum of their bounds. No run, or one reversed run, certifies
+-- nothing.
+example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 23⟩, ⟨30, 41⟩, ⟨50, 70⟩] replyA⟩ = some 1 ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [] replyA⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 23⟩, ⟨41, 30⟩] replyA⟩ = none := by
+  decide +kernel
 
 -- Interval clock model at 1000 ppm with 5 ticks of granularity: a measured 1,001,010 ticks certifies
 -- a reference of at least 1,000,000, and a measured 998,990 ticks a candidate of at most 1,000,000.

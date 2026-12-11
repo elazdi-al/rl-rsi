@@ -2,7 +2,7 @@
 
 A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, `cases()`, `prepare(lib, case)`, `run(lib, state)`,
 and exactly one rule: SPEEDUP_TARGET (geometric-mean speedup, an integer, decimal or "P/Q" string) or DEADLINE_NS
-(every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (3),
+(every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (2),
 READY_TIMEOUT_MS (120000), REPLY_TIMEOUT_MS (60000, or the deadline plus one second), REVEAL_TIMEOUT_MS (60000),
 MAX_REVEAL_BYTES (64 MiB), `warmup()`, and two correctness hooks:
 
@@ -15,10 +15,14 @@ candidate bytes with a safe decoder (no pickle, no eval).
 Modes:
   --reference <spec.py> <app_dir> <logs_dir> <verifier_bin> <manager_fields_json>
       Runs before any candidate code is imported. Times the reference region (payload bytes in, encoded
-      output bytes out) on batches of distinct cases with a clock that does not count suspend, stores
-      `case-<i>.json` and `reference-<i>.bin` in the root-only log directory, and emits `{plan, workerInit}`.
-      `workerInit` holds no case payload. `manager_fields_json` holds the plan fields the manager decides
-      (clock identities, clock model, resource envelope).
+      output bytes out) REFERENCE_REPEATS times on each batch of distinct cases with a clock that does not
+      count suspend, stores `case-<i>.json` and `reference-<i>.bin` in the root-only log directory, and emits
+      `{plan, workerInit}`. `workerInit` holds no case payload. `manager_fields_json` holds the plan fields
+      the manager decides (clock identities, clock model, resource envelope).
+
+  --post <spec.py> <logs_dir> <case_count>
+      Runs after the candidate trials. Times the reference region once more on each stored batch and emits
+      the readings. The certified reference bound is the minimum over all runs, so these can only lower it.
 
   --worker <app_dir>
       Runs unprivileged and sandboxed. Imports the candidate, warms up, writes `ready\\n`, waits for the
@@ -90,6 +94,26 @@ def run_region(spec, lib, payload: bytes) -> bytes:
     return pack([bytes(encode(spec.run(lib, spec.prepare(lib, case)))) for case in json.loads(payload)])
 
 
+def load_reference(spec):
+    ref_lib = importlib.import_module(spec.REFERENCE_MODULE)
+    warmup_case = spec.warmup() if hasattr(spec, "warmup") else None
+    if warmup_case is not None:
+        run_region(spec, ref_lib, json.dumps([warmup_case]).encode())
+    return ref_lib, warmup_case
+
+
+def time_reference(spec, ref_lib, payload: bytes) -> tuple[dict, bytes]:
+    gc.collect()
+    gc.disable()
+    try:
+        t0 = time.clock_gettime_ns(REFERENCE_CLOCK)
+        frame = run_region(spec, ref_lib, payload)
+        t1 = time.clock_gettime_ns(REFERENCE_CLOCK)
+    finally:
+        gc.enable()
+    return dict(startReading=t0, endReading=t1), frame
+
+
 def hash_candidate_artifact(app_dir: Path, module_name: str) -> str:
     h = hashlib.sha256()
     paths = sorted([*app_dir.glob(module_name + ".py"), *app_dir.joinpath(module_name).rglob("*")])
@@ -114,10 +138,7 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
     deadline_ns = int(spec.DEADLINE_NS) if has_deadline else 0
     artifact = hash_candidate_artifact(app_dir, spec.CANDIDATE_MODULE)
 
-    ref_lib = importlib.import_module(spec.REFERENCE_MODULE)
-    warmup_case = spec.warmup() if hasattr(spec, "warmup") else None
-    if warmup_case is not None:
-        run_region(spec, ref_lib, json.dumps([warmup_case]).encode())
+    ref_lib, warmup_case = load_reference(spec)
 
     raw_cases = list(spec.cases())
     batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
@@ -133,30 +154,17 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
             raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
         payload = json.dumps(batch, separators=(",", ":")).encode()
 
-        # Keep the fastest of REFERENCE_REPEATS clean runs: each is a genuine pre-candidate call, and the
-        # minimum only lowers L, so host noise during reference timing cannot inflate the speedup.
-        start_ns, end_ns, best_frame = 0, 1 << 62, None
-        for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 3)))):
-            gc.collect()
-            gc.disable()
-            try:
-                t0 = time.clock_gettime_ns(REFERENCE_CLOCK)
-                frame = run_region(spec, ref_lib, payload)
-                t1 = time.clock_gettime_ns(REFERENCE_CLOCK)
-            finally:
-                gc.enable()
-            if t1 - t0 < end_ns - start_ns:
-                start_ns, end_ns, best_frame = t0, t1, frame
-
+        # Every run is recorded and the verifier takes the minimum bound, so host noise during reference
+        # timing cannot inflate the speedup. The first run's output is the stored reference output.
+        timed = [time_reference(spec, ref_lib, payload) for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 2))))]
         (logs_dir / f"case-{index}.json").write_bytes(payload)
-        (logs_dir / f"reference-{index}.bin").write_bytes(best_frame)
+        (logs_dir / f"reference-{index}.bin").write_bytes(timed[0][1])
         cases.append(
             dict(
                 nonce=secrets.token_hex(16),
                 input=sha256_hex(payload),
-                referenceDigest=sha256_hex(best_frame),
-                referenceStartNs=start_ns,
-                referenceEndNs=end_ns,
+                referenceDigest=sha256_hex(timed[0][1]),
+                referenceRuns=[run for run, _ in timed],
             )
         )
 
@@ -181,6 +189,17 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_
     )
     worker_init = json.dumps(dict(spec=spec_source, warmup=warmup_case), separators=(",", ":"))
     write_all(out, json.dumps(dict(plan=plan, workerInit=worker_init)).encode())
+
+
+def run_post(spec_path: str, logs_dir_str: str, case_count: str) -> None:
+    out = claim_stdout()
+    spec = load_spec(Path(spec_path).read_text())
+    ref_lib, _ = load_reference(spec)
+    runs = [
+        [time_reference(spec, ref_lib, Path(logs_dir_str, f"case-{index}.json").read_bytes())[0]]
+        for index in range(int(case_count))
+    ]
+    write_all(out, json.dumps(runs).encode())
 
 
 def run_worker(app_dir_str: str) -> None:
@@ -241,6 +260,8 @@ if __name__ == "__main__":
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     if mode == "--reference" and len(args) == 5:
         run_reference(*args)
+    elif mode == "--post" and len(args) == 3:
+        run_post(*args)
     elif mode == "--worker" and len(args) == 1:
         run_worker(*args)
     elif mode == "--check" and len(args) >= 2:

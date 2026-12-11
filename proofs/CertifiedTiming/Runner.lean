@@ -11,6 +11,8 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
    Without isolation the run continues for development and the archive pays 0.
 2. **Reference phase.** The trusted driver times the reference before any candidate code is
    imported and stores each case payload and reference output in the root-only log directory.
+   After the candidate phase it times the reference once more per case. The certified reference
+   bound is the minimum over all runs.
 3. **Candidate phase.** One fresh sandboxed worker per case, stepped by the proved `nextCommand` /
    `runProtocol` state machine. The case is disclosed strictly after the start reading, the reply
    inside the clock is the SHA-256 commitment to the output, and the output itself is revealed
@@ -149,6 +151,19 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
     { commitment := if isCommitment commitment then commitment else "", reveal,
       accept := false, referenceAccept := false })
 
+/-- Times the reference region once more per case, after the candidate trials. A failed post-pass
+records no run, which `verifyRun` pays 0. -/
+def runPostPass (cfg : RunConfig) (plan : EvaluationPlan) : IO (List (List ReferenceRun)) := do
+  let out ← IO.Process.output {
+    cmd := cfg.python
+    args := #["-I", cfg.driverPath, "--post", cfg.specPath, cfg.logsDir, toString plan.cases.length]
+  }
+  match if out.exitCode == 0 then decodeJson out.stdout (List (List ReferenceRun)) else none with
+  | some runs => return runs
+  | none =>
+    IO.eprintln s!"certified timing verifier: reference post-pass failed, payout withheld:\n{out.stderr}"
+    return []
+
 /-- Asks the trusted checker for its verdict on every revealed output. A case with no complete
 reveal is passed as `-` and rejected. If the checker fails, every case is rejected. -/
 def runChecker (cfg : RunConfig) (pending : List Verdict) : IO (List Verdict) := do
@@ -178,7 +193,8 @@ private def formatFixed (x : Float) (decimals : Nat) : String :=
 isolation the score is printed as uncertified: `uncertified` is what the same archive would pay had
 the platform isolated the worker, shown for development only. -/
 def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
-    (verdicts : List Verdict) (isolation : String) (reward uncertified : Nat) : IO Unit := do
+    (post : List (List ReferenceRun)) (verdicts : List Verdict) (isolation : String)
+    (reward uncertified : Nat) : IO Unit := do
   IO.println "\n=== Certified Timing Report ==="
   let mut logSum : Float := 0.0
   let mut measured : Nat := 0
@@ -188,7 +204,7 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
       | some v => if v.accept then "accept" else if v.reveal == "ok" then "reject" else s!"reject (reveal {v.reveal})"
       | none => "reject"
     let readings := evs.filterMap parseReadingLine
-    let refLower := plan.clock.lowerBound (tc.referenceEndNs - tc.referenceStartNs)
+    let refLower := (referenceRunsLowerBound plan.clock (tc.referenceRuns ++ (post[idx]?).getD [])).getD 0
     match readings, evs.getLast? with
     | [r0, r1], some "done" =>
       if refLower > 0 && r0 ≤ r1 then
@@ -270,6 +286,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     pending := pending ++ [verdict]
     index := index + 1
 
+  let postReference ← runPostPass cfg plan
   let verdicts ← runChecker cfg pending
 
   let vetoPassed ←
@@ -281,13 +298,13 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
       pure (rc == 0)
 
   let archive : RunArchive := {
-    plan, isolation, trialEvents, verdicts
+    plan, isolation, trialEvents, postReference, verdicts
     vetoTestsPassed := vetoPassed
   }
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "run-archive.json") (toJson archive).compress
 
   let reward := verifyRun plan archive
-  printReport plan trialEvents verdicts isolation reward (verifyRun plan { archive with isolation := "ok" })
+  printReport plan trialEvents postReference verdicts isolation reward (verifyRun plan { archive with isolation := "ok" })
   return if reward == 1 then 0 else 1
 
 end CertifiedTiming.Runner
