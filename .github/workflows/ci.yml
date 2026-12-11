@@ -17,7 +17,10 @@ jobs:
         run: |
           set -o pipefail
           lake build 2>&1 | tee "$RUNNER_TEMP/proofs.log"
-          grep 'verifier_sound.*axioms' "$RUNNER_TEMP/proofs.log"
+          for theorem in verifier_sound unisolated_pays_zero deadline_archive_sound post_pass_only_lowers \
+              changed_environment_pays_zero certifiedSpeedupMilli_sound; do
+            grep "\.$theorem'.*axioms" "$RUNNER_TEMP/proofs.log"
+          done
           ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"
       - name: Validate 50-task benchmark bank
         run: python3 benchmarks/validate.py
