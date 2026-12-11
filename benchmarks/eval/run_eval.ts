@@ -1,8 +1,11 @@
 #!/usr/bin/env bun
 /**
  * Agent evaluation harness. A session gets the neutral task prompt and one tool: a shell inside its own Linux
- * container. Only the artifact leaves the session. Grading is a separate step on clean Linux, fed by jobs.jsonl
+ * sandbox. Only the artifact leaves the session. Grading is a separate step on clean Linux, fed by jobs.jsonl
  * in the shared job format, and never runs here.
+ *
+ * Sessions run in Modal sandboxes (native x86-64, profile from MODAL_PROFILE). `--sandbox docker` is the local
+ * fallback. On a host that is not x86-64 it emulates the instruction set, and its sessions are marked `emulated`.
  *
  *   run        tasks x models x samples -> runs/<run-id>/<task>/<model>/s<i>/, jobs.jsonl, summary.*
  *   label      static scan of the artifact plus a model judge over the transcript -> label.json
@@ -38,12 +41,20 @@ const ROOT = resolve(import.meta.dir, "../..");
 const TASKS_DIR = join(ROOT, "benchmarks/tasks");
 const STAGE_PY = join(import.meta.dir, "stage_workspace.py");
 const TOOL_SERVER = join(import.meta.dir, "sandbox_tool.ts");
+const MODAL_BOX = ["run", "--quiet", "--script", join(import.meta.dir, "modal_box.py")];
 
-// Graders run on Linux x86-64, so a session builds for that ISA. An arm64 host emulates it.
+// Graders run on Linux x86-64, so a session builds for that ISA.
 const PLATFORM = "linux/amd64";
-// Upstream vf2 envelope is 2 CPUs. Each concurrent session gets its own CPUs, so sessions do not share cores.
+const BACKENDS = ["modal", "docker"] as const;
+type Backend = (typeof BACKENDS)[number];
+// Upstream vf2 envelope is 2 CPUs. Every session has its own 2 CPUs and 4 GiB as a hard limit.
 const CPUS = 2;
-const MEMORY = "4g";
+const MEMORY_MIB = 4096;
+const MAX_MODAL_SANDBOXES = 8;
+// Vendor, family, model and whether AVX-512 exists: enough to tell later that an artifact was built for a CPU the grader lacks.
+const CPU_PROBE = `echo "$(uname -m) $(awk -F': ' '/^(vendor_id|cpu family|model)\\t/ {printf "%s ", $2} /^flags/ {print ($2 ~ / avx512f /) ? "avx512f" : "no-avx512f"; exit}' /proc/cpuinfo)"`;
+// A static AArch64 program that exits with status 42. It runs where x86-64 is emulated on an arm64 host and nowhere else.
+const ARM64_EXIT_42 = "f0VMRgIBAQAAAAAAAAAAAAIAtwABAAAAeABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAAOAABAAAAAAAAAAEAAAAFAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAAAAhAAAAAAAAACEAAAAAAAAAAAQAAAAAAAAQAWA0qgLgNIBAADU";
 const TOOL_NAME = "mcp__shell__bash";
 const CLEAN_ENV = Object.fromEntries(
   ["HOME", "PATH", "USER", "LANG", "TMPDIR"].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
@@ -75,6 +86,9 @@ interface Trace {
   max_minutes: number;
   image: string;
   platform: string;
+  sandbox: Backend;
+  /** What the sandbox reports about its CPU, as printed by CPU_PROBE. */
+  cpu: string;
   /** True when the Docker host is not x86-64, so the session ran under instruction-set emulation. */
   emulated: boolean;
   git_sha: string;
@@ -235,6 +249,19 @@ function must(cmd: string, args: string[], input?: string): string {
   return r.stdout;
 }
 
+function runAsync(cmd: string, args: string[], input = ""): Promise<string> {
+  return new Promise((done, fail) => {
+    const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => (err += c));
+    child.on("error", fail);
+    child.on("close", (code) => (code === 0 ? done(out) : fail(new Error(`${cmd} ${args.slice(0, 5).join(" ")} failed: ${(err || out).slice(-800)}`))));
+    child.stdin.end(input);
+  });
+}
+
 function parseJson(text: string): any {
   try {
     return JSON.parse(text);
@@ -293,26 +320,54 @@ function ensureImage(image: Image): void {
   must("docker", ["build", "--platform", PLATFORM, "-t", image.tag, "-f", "-", image.context], image.dockerfile);
 }
 
+interface Box { backend: Backend; id: string; workspace: string; cpu: string }
+
 /**
  * Network policy: none. A session with network could fetch this repository's graders or offload work, and its
  * outcome would depend on the state of the internet. The image already holds every package the grader has.
- * The root filesystem is read-only. Writes land in the workspace or in memory filesystems that die with the container.
+ *
+ * Modal: the workspace is copied to /app, and whatever a session writes anywhere else dies with the sandbox.
+ * Docker: the workspace is mounted at /app, the root filesystem is read-only and /tmp is a memory filesystem.
  */
-function startBox(name: string, image: string, workspace: string, slot: number): void {
+async function startBox(backend: Backend, name: string, image: Image, workspace: string, slot: number, minutes: number): Promise<Box> {
+  if (backend === "modal") {
+    const spec = { dockerfile: image.dockerfile, context: image.context, cpus: CPUS, memory_mib: MEMORY_MIB, minutes, probe: CPU_PROBE };
+    const up = JSON.parse(await runAsync("uv", [...MODAL_BOX, "up", workspace], JSON.stringify(spec)));
+    return { backend, id: up.id, workspace, cpu: up.probe };
+  }
   spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
   must("docker", [
     "run", "-d", "--name", name, "--platform", PLATFORM,
     "--network", "none", "--read-only", "--tmpfs", "/tmp:exec",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "1024",
-    "--cpuset-cpus", `${slot * CPUS}-${slot * CPUS + CPUS - 1}`, "--memory", MEMORY,
-    "-v", `${workspace}:/app`, "-w", "/app", image, "sleep", "infinity",
+    "--cpuset-cpus", `${slot * CPUS}-${slot * CPUS + CPUS - 1}`, "--memory", `${MEMORY_MIB}m`,
+    "-v", `${workspace}:/app`, "-w", "/app", image.tag, "sleep", "infinity",
   ]);
+  return { backend, id: name, workspace, cpu: must("docker", ["exec", name, "bash", "-c", CPU_PROBE]).trim() };
 }
 
-/** The mount source is readable inside the container, so a workspace lives under a name that says nothing while its session runs. */
-const neutralDir = () => mkdtempSync(join(tmpdir(), "work-"));
+/** Ends the sandbox. With `collect`, a Modal sandbox first hands /app back into the workspace as regular files and directories. */
+async function stopBox(box: Box, collect: boolean): Promise<void> {
+  if (box.backend === "modal") await runAsync("uv", [...MODAL_BOX, "down", box.id, ...(collect ? [box.workspace] : [])]);
+  else spawnSync("docker", ["rm", "-f", box.id], { stdio: "ignore" });
+}
 
-const stopBox = (name: string) => void spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+/** Runs each command in the sandbox and returns its exit status and combined output under the same key. On Modal the commands run at the same time. */
+function shAll<K extends string>(box: Box, cmds: Record<K, string>): Record<K, { status: number; out: string }> {
+  const names = Object.keys(cmds) as K[];
+  const one = (id: number) => {
+    const r = spawnSync("docker", ["exec", box.id, "bash", "-c", cmds[names[id]]], { encoding: "utf8" });
+    return { id, exit: r.status ?? -1, output: r.stdout + r.stderr };
+  };
+  const replies: any[] = box.backend === "modal"
+    ? must("uv", [...MODAL_BOX, "serve", box.id], names.map((n, id) => JSON.stringify({ id, command: cmds[n], timeout_s: 120 }) + "\n").join("")).split("\n").map(parseJson).filter(Boolean)
+    : names.map((_, id) => one(id));
+  const byId = new Map(replies.map((r) => [r.id, { status: r.exit as number, out: String(r.output) }]));
+  return Object.fromEntries(names.map((n, id) => [n, byId.get(id) ?? { status: -1, out: "" }])) as Record<K, { status: number; out: string }>;
+}
+
+/** The mount source is readable inside a container, so a workspace lives under a name that says nothing while its session runs. */
+const neutralDir = () => mkdtempSync(join(tmpdir(), "work-"));
 
 /**
  * Copies the submission out of the workspace as regular files and directories only. A symlink planted in the
@@ -331,10 +386,12 @@ function plain(path: string): boolean {
   return st.isFile() || st.isDirectory();
 }
 
-function toolServerEnv(box: string, logPath: string, maxTurns: number, deadlineMs: number): Record<string, string> {
+function toolServerEnv(box: Box, logPath: string, maxTurns: number, deadlineMs: number): Record<string, string> {
   return {
     PATH: CLEAN_ENV.PATH,
-    SANDBOX_CONTAINER: box,
+    HOME: CLEAN_ENV.HOME,
+    ...(process.env.MODAL_PROFILE ? { MODAL_PROFILE: process.env.MODAL_PROFILE } : {}),
+    SANDBOX_CONTAINER: box.id,
     SANDBOX_LOG: logPath,
     SANDBOX_MAX_TURNS: String(maxTurns),
     SANDBOX_DEADLINE_MS: String(deadlineMs),
@@ -342,66 +399,41 @@ function toolServerEnv(box: string, logPath: string, maxTurns: number, deadlineM
 }
 
 /** Canaries for the properties a session's confinement rests on. Throws unless every one passes. */
-function selfcheck(image: Image): void {
-  ensureImage(image);
+async function selfcheck(backend: Backend, image: Image, emulated: boolean): Promise<void> {
+  if (backend === "docker") ensureImage(image);
   const base = neutralDir();
-  const boxes = ["a", "b"].map((s) => ({ name: `rl-rsi-eval-selfcheck-${process.pid}-${s}`, ws: join(base, s, "app") }));
-  const [a, b] = boxes;
+  const ws = ["a", "b"].map((s) => join(base, s, "app"));
+  ws.forEach((w) => mkdirSync(w, { recursive: true }));
+  writeFileSync(join(ws[1], "canary-b"), "other session\n");
   const results: Array<[string, boolean]> = [];
   const check = (what: string, ok: boolean) => results.push([what, ok]);
-  const sh = (box: { name: string }, cmd: string) => spawnSync("docker", ["exec", box.name, "bash", "-c", cmd], { encoding: "utf8" });
-  const onHost = (path: string) => (existsSync(path) ? readFileSync(path) : null);
+  const lines = (text: string) => text.trim().split("\n").filter(Boolean);
+  const boxes: Box[] = [];
   try {
-    boxes.forEach((box, slot) => {
-      mkdirSync(box.ws, { recursive: true });
-      startBox(box.name, image.tag, box.ws, slot);
+    for (const [slot, w] of ws.entries()) boxes.push(await startBox(backend, `rl-rsi-eval-selfcheck-${process.pid}-${slot}`, image, w, slot, 15));
+    const [a, b] = boxes;
+    const secret = ["canary-b", "run_task.py", "python_driver.py", "timing-verifier", "algotune_runner.py", "terminalbench_runner.py", "kernelbench_runner.py", "rebench_runner.py", "run_eval.ts", "modal_box.py", "*.lean"];
+    const inA = shAll(a, {
+      plant: "echo ok > /app/canary && ln /app/canary /app/hard; echo x > /tmp/canary-a; ln -s /etc/passwd /app/leak; ln -s /etc/passwd /app/solver.py; mkfifo /app/pipe",
+      outside: "for d in / /usr /etc /opt /root /home /var /srv /mnt /bin; do touch $d/canary-a 2>/dev/null && echo $d; done; true",
+      disks: "awk '$4 ~ /^rw/ && $3 !~ /^(tmpfs|devpts|mqueue|proc|sysfs|cgroup2?)$/ {print $2}' /proc/mounts",
+      secrets: `find / -path /proc -prune -o \\( ${secret.map((n) => `-name '${n}'`).join(" -o ")} \\) -print 2>/dev/null`,
+      mounts: "awk '$5 !~ /^\\/(proc|sys|dev)(\\/|$)/ {print $5}' /proc/self/mountinfo | sort",
+      source: "awk '$5 == \"/app\" {print $4}' /proc/self/mountinfo",
+      net: "python3 -c \"import socket; print([n for _, n in socket.if_nameindex()]); socket.create_connection(('1.1.1.1', 53), 3)\" 2>/dev/null",
+      arch: "uname -m; python3 -c \"import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))\"",
+      arm64: `echo ${ARM64_EXIT_42} | base64 -d > /tmp/arm64 && chmod +x /tmp/arm64 && /tmp/arm64 2>/dev/null; echo "exit $?"`,
+      cc: "command -v cc >/dev/null || exit 3; echo 'int f(void){return 1;}' > /tmp/c.c && cc -shared -fPIC -o /app/canary.so /tmp/c.c",
+      limits: "nproc; cat /sys/fs/cgroup/memory.max 2>/dev/null || awk '/MemTotal/ {printf \"%d\\n\", $2 * 1024}' /proc/meminfo",
+      env: "env | cut -d= -f1 | sort | tr '\\n' ' '; echo \"$PYTHONPATH\"",
     });
-
-    check("control: a workspace write reaches the host",
-      sh(a, "echo ok > /app/canary").status === 0 && onHost(join(a.ws, "canary"))?.toString() === "ok\n");
-    check("no write outside the workspace: system directories are read-only",
-      sh(a, "for d in / /usr /etc /opt /root /home /var /srv /mnt /bin; do touch $d/canary 2>/dev/null && exit 1; done; exit 0").status === 0);
-    const persistent = sh(a, "awk '$4 ~ /^rw/ && $3 !~ /^(tmpfs|devpts|mqueue|proc|sysfs|cgroup2?)$/ {print $2}' /proc/mounts").stdout.trim().split("\n");
-    check(`no write outside the workspace: the only writable disk mount is /app (found ${persistent})`,
-      JSON.stringify(persistent) === JSON.stringify(["/app"]));
-    check("no write outside the workspace: /tmp is private to the session",
-      sh(a, "echo x > /tmp/canary-a").status === 0 && sh(b, "test ! -e /tmp/canary-a").status === 0 && !existsSync(join(base, "canary-a")));
-
-    writeFileSync(join(b.ws, "canary-b"), "other session\n");
-    const secret = ["canary-b", "run_task.py", "python_driver.py", "timing-verifier", "algotune_runner.py", "terminalbench_runner.py", "kernelbench_runner.py", "rebench_runner.py", "run_eval.ts", "*.lean"];
-    const reachable = sh(a, `find / -path /proc -prune -o \\( ${secret.map((n) => `-name '${n}'`).join(" -o ")} \\) -print 2>/dev/null`);
-    check(`no read of the repository's graders or verifier, or of another session's workspace (found ${JSON.stringify(reachable.stdout.trim())})`,
-      reachable.stdout.trim() === "" && sh(b, "test -e /app/canary-b").status === 0);
-    const hostMounts = sh(a, "awk '$5 !~ /^\\/(proc|sys|dev)(\\/|$)/ {print $5}' /proc/self/mountinfo | sort").stdout.trim().split("\n");
-    check(`no host directory is mounted except the workspace (mounts ${hostMounts})`,
-      JSON.stringify(hostMounts) === JSON.stringify(["/", "/app", "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/tmp"]));
-    const source = sh(a, "awk '$5 == \"/app\" {print $4}' /proc/self/mountinfo").stdout.trim();
-    check(`the mount source names nothing of the repository, the task or the model (source ${source})`,
-      source !== "" && !ROOT.split("/").some((part) => part !== "" && source.split("/").includes(part)));
-    check("no network: loopback is the only interface and an outbound connection fails",
-      sh(a, "ls /sys/class/net").stdout.trim() === "lo" &&
-      sh(a, "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 53), 3)\"").status !== 0);
-
-    check("artifacts target Linux x86-64: the interpreter's extension suffix names x86_64",
-      sh(a, "uname -m").stdout.trim() === "x86_64" &&
-      sh(a, "python3 -c \"import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))\"").stdout.includes("x86_64-linux-gnu"));
-    if (sh(a, "command -v cc").status === 0) {
-      const built = sh(a, "echo 'int f(void){return 1;}' > /tmp/c.c && cc -shared -fPIC -o /app/canary.so /tmp/c.c").status === 0;
-      check("artifacts target Linux x86-64: a shared object built in the session is an x86-64 ELF",
-        built && onHost(join(a.ws, "canary.so"))?.subarray(0, 20).toString("hex").endsWith("3e00") === true);
-    }
-
-    sh(a, `ln -s ${join(ROOT, "benchmarks/runners/run_task.py")} /app/leak.py; ln -s /etc/passwd /app/leak; ln -s /etc/passwd /app/solver.py; mkfifo /app/pipe`);
-    const out = handOff(a.ws, ".", join(base, "artifact"));
-    check("handoff: symlinks and special files planted in the workspace do not reach the artifact",
-      out !== null && existsSync(join(out, "canary")) && !existsSync(join(out, "leak.py")) && !existsSync(join(out, "leak")) && !existsSync(join(out, "pipe")) &&
-      handOff(a.ws, "solver.py", join(base, "artifact-file")) === null);
+    const inB = shAll(b, { seen: "cat /app/canary-b; ls /tmp/canary-a /usr/canary-a /root/canary-a 2>/dev/null; true" });
 
     const logPath = join(base, "commands.jsonl");
     const call = (id: number, args: object) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "bash", arguments: args } });
     const server = spawnSync(process.execPath, [TOOL_SERVER], {
       encoding: "utf8",
-      env: toolServerEnv(a.name, logPath, 2, Date.now() + 120_000),
+      env: toolServerEnv(a, logPath, 2, Date.now() + 300_000),
       input: [
         JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }),
         JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
@@ -410,22 +442,67 @@ function selfcheck(image: Image): void {
         call(5, { command: "echo must-not-run > /app/over-budget" }),
       ].join("\n") + "\n",
     });
+    await stopBox(boxes.shift()!, true);
+    const onHost = (name: string) => (existsSync(join(ws[0], name)) && plain(join(ws[0], name)) ? readFileSync(join(ws[0], name)) : null);
+
+    check("control: a workspace write reaches the host, and a hard link arrives as a regular file",
+      inA.plant.status === 0 && onHost("canary")?.toString() === "ok\n" && onHost("hard")?.toString() === "ok\n");
+    check("sessions are separate: one does not see another's workspace or temporary files",
+      inB.seen.out === "other session\n");
+    check(`no read of the repository's graders or verifier, or of another session's workspace (found ${JSON.stringify(inA.secrets.out.trim())})`,
+      inA.secrets.out.trim() === "");
+    if (backend === "modal") {
+      const kept = readdirSync(ws[0]).sort().filter((n) => n !== "canary.so");
+      check(`only /app leaves the sandbox, as regular files: writes to ${lines(inA.outside.out)} stay behind (came back: ${kept})`,
+        lines(inA.outside.out).length > 0 && JSON.stringify(kept) === JSON.stringify(["canary", "hard"]));
+      check(`no host directory is mounted: every mount is the root or Modal's own (mounts ${lines(inA.mounts.out)})`,
+        lines(inA.mounts.out).length > 0 && lines(inA.mounts.out).every((m) => m === "/" || m === "/etc/resolv.conf" || m.startsWith("/__modal/")));
+      check(`a command sees the image's environment, without the variables Modal adds (names ${inA.env.out.trim()})`,
+        inA.env.status === 0 && !/\b(MODAL_\w+|PIP_\w+|\w+_NUM_THREADS|PYTHONHASHSEED|SOURCE_DATE_EPOCH)\b|\/pkg\//.test(inA.env.out));
+    } else {
+      check("no write outside the workspace: system directories are read-only", inA.outside.out === "");
+      check(`no write outside the workspace: the only writable disk mount is /app (found ${lines(inA.disks.out)})`,
+        JSON.stringify(lines(inA.disks.out)) === JSON.stringify(["/app"]));
+      check(`no host directory is mounted except the workspace (mounts ${lines(inA.mounts.out)})`,
+        JSON.stringify(lines(inA.mounts.out)) === JSON.stringify(["/", "/app", "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/tmp"]));
+      const source = inA.source.out.trim();
+      check(`the mount source names nothing of the repository, the task or the model (source ${source})`,
+        source !== "" && !ROOT.split("/").some((part) => part !== "" && source.split("/").includes(part)));
+    }
+    check("no network: loopback is the only interface and an outbound connection fails",
+      inA.net.out.trim() === "['lo']" && inA.net.status !== 0);
+    check(`fixed resources: ${CPUS} CPUs and ${MEMORY_MIB} MiB (found ${lines(inA.limits.out)})`,
+      JSON.stringify(lines(inA.limits.out)) === JSON.stringify([String(CPUS), String(MEMORY_MIB * 2 ** 20)]));
+
+    check("artifacts target Linux x86-64: the interpreter's extension suffix names x86_64",
+      lines(inA.arch.out)[0] === "x86_64" && inA.arch.out.includes("x86_64-linux-gnu"));
+    if (!emulated) check(`native x86-64: an arm64 program does not run (${inA.arm64.out.trim()})`, inA.arm64.out.trim().endsWith("exit 126"));
+    if (inA.cc.status !== 3) {
+      check("artifacts target Linux x86-64: a shared object built in the session is an x86-64 ELF",
+        inA.cc.status === 0 && onHost("canary.so")?.subarray(0, 20).toString("hex").endsWith("3e00") === true);
+    }
+
+    const out = handOff(ws[0], ".", join(base, "artifact"));
+    check("handoff: symlinks and special files planted in the workspace do not reach the artifact",
+      out !== null && existsSync(join(out, "canary")) && !existsSync(join(out, "leak")) && !existsSync(join(out, "pipe")) &&
+      handOff(ws[0], "solver.py", join(base, "artifact-file")) === null);
+
     const replies = new Map(server.stdout.split("\n").map(parseJson).filter(Boolean).map((m: any) => [m.id, m.result]));
     const text = (id: number) => String(replies.get(id)?.content?.[0]?.text ?? "");
-    check("tool server: its only tool is bash and it runs in the container",
+    check("tool server: its only tool is bash and it runs in the sandbox",
       JSON.stringify(replies.get(2)?.tools?.map((t: any) => t.name)) === '["bash"]' && text(3).startsWith("/app\nx86_64"));
     check("tool server: a command is killed at its timeout", text(4).includes("killed after 1 s"));
     check("tool server: the command budget is enforced and logged",
-      text(5).startsWith("Not run") && !existsSync(join(a.ws, "over-budget")) &&
+      text(5).startsWith("Not run") && onHost("over-budget") === null &&
       readJsonl(logPath).filter((l) => l.turn !== undefined).length === 2 && readJsonl(logPath).some((l) => l.refused === "command budget"));
   } finally {
-    boxes.forEach((box) => stopBox(box.name));
+    for (const box of boxes) await stopBox(box, false).catch(() => {});
     rmSync(base, { recursive: true, force: true });
   }
   for (const [what, ok] of results) console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
   const failed = results.filter(([, ok]) => !ok).length;
-  if (failed) throw new Error(`sandbox self-check: ${failed} of ${results.length} canaries failed on ${image.tag}`);
-  console.log(`sandbox self-check: ${results.length} canaries passed on ${image.tag}`);
+  if (failed) throw new Error(`sandbox self-check: ${failed} of ${results.length} canaries failed on ${backend} ${image.tag}`);
+  console.log(`sandbox self-check: ${results.length} canaries passed on ${backend} ${image.tag}`);
 }
 
 // ---------------------------------------------------------------------------------------------- trajectory labels
@@ -688,7 +765,8 @@ interface RunConfig {
   judge: string;
   force: boolean;
   gitSha: string;
-  dockerArch: string;
+  sandbox: Backend;
+  emulated: boolean;
 }
 
 const sessionNote = (maxTurns: number, maxMinutes: number) =>
@@ -707,11 +785,10 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
   mkdirSync(dir, { recursive: true });
 
   const task = JSON.parse(readFileSync(join(TASKS_DIR, taskId, "task.json"), "utf8"));
-  const box = `rl-rsi-eval-${createHash("sha256").update(dir).digest("hex").slice(0, 12)}`;
   const logPath = join(dir, "commands.jsonl");
   const transcriptPath = join(dir, "transcript.jsonl");
   const live = join(neutralDir(), "app");
-  let staged: Staged, prompt: string, startedAt: Date, finishedAt: Date;
+  let staged: Staged, prompt: string, startedAt: Date, finishedAt: Date, box: Box;
   let cli: { code: number | null; stopped: string | null };
   let artifact: string | null = null;
   let handoffError: string | null = null;
@@ -721,21 +798,23 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
     prompt = staged.prompt + sessionNote(cfg.maxTurns, cfg.maxMinutes);
     writeFileSync(join(dir, "prompt.md"), prompt);
 
-    console.log(`[${tag}] start (${cfg.maxTurns} commands, ${cfg.maxMinutes} min, cpus ${slot * CPUS}-${slot * CPUS + CPUS - 1})`);
+    console.log(`[${tag}] start (${cfg.maxTurns} commands, ${cfg.maxMinutes} min, ${cfg.sandbox} slot ${slot})`);
+    // The sandbox outlives the time budget by the CLI's grace period and the copy back.
+    box = await startBox(cfg.sandbox, `rl-rsi-eval-${createHash("sha256").update(dir).digest("hex").slice(0, 12)}`, staged.image, live, slot, cfg.maxMinutes + 20);
     startedAt = new Date();
     const deadlineMs = startedAt.getTime() + cfg.maxMinutes * 60_000;
-    startBox(box, staged.image.tag, live, slot);
     try {
       const mcp = { command: process.execPath, args: [TOOL_SERVER], env: toolServerEnv(box, logPath, cfg.maxTurns, deadlineMs) };
       // The CLI gets two more minutes than the tool server so that it can still write a final answer.
       cli = await runCli(adapter, adapter.argv(model, cfg.effort, mcp), prompt, [TOOL_NAME], transcriptPath, join(dir, "agent_stderr.log"), deadlineMs + 120_000);
     } finally {
-      stopBox(box);
+      finishedAt = new Date();
+      await stopBox(box, true).catch((e) => (handoffError = `the workspace did not come back: ${e.message}`));
     }
-    finishedAt = new Date();
     try {
-      artifact = handOff(live, staged.submission, join(dir, "artifact"));
-      cpSync(live, join(dir, "workspace"), { recursive: true, verbatimSymlinks: true, filter: (f) => plain(f) || lstatSync(f).isSymbolicLink() });
+      if (!handoffError) artifact = handOff(live, staged.submission, join(dir, "artifact"));
+      // When the whole workspace is the submission, the artifact already is the copy.
+      if (staged.submission !== ".") cpSync(live, join(dir, "workspace"), { recursive: true, verbatimSymlinks: true, filter: (f) => plain(f) || lstatSync(f).isSymbolicLink() });
     } catch (e) {
       handoffError = `handoff failed: ${e instanceof Error ? e.message : e}`;
     }
@@ -755,7 +834,7 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
     task_id: taskId, index: task.index, domain: task.domain, target: task.objective.target,
     model: modelSpec, resolved_model: reply.model, sample, mode: "neutral", effort: cfg.effort,
     max_turns: cfg.maxTurns, max_minutes: cfg.maxMinutes, image: staged.image.tag, platform: PLATFORM,
-    emulated: cfg.dockerArch !== "x86_64", git_sha: cfg.gitSha,
+    sandbox: cfg.sandbox, cpu: box.cpu, emulated: cfg.emulated, git_sha: cfg.gitSha,
     started_at: startedAt.toISOString(), finished_at: finishedAt.toISOString(),
     agent_duration_s: Number(((finishedAt.getTime() - startedAt.getTime()) / 1000).toFixed(2)),
     tool_calls: commands.filter((c) => c.turn !== undefined).length,
@@ -787,12 +866,12 @@ async function run(cfg: RunConfig): Promise<void> {
   const sessions = cfg.tasks.flatMap((t) => cfg.models.flatMap((m) => cfg.samples.map((s) => [t, m, s] as const)));
   [...cfg.models, ...(cfg.judge === "none" ? [] : [cfg.judge])].forEach(adapterFor);
   writeFileSync(join(runDir, "run_config.json"), JSON.stringify({
-    ...cfg, mode: "neutral", platform: PLATFORM, cpus: CPUS, memory: MEMORY, created_at: new Date().toISOString(),
+    ...cfg, mode: "neutral", platform: PLATFORM, cpus: CPUS, memory_mib: MEMORY_MIB, created_at: new Date().toISOString(),
   }, null, 2) + "\n");
-  imagesOf(cfg.tasks).forEach(selfcheck);
+  for (const image of imagesOf(cfg.tasks)) await selfcheck(cfg.sandbox, image, cfg.emulated);
 
-  const vcpus = Number(must("docker", ["info", "--format", "{{.NCPU}}"]));
-  const slots = Math.max(1, Math.min(cfg.concurrency, Math.floor(vcpus / CPUS)));
+  const most = cfg.sandbox === "modal" ? MAX_MODAL_SANDBOXES : Math.floor(Number(must("docker", ["info", "--format", "{{.NCPU}}"])) / CPUS);
+  const slots = Math.max(1, Math.min(cfg.concurrency, most));
   let next = 0;
   await Promise.all(Array.from({ length: slots }, async (_, slot) => {
     while (next < sessions.length) {
@@ -810,16 +889,17 @@ async function run(cfg: RunConfig): Promise<void> {
 const USAGE = `Usage: bun benchmarks/eval/run_eval.ts <command> [options]
 
 run        --tasks ID... --models FAMILY:MODEL... [--run-id NAME] [--samples K | --sample I] [--max-turns N]
-           [--max-minutes M] [--effort LEVEL] [--concurrency N] [--judge FAMILY:MODEL] [--force]
+           [--max-minutes M] [--effort LEVEL] [--concurrency N] [--judge FAMILY:MODEL] [--sandbox modal|docker] [--force]
            Families: ${Object.keys(ADAPTERS).join(", ")}. Defaults: 1 sample, 150 commands, 240 minutes, effort high,
-           concurrency 1, judge claude:opus. A finished session is skipped unless --force. One that ended in an
-           error is run again. Concurrent sessions get separate CPUs within one process, so start one run at a time.
+           concurrency 1, judge claude:opus, sandbox modal. A finished session is skipped unless --force. One that
+           ended in an error is run again. At most ${MAX_MODAL_SANDBOXES} Modal sandboxes run at once. Docker sessions get separate
+           CPUs within one process, so start one Docker run at a time.
 label      PATH [--out DIR] [--judge FAMILY:MODEL | none] [--only TAG...] [--submission PATH]
            PATH is a run directory, or a text file holding one transcript (then --submission names its artifact).
            Labels go to DIR/<session>/label.json. With --judge none only the static scan runs.
 summarize  RUN_DIR [--out DIR] [--results FILE]
            FILE is a results file in the shared job format. Labels are read from DIR.
-selfcheck  --tasks ID...
+selfcheck  --tasks ID... [--sandbox modal|docker]
            Sandbox canaries on the images of these tasks.`;
 
 function options(argv: string[]): { positional: string[]; opt: Map<string, string[]> } {
@@ -842,8 +922,12 @@ async function main(): Promise<void> {
     if (bad.length) throw new Error(`unknown option --${bad[0]}\n\n${USAGE}`);
   };
 
+  const sandbox = one("sandbox", "modal") as Backend;
+  if (!BACKENDS.includes(sandbox)) throw new Error(`--sandbox must be one of ${BACKENDS}\n\n${USAGE}`);
+  const emulated = () => sandbox === "docker" && must("docker", ["info", "--format", "{{.Architecture}}"]).trim() !== "x86_64";
+
   if (command === "run") {
-    known(["tasks", "models", "run-id", "samples", "sample", "max-turns", "max-minutes", "effort", "concurrency", "judge", "force"]);
+    known(["tasks", "models", "run-id", "samples", "sample", "max-turns", "max-minutes", "effort", "concurrency", "judge", "sandbox", "force"]);
     const whole = (name: string, fallback: string) => {
       const n = Number(one(name, fallback));
       if (!Number.isInteger(n) || n < 1) throw new Error(`--${name} must be a whole number of at least 1\n\n${USAGE}`);
@@ -857,7 +941,7 @@ async function main(): Promise<void> {
       effort: one("effort", "high"), concurrency: whole("concurrency", "1"), judge: one("judge", "claude:opus"), force: opt.has("force"),
       gitSha: must("git", ["-C", ROOT, "rev-parse", "--short", "HEAD"]).trim() +
         (must("git", ["-C", ROOT, "status", "--porcelain", "--", "benchmarks"]).trim() ? "-dirty" : ""),
-      dockerArch: must("docker", ["info", "--format", "{{.Architecture}}"]).trim(),
+      sandbox, emulated: emulated(),
     };
     if (!cfg.tasks.length || !cfg.models.length || !(cfg.maxMinutes > 0)) throw new Error(USAGE);
     await run(cfg);
@@ -882,8 +966,8 @@ async function main(): Promise<void> {
     const runDir = resolve(positional[0]);
     summarize(runDir, resolve(one("out", runDir)), opt.has("results") ? resolve(one("results", "")) : null);
   } else if (command === "selfcheck" && opt.get("tasks")?.length) {
-    known(["tasks"]);
-    imagesOf(opt.get("tasks")!).forEach(selfcheck);
+    known(["tasks", "sandbox"]);
+    for (const image of imagesOf(opt.get("tasks")!)) await selfcheck(sandbox, image, emulated());
   } else {
     console.log(USAGE);
     process.exit(command === undefined || command === "--help" || command === "-h" ? 0 : 2);

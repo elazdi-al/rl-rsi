@@ -1,14 +1,16 @@
 #!/usr/bin/env bun
 /**
- * MCP stdio server that is a session's only tool. `bash` runs one command in the session's container.
+ * MCP stdio server that is a session's only tool. `bash` runs one command in the session's sandbox.
  *
  * run_eval.ts configures it through the environment: SANDBOX_CONTAINER, SANDBOX_LOG, SANDBOX_MAX_TURNS and
- * SANDBOX_DEADLINE_MS. A turn is one executed command. Every call, executed or refused, is appended to
+ * SANDBOX_DEADLINE_MS. SANDBOX_CONTAINER is a Modal sandbox id ("sb-...") or a local Docker container name.
+ * A turn is one executed command. Every call, executed or refused, is appended to
  * SANDBOX_LOG, so the log is the same for every model family. A restarted server resumes the count from it,
  * less a command that was in flight when the server died.
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const container = process.env.SANDBOX_CONTAINER!;
@@ -47,7 +49,9 @@ let turns = existsSync(logPath)
   ? readFileSync(logPath, "utf8").split("\n").filter((l) => l && JSON.parse(l).turn !== undefined).length
   : 0;
 
-function exec(command: string, timeoutS: number): Promise<{ exit: number; output: string }> {
+type Result = { exit: number; output: string };
+
+function dockerExec(command: string, timeoutS: number): Promise<Result> {
   return new Promise((done) => {
     // `timeout` runs inside the container so that the kill reaches the command, not only the docker client.
     const child = spawn(
@@ -66,6 +70,40 @@ function exec(command: string, timeoutS: number): Promise<{ exit: number; output
     child.on("close", (code) => done({ exit: code ?? -1, output: Buffer.concat(chunks).toString("utf8") }));
   });
 }
+
+// One modal_box.py process stays attached to the sandbox, so a command costs one round trip, not a client start.
+let bridge: ReturnType<typeof spawn> | null = null;
+const waiting = new Map<number, (r: Result) => void>();
+let calls = 0;
+
+function attach(): void {
+  const child = (bridge = spawn("uv", ["run", "--quiet", "--script", join(import.meta.dir, "modal_box.py"), "serve", container], {
+    stdio: ["pipe", "pipe", "inherit"],
+  }));
+  createInterface({ input: child.stdout! }).on("line", (line) => {
+    const r = JSON.parse(line);
+    waiting.get(r.id)?.(r);
+    waiting.delete(r.id);
+  });
+  child.on("close", () => {
+    if (bridge === child) bridge = null;
+    for (const done of waiting.values()) done({ exit: -1, output: "not started: the connection to the sandbox closed" });
+    waiting.clear();
+  });
+}
+
+function modalExec(command: string, timeoutS: number): Promise<Result> {
+  if (!bridge) attach();
+  return new Promise((done) => {
+    const id = ++calls;
+    waiting.set(id, done);
+    bridge!.stdin!.write(JSON.stringify({ id, command, timeout_s: timeoutS }) + "\n");
+  });
+}
+
+const onModal = container.startsWith("sb-");
+const exec = onModal ? modalExec : dockerExec;
+if (onModal) attach();
 
 function clip(text: string): string {
   if (text.length <= MAX_OUTPUT_CHARS) return text;
@@ -124,3 +162,4 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `unsupported: ${msg.method}` } });
   }
 }
+bridge?.stdin?.end();
