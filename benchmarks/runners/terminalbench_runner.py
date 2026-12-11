@@ -8,6 +8,7 @@ original mode is the upstream grader under Harbor (`harbor run -a oracle` with s
 """
 import ast
 import io
+import os
 import re
 import secrets
 import shutil
@@ -151,8 +152,10 @@ def _vf2_stage(submission: Path, py: Path) -> Path:
     app = _tmp("tb-vf2-app-")
     shutil.copytree(submission, app, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build", "__pycache__"))
     if (app / "setup.py").exists():  # upstream solve.sh: python3 setup.py build_ext --inplace
+        # uv's standalone Python names clang in sysconfig; where clang is absent (the Modal image) build with gcc
+        gcc = {} if shutil.which("clang++") else dict(CC="gcc", CXX="g++", LDSHARED="gcc -shared", LDCXXSHARED="g++ -shared")
         subprocess.run([py, "setup.py", "-q", "build_ext", "--inplace"], cwd=app, check=True,
-                       stdout=subprocess.DEVNULL)
+                       stdout=subprocess.DEVNULL, env={**os.environ, **gcc})
     return app
 
 

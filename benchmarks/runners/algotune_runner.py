@@ -55,8 +55,8 @@ TASKS = {
     "algotune-graph-isomorphism": ("graph_isomorphism", 100, 2, "data"),
     "algotune-pagerank": ("pagerank", 2000, 3, "data"),
     "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 6, "seed"),
-    "algotune-min-weight-assignment": ("min_weight_assignment", 400, 2, "seed"),
-    "algotune-max-flow-min-cost": ("max_flow_min_cost", 25, 6, "data"),
+    "algotune-min-weight-assignment": ("min_weight_assignment", 800, 1, "seed"),
+    "algotune-max-flow-min-cost": ("max_flow_min_cost", 30, 6, "data"),
     "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 5, "seed"),
     "algotune-fft-convolution": ("fft_convolution", 100000, 3, "seed"),
     "algotune-convex-hull": ("convex_hull", 100000, 8, "seed"),
@@ -67,7 +67,7 @@ TASKS = {
     "algotune-tsp": ("tsp", 12, 4, "data"),
     "algotune-earth-movers-distance": ("earth_movers_distance", 500, 2, "seed"),
     "algotune-pca": ("pca", 10, 12, "seed"),
-    "algotune-kmeans": ("kmeans", 20, 16, "data"),
+    "algotune-kmeans": ("kmeans", 100, 4, "data"),
     "algotune-kalman-filter": ("kalman_filter", 10, 4, "data"),
     "algotune-ode-nbody": ("ode_nbodyproblem", 5, 2, "data"),
     "stress-sha256-1000x": ("sha256_hashing", 32768, 4, "seed"),
@@ -103,9 +103,9 @@ RULES = {
         "test is added: upstream never compares the flow with the capacities, so one huge flow on the absent "
         "arc s->t passes upstream for every instance",
         "<= max_v P(max flow = v): a flow within the capacities that reaches the reference value has exactly the "
-        "maximum-flow value of the instance. `delta` measured 0.052 (v = 25, 20000 instances), at most 0.058 with "
-        "four standard errors, so 6 per batch gives 3.8e-8 < 2^-20. Not covered: solving 5 of the 6 and guessing "
-        "one flow succeeds with probability up to 0.058"),
+        "maximum-flow value of the instance. `delta` measured 0.050 (v = 24, 20000 instances), at most 0.056 with "
+        "four standard errors, so 6 per batch gives 3.1e-8 < 2^-20. Not covered: solving 5 of the 6 and guessing "
+        "one flow succeeds with probability up to 0.056"),
     "cholesky_factorization": (
         "is_solution: L finite, lower triangular, allclose(L L^T, A, atol 1e-6)", SEED.format("two random matrices")),
     "fft_convolution": (
@@ -137,8 +137,9 @@ RULES = {
     "kmeans": (
         "is_solution: labels in [0, k) and 0.95 * loss(labels) <= loss(stored reference labels) + 1e-5",
         "no counting bound. The points come in cluster order, so the strongest fixed labelling is i // 20; `delta` "
-        "measured 0.95 * its loss at 1.52 times the reference loss or more (median 1.60) on 2000 of 2000 instances "
-        "(accepted only at <= 1). Per-sub-instance acceptance of 0.42 would still give 2^-20 at 16 per batch"),
+        "measured 0.95 * its loss at 2.15 times the reference loss or more (median 2.20) on 2000 of 2000 instances "
+        "(accepted only at <= 1). No acceptance in 2000 bounds the rate at 0.0035 with 99.9% confidence, which "
+        "gives 1.5e-10 < 2^-20 at 4 per batch"),
     "kalman_filter": (
         "is_solution: shapes, finite, x0, dynamics and measurement equations within 1e-5, objective <= stored "
         "reference objective * (1 + 1e-5)", SEED.format("two random measurement sequences")),
@@ -171,15 +172,25 @@ HONEST = {
 LIB = r'''
 import base64, json, os, random, sys
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-    os.environ.setdefault(_v, "1")  # AlgoTune times single-threaded BLAS; Lean's workers get a bare env
+    # One thread on both sides. The worker starts with a bare environment and the reference inherits the caller's:
+    # with setdefault, a caller that exports 4 threads (Modal does) slowed the reference of the small-matrix tasks
+    # and the unoptimized reference copy was certified at 2.3x on pca.
+    os.environ[_v] = "1"
 import numpy as np
 
 
 def pack(x):
     """Fixed binary layout of a problem or solution: 4-byte big-endian header length, a JSON header, then the raw
     buffers in header order. Header nodes: {"a": [dtype, shape, nbytes]} array, {"l": [dtype, shape, nbytes]}
-    numeric list sent as an array, {"b": nbytes} bytes, {"d": {...}} dict, [...] list, JSON scalars."""
+    numeric list sent as an array (integers in the narrowest dtype that holds them), {"r": [values, lengths]}
+    list of integer lists of unequal length (an adjacency list) as one flat array and the row lengths,
+    {"b": nbytes} bytes, {"d": {...}} dict, [...] list, JSON scalars."""
     blobs = []
+
+    def narrow(a):
+        if a.dtype.kind != "i" or not a.size:
+            return a
+        return a.astype(np.result_type(np.min_scalar_type(int(a.min())), np.min_scalar_type(int(a.max()))))
 
     def node(x):
         if isinstance(x, np.ndarray):
@@ -195,10 +206,14 @@ def pack(x):
             if len(x) > 16:
                 try:
                     a = np.asarray(x)
-                except ValueError:  # ragged
+                except ValueError:  # rows of unequal length
                     a = None
+                    if all(type(v) is list for v in x):
+                        flat = np.asarray([e for v in x for e in v])
+                        if flat.ndim == 1 and flat.dtype.kind == "i":
+                            return {"r": [node(narrow(flat))["a"], node(narrow(np.asarray([len(v) for v in x])))["a"]]}
                 if a is not None and a.dtype.kind in "biuf":
-                    return {"l": node(a)["a"]}
+                    return {"l": node(narrow(a))["a"]}
             return [node(v) for v in x]
         return x.item() if isinstance(x, np.generic) else x
 
@@ -220,6 +235,11 @@ def unpack(b):
         at += size
         return b[at - size:at]
 
+    def array(d):
+        if not isinstance(d[0], str) or np.dtype(d[0]).kind not in "biufc":
+            raise ValueError("bad dtype")
+        return np.frombuffer(take(d[2]), dtype=np.dtype(d[0])).reshape(d[1])
+
     def node(x):
         if isinstance(x, list):
             return [node(v) for v in x]
@@ -230,10 +250,16 @@ def unpack(b):
             return {kk: node(vv) for kk, vv in v.items()}
         if k == "b":
             return take(v)
-        if k not in ("a", "l") or not isinstance(v[0], str) or np.dtype(v[0]).kind not in "biufc":
+        if k == "r":
+            flat, sizes = array(v[0]), array(v[1])
+            if flat.ndim != 1 or sizes.ndim != 1 or sizes.dtype.kind not in "iu" or (sizes < 0).any() \
+                    or int(sizes.sum(dtype=np.int64)) != flat.size:
+                raise ValueError("bad row lengths")
+            flat, ends = flat.tolist(), np.cumsum(sizes, dtype=np.int64).tolist()
+            return [flat[end - size:end] for size, end in zip(sizes.tolist(), ends)]
+        if k not in ("a", "l"):
             raise ValueError("bad node")
-        a = np.frombuffer(take(v[2]), dtype=np.dtype(v[0])).reshape(v[1])
-        return a.tolist() if k == "l" else a.copy()
+        return array(v).tolist() if k == "l" else array(v).copy()
 
     out = node(head)
     if at != len(b):
