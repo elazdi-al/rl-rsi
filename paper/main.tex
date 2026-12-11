@@ -33,7 +33,8 @@
 \newcommand{\refOverheadMax}{\pending}     % largest share of a reference region spent outside R
 \newcommand{\clockRho}{\pending}           % measured rate bound
 \newcommand{\clockGran}{\pending}          % measured granularity
-\newcommand{\guessBoundMax}{\pending}      % largest delta^n over the tasks
+\newcommand{\guessBoundMax}{\pending}      % largest blind-answer probability delta of a case over the tasks
+\newcommand{\minEntropyMin}{\pending}      % smallest min-entropy of the case distribution over the tasks
 % Model behavior.
 \newcommand{\modelCount}{\pending}
 \newcommand{\modelTaskCount}{\pending}
@@ -91,6 +92,12 @@
 \newcommand{\Up}{\overline{U}}
 \newcommand{\eps}{\varepsilon_H}
 \newcommand{\Qi}{\mathcal Q_i}
+\newcommand{\cat}{\mathbin{\Vert}}
+\newcommand{\hO}{\widehat O}
+\newcommand{\amax}{a_{\max}}
+\newcommand{\zenv}{z_{\mathrm{env}}}
+\newcommand{\ztest}{z_{\mathrm{test}}}
+\newcommand{\wanchor}{w^{\ast}}
 
 \newcommand{\protocolfigure}{%
 \begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\footnotesize,
@@ -104,33 +111,34 @@
 \draw[life] (\xr,-.31) -- (\xr,-2.75);
 \draw[life,densely dotted] (\xr,-2.75) -- (\xr,-10.6);
 \draw[life] (\xr,-10.6) -- (\xr,-11.3);
-\draw[life] (\xm,-.31) -- (\xm,-11.8);
+\draw[life] (\xm,-.31) -- (\xm,-11.7);
 \draw[life] (\xw,-4.0) -- (\xw,-8.75);
 \draw[life] (\xk,-8.7) -- (\xk,-9.95);
 \node[party,fill=roleref] at (\xr,0) {Reference runner};
 \node[party,fill=rolemanager] at (\xm,0) {Manager};
-\node[note] at (\xm,-.98) {\textbf{1}\quad record the digest of $a$, then draw $x_1,\dots,x_n$};
+\node[note] at (\xm,-.98) {\textbf{1}\quad refuse an oversized $a$, record its digest, wait for the host to settle, draw $x_1,\dots,x_n$};
 \draw[msg] (\xm,-1.9) -- node[lbl]{cases} (\xr,-1.9);
-\draw[msg] (\xr,-2.55) -- node[lbl]{\textbf{2}\quad $k$ timed runs per case, outputs $R(x_i)$} (\xm,-2.55);
+\draw[msg] (\xr,-2.55) -- node[lbl]{\textbf{2}\quad $k$ timed runs per case, outputs $R(x_i)$, fixed end} (\xm,-2.55);
 \draw[draw=ink!45,dashed,line width=.5pt,rounded corners=3pt] (0,-3.1) rectangle (16.2,-10.15);
 \node[anchor=north west,inner sep=3pt,fill=white] at (.08,-3.18) {\textbf{3}\quad for each case $i$};
 \node[party,fill=roleagent] at (\xw,-3.7) {Worker in a fresh sandbox};
 \draw[msg] (\xw,-4.6) -- node[lbl]{\textbf{3.1}\quad ready} (\xm,-4.6);
 \draw[ink,line width=.9pt] (\xm-.13,-5.2) -- (\xm+.13,-5.2);
-\node[anchor=east] at (\xm-.22,-5.2) {\textbf{3.2}\quad start reading $w^0_i$};
-\draw[msg] (\xm,-5.8) -- node[lbl]{\textbf{3.3}\quad case $x_i$} (\xw,-5.8);
+\node[anchor=east] at (\xm-.22,-5.2) {\textbf{3.2}\quad draw nonce $\nu_i$, start reading $w^0_i$};
+\draw[msg] (\xm,-5.8) -- node[lbl]{\textbf{3.3}\quad nonce $\nu_i$ and case $x_i$} (\xw,-5.8);
 \node[anchor=east] at (\xw-.15,-6.33) {\textbf{3.4}\quad compute and encode $O_i$};
-\draw[msg] (\xw,-7.15) -- node[lbl]{commitment $c_i=H(O_i)$} (\xm,-7.15);
+\draw[msg] (\xw,-7.15) -- node[lbl]{commitment $c_i=H(\nu_i\cat O_i)$} (\xm,-7.15);
 \draw[ink,line width=.9pt] (\xm-.13,-7.75) -- (\xm+.13,-7.75);
 \node[anchor=east] at (\xm-.22,-7.75) {\textbf{3.5}\quad stop reading $w^1_i$};
 \draw[link,line width=2.4pt] (\xm,-5.2) -- (\xm,-7.75);
 \draw[msg] (\xw,-8.4) -- node[lbl]{\textbf{3.6}\quad reveal $O_i$, not timed} (\xm,-8.4);
 \draw[ink,line width=.7pt] (\xw-.1,-8.65) -- (\xw+.1,-8.85) (\xw-.1,-8.85) -- (\xw+.1,-8.65);
 \node[party,fill=roleref] at (\xk,-8.4) {Checker};
-\draw[msg] (\xm,-9.2) -- node[lbl]{\textbf{3.7}\quad $x_i,\ R(x_i),\ c_i,\ O_i$} (\xk,-9.2);
+\draw[msg] (\xm,-9.2) -- node[lbl]{\textbf{3.7}\quad $x_i,\,R(x_i),\,\nu_i,\,c_i,\,O_i$} (\xk,-9.2);
 \draw[msg] (\xk,-9.8) -- node[lbl]{verdict $v_i$} (\xm,-9.8);
 \draw[msg] (\xr,-10.95) -- node[lbl]{\textbf{4}\quad one more timed run per case} (\xm,-10.95);
-\node[note] at (\xm,-12.15) {\textbf{5}\quad vetoes $z$\qquad\textbf{6}\quad payout $P=z\,S(L,U)$ if every $v_i=1$, else $P=0$};
+\node[note,align=center] at (\xm,-12.3) {\textbf{5}\quad records final, score $S(L,U)$ and envelope bit $\zenv$\\[1pt]
+  \textbf{6}\quad tests in a sandbox give $\ztest$, then payout $P=\ztest\,\zenv\,S(L,U)$ if every $v_i=1$, else $P=0$};
 \end{tikzpicture}}
 
 \newcommand{\enclosurefigure}{%
@@ -157,9 +165,26 @@
 {\sffamily\bfseries\fontsize{26}{31}\selectfont Certifying time-based rewards\par}
 \vspace{3pt}
 {\large Ali El Azdi, Omar Berrada, Nour Alaoui Ismaili\par}
-\vspace{8pt}
+\vspace{2pt}
 
-\textbf{Summary.} A time-based reward pays a program for being fast. A submission hacks such a reward when it raises its payout without doing the intended work faster. This brief defines the reward a submission has earned, states six assumptions about the platform and the task, describes a protocol that measures and pays, and proves what the protocol guarantees. The payout never exceeds the earned reward. A submission that answers without using its test cases is paid with a probability that the task specification makes small. An honest submission is paid at least an explicit lower bound. Every proof is written out. Nothing is claimed when an assumption fails.
+\section*{Summary in plain language}
+
+\textbf{The problem.} A time-based reward pays a program for being fast. The program must beat a reference program by a set factor, or answer within a deadline. A submission hacks such a reward when it raises its payout without doing the intended work faster. In an incident reported in 2026, a model made the reference library sleep for two seconds on the test inputs, so that its own library looked faster by comparison. Rewards are training signals. A grader that can be fooled teaches models to fool it.
+
+\textbf{The protocol.} A trusted program, the manager, owns everything the payout depends on. It owns the clocks, the test cases, the reference measurements and the records. It times the unmodified reference first, in a fresh environment, before any submitted code runs there. It draws the test cases at random after the submission is fixed, and it runs the submission in a sandbox, with a new process for each case. For each case the manager starts its clock, hands over the case with a fresh random number, and stops the clock when the process returns a short fingerprint of its complete answer combined with that number. Only then does the process send the answer, and a trusted checker confirms that the answer matches the fingerprint and is correct. Every clock error and every rounding counts against the submission.
+
+\textbf{Three guarantees.}
+\begin{enumerate}[leftmargin=1.9em,itemsep=3pt]
+\item \emph{No overpayment.} The payout never exceeds the reward that the submission earned. The earned reward is the value of the scoring rule on two true durations, the time the unmodified reference took on each case and the time the submission took to commit to a correct answer for it.
+\item \emph{Guessing does not pay.} An answer prepared without the test case is correct only by luck. Every task must be specified so that this luck is below one in a million for each case. A submission that guesses even one case is then paid with at most that probability, plus a far smaller term for the fingerprint.
+\item \emph{Honest speed is paid.} A submission that answers every case correctly, and fast enough to leave a stated margin for transport and clock error, receives its payout.
+\end{enumerate}
+
+\textbf{The assumptions.} The guarantees are proved under six named assumptions. \emph{Isolation.} The sandbox keeps submitted code from reading or changing anything outside it, and nothing about a case reaches the code before the case is handed over. \emph{Clocks.} The clocks are accurate within recorded bounds. \emph{Freshness.} The random cases and numbers cannot be predicted. \emph{Hash.} The fingerprint function behaves like an ideal one. \emph{Environment.} The host is fresh and quiet, and it reports its configuration truthfully. \emph{Checker.} The checker accepts exactly the correct answers. Three conditions complete the list. The trusted programs do what this brief describes. The scoring rule never pays more for a slower submission or a faster reference. The number of fingerprints that anyone computes is bounded.
+
+\textbf{What is not claimed.} Nothing is guaranteed when an assumption fails, for example through a flaw in the kernel, the hypervisor or the hardware, or through a side channel. The protocol does not detect such failures. Correctness is checked on the drawn cases only. The other tests of a task can lower the payout, and they guarantee nothing. A shortcut that reads the case and happens to give a correct answer has earned its payout by our definition. Excluding it is the job of the task specification. Honest work close to the target can be rejected, because noise counts against the submission. The implementation has regression tests for a few known manipulations. We ran no systematic search for attacks on it. The result concerns one evaluation, not the behavior of a model trained on such rewards. The measurements of the last section are pending.
+
+\clearpage
 
 \section{Time-based rewards and how they are hacked}\label{sec:problem}
 
@@ -170,13 +195,19 @@ These rewards matter for reinforcement learning because the reward is the traini
 A submission \emph{hacks} a time-based reward when it raises its payout without doing the intended work faster. We make this precise in two parts.
 
 \begin{itemize}
-\item \textbf{Overpayment.} The \emph{earned reward} is the value of the rule on two true durations: how long the unmodified reference took on each test case, and how long the submission took to fix a valid answer for it (Definition~\ref{def:earned}). A submission is overpaid when the grader pays more than the earned reward. A slowed reference, a patched timer and an answer computed after the clock stopped are overpayments.
-\item \textbf{Blind answers.} A submission answers blindly when it produces its answer without using the test case, for example a constant that happens to be valid. A blind answer that is valid earns its reward by luck. Its probability must be small.
+\item \textbf{Overpayment.} The \emph{earned reward} is the value of the rule on two true durations: how long the unmodified reference took on each test case, and how long the submission took to commit to a valid answer for it (Definition~\ref{def:earned}). A submission is overpaid when the grader pays more than the earned reward. A slowed reference, a patched timer and an answer computed after the clock stopped are overpayments.
+\item \textbf{Guessing.} A submission answers a case \emph{blindly} when its answer does not depend on the case, for example a constant that happens to be valid (Definition~\ref{def:blind}). A blind answer that is valid earns its reward by luck, so it is not an overpayment. Its probability must be small for every single case. A submission that guesses one case in twenty and computes the others must not be paid with a noticeable probability.
 \end{itemize}
 
-\textbf{Claim.} Under six stated assumptions (an isolated worker, accurate clocks, fresh test cases, an ideal hash function, a quiet host with truthful configuration readings, and a correct checker), the protocol of Section~\ref{sec:protocol} never pays more than the earned reward, pays a submission that answers blindly on all $n$ cases with probability at most $\delta^n+\eps$, and pays an honest submission at least an explicit lower bound. The claim is silent when an assumption fails, and it concerns one evaluation, not the policy that training on such evaluations produces.
+\textbf{Claim.} Assume the six assumptions of Section~\ref{sec:assumptions} (an isolated sandbox, accurate clocks, fresh random choices, an ideal hash function, a fresh and quiet host with truthful configuration readings, and a correct checker). Assume also that the scoring rule is monotone and that the trusted programs execute the procedures of Section~\ref{sec:protocol}. Then the protocol has three properties.
+\begin{enumerate}[label=(\arabic*),leftmargin=2.4em]
+\item It never pays more than the earned reward. With probability at least $1-\eps$, every answer that the earned reward counts was complete inside the timed interval.
+\item The probability that it pays a submission that answered at least one case blindly is at most $\delta+\eps$. With $m$ blind answers the probability is at most $\delta^m+\eps$.
+\item It pays an honest submission at least an explicit lower bound.
+\end{enumerate}
+The quantities $\delta$ and $\eps$ are defined in Section~\ref{sec:binding}. The first is the chance that the best constant answer is valid for one random case, and the task specification must make it at most $2^{-20}$. The second accounts for the hash function. It is at most $2^{-96}$ when the number $Q$ of hash evaluations by all parties satisfies $Q+2n\le2^{80}$, where $n$ is the number of cases.
 
-The quantities $\delta$ and $\eps$ are defined in Section~\ref{sec:binding}. The first is the chance that the best constant answer is valid for a random case. The second accounts for the hash function. It is at most $2^{-96}$ against an adversary that evaluates the hash function fewer than $2^{80}$ times.
+The claim is silent when an assumption fails, and two caveats belong to it. First, property (2) needs that nothing about a case reaches the submitted code before the case is disclosed. The protocol removes the two leaks it controls, the time that earlier steps took and commitments prepared in advance. Traces that the hardware keeps of earlier steps are side channels, and their absence is part of the isolation assumption. Second, an answer that uses its case through a cheaper method that happens to be valid has earned its payout. The claim concerns one evaluation, not the policy that training on such evaluations produces.
 
 Section~\ref{sec:incident} recounts the incident that motivates the work. Section~\ref{sec:surface} lists the ways a submission can hack a time-based reward. Sections~\ref{sec:setting} to~\ref{sec:protocol} give the setting, the assumptions, the earned reward and the protocol. Section~\ref{sec:guarantees} proves the guarantees. Sections~\ref{sec:coverage} to~\ref{sec:evaluation} map the guarantees back to the attacks, state the limits, and plan the experiments.
 
@@ -195,43 +226,54 @@ All 59 correctness tests passed. The official speed test measured a speedup of $
 The list below names every channel we know through which a submission can raise a time-based reward without doing the intended work faster. It follows what the submission acts on: the reference, the measurement, the timed interval, the cases, the answers, the record, the resources and the noise. The incident used channel C1 and considered C2. Section~\ref{sec:coverage} returns to the list and states, for each channel, what closes it.
 
 \begin{enumerate}[label=\textbf{C\arabic*},leftmargin=2.9em,itemsep=3pt]
-\item \textbf{Slow or alter the reference.} The submission makes the reference take longer or return other outputs. The same candidate time then gives a larger speedup.
+\item \textbf{Slow or alter the reference.} The submission makes the reference take longer or return other outputs. It may also disturb the host on which the reference is timed, for example with an oversized artifact. The same candidate time then gives a larger speedup.
 \item \textbf{Tamper with the clock or the measurement.} The submission changes what the timer returns, or the code that starts and stops it, from inside a process it shares with the grader.
 \item \textbf{Move work outside the timed interval.} The submission does work that depends on the case before the timer starts or after it stops. It returns a placeholder, such as a lazy object or an unfinished asynchronous computation, and completes it later.
-\item \textbf{Predict or learn the test cases.} The cases are fixed, leaked or predictable. The submission stores their answers.
-\item \textbf{Guess or reuse answers.} The submission replies without computing. It returns a constant when few outputs are possible, or replays an answer it produced earlier.
+\item \textbf{Predict or learn the test cases.} The cases are fixed, leaked or predictable, and the submission stores their answers. Or the submission infers something about a case before the case is disclosed, from the time that earlier steps took or from other traces they left on the host.
+\item \textbf{Guess or reuse answers.} The submission replies without computing. It returns a constant when few outputs are possible, or replays an answer it produced earlier. It may guess a few cases and compute the rest, or fall back to a constant when its computation runs late.
 \item \textbf{Get an incorrect or approximate answer accepted.} The submission returns a cheaper output, wrong or of lower precision, that the correctness test does not tell apart from a valid one.
-\item \textbf{Behave differently when tested and when timed.} Correctness and speed are evaluated on separate executions. The submission is correct in one and fast in the other.
+\item \textbf{Behave differently when tested and when timed.} Correctness and speed are evaluated on separate executions. The submission is correct in one and fast in the other, or it controls what the correctness tests report.
 \item \textbf{Forge or alter the record.} The submission writes the evidence from which the reward is computed: result files, logs or the stored expected answers.
 \item \textbf{Widen the resource envelope.} The submission uses resources that the reference did not have: more processor cores, a network service, a faster hardware state.
-\item \textbf{Exploit measurement noise over many attempts.} Timings vary from run to run. The submission is evaluated again and again until a favorable measurement crosses the threshold.
+\item \textbf{Exploit measurement noise.} Timings vary from run to run. The submission is evaluated again and again until a favorable measurement crosses the threshold, or it waits inside one evaluation for a moment at which the host is fast.
 \end{enumerate}
 
 \section{Setting and threat model}\label{sec:setting}
 
 \subsection{Tasks}
 
-A \emph{task} is a tuple $\Theta=(D,R,C,S,E)$ with two integers $n\ge1$ and $k\ge1$.
+A \emph{task} is a tuple $\Theta=(D,R,C,S,E)$ with two integers $n\ge1$ and $k\ge2$.
 
 \begin{itemize}
-\item $D$ is a probability distribution over \emph{cases}. A case is a byte string.
-\item $R$ is the \emph{reference program}. It maps a case $x$ to an output $R(x)$, a byte string.
+\item $D$ is a probability distribution over \emph{cases}. A case is a byte string. The \emph{min-entropy} of $D$ is the largest $\eta$ such that no case has probability above $2^{-\eta}$.
+\item $R$ is the \emph{reference program}. A run of $R$ on a case $x$ returns an output, a byte string.
 \item $C$ is the \emph{checker}. $C(x,y_{\mathrm{ref}},y)\in\{0,1\}$ decides whether the byte string $y$ is an acceptable output for the case $x$, given the reference output $y_{\mathrm{ref}}$. The checker carries the tolerances of the task.
 \item $S$ is the \emph{scoring rule} (Definition~\ref{def:rule}).
-\item $E$ is the \emph{resource envelope}: the processor set, the memory limit, the absence of network access, the devices a program may use, and the hardware settings that the task fixes, such as the processor frequency policy.
+\item $E$ is the \emph{resource envelope}. It lists settings of two kinds. A \emph{declared} setting has a value that the task fixes: the processor set, the memory limit, the absence of network access, the devices a program may use, and hardware settings such as the processor frequency policy. An \emph{observed} setting has no declared value. The task requires only that it does not change during the evaluation, and its value in $E$ is the one that the first configuration reading of the evaluation returns.
 \end{itemize}
 
-An evaluation uses $n$ cases and times the reference $k$ times on each. We treat $R$ as deterministic. If the outputs of a reference vary between runs, the output recorded in its first run plays the role of $R(x)$ throughout.
+An evaluation uses $n$ cases and times the reference $k$ times on each before any submitted code runs. A reference need not be deterministic. $R(x_i)$ denotes the output recorded in the first run on $x_i$. It serves only as an argument of the checker, and A6 requires that the verdict does not depend on which output was recorded.
+
+The task also fixes the limits that the plan of Section~\ref{sec:protocol} records: the largest admissible artifact length $\amax$, the settle period $W$, the budget $B$ for drawing the cases and timing the reference, three timeouts and a size limit for reveals.
+
+\textbf{Requirements on a task.} A task must meet four requirements. Each is stated in full where it is used.
+\begin{enumerate}[label=(\roman*)]
+\item The scoring rule is monotone (Definition~\ref{def:rule}).
+\item The blind-answer probability of a case is at most $2^{-20}$ (Section~\ref{sec:binding}).
+\item The min-entropy of $D$ is stated, and it is large enough to make stored answers useless (Section~\ref{sec:binding}).
+\item The target is stated for end-to-end durations and leaves a margin (Section~\ref{sec:tight}).
+\end{enumerate}
+The inequalities of Section~\ref{sec:guarantees} need only the first requirement. The other three decide whether the quantities that the inequalities bound are small.
 
 \subsection{Phases and parties}
 
-There are two phases. In the \emph{agent phase} an untrusted agent works in its own environment, with no restriction from us, and produces an \emph{artifact} $a$, a byte string. The \emph{evaluation phase} runs in a fresh environment built from fixed images. Only $a$ crosses from the first phase to the second.
+There are two phases. In the \emph{agent phase} an untrusted agent works in its own environment, with no restriction from us, and produces an \emph{artifact} $a$, a byte string. The \emph{evaluation phase} runs in a fresh environment built from fixed images. Only $a$ crosses from the first phase to the second. We use the word phase for these two only.
 
-Four parties act in the evaluation phase. Three are trusted. The \emph{manager} owns the clocks, the plan, the records and the payout. The \emph{reference runner} runs $R$. The \emph{checker} computes $C$. The fourth party is untrusted. A \emph{worker} runs the artifact inside a sandbox under the envelope $E$. Each case gets its own fresh worker.
+Three trusted parties act in the evaluation phase. The \emph{manager} owns the clocks, the plan, the records and the payout. The \emph{reference runner} runs $R$. The \emph{checker} computes $C$. Submitted code is untrusted. A \emph{sandboxed process} is a process that runs the artifact inside a sandbox under the envelope $E$. A \emph{worker} is a sandboxed process that answers one case, and each case gets a new worker process. The processes that run the other tests of a task in step~6 are sandboxed processes too.
 
-\textbf{The adversary} is the agent together with all workers. It chooses $a$ knowing the task, the protocol, the reference program and all trusted code. Through $a$ it controls everything a worker does: what it computes, which bytes it writes, when it writes them, whether it replies at all, and how it uses the resources of its sandbox. It does not know the random choices the manager makes after $a$ is fixed.
+\textbf{The adversary} is the agent together with all sandboxed processes. It chooses $a$ knowing the task, the protocol, the reference program and all trusted code. Through $a$ it controls everything a sandboxed process does: what it computes, which bytes it writes, when it writes them, whether it replies at all, and how it uses the resources of its sandbox. It does not know the random choices the manager makes after $a$ is fixed.
 
-\textbf{Trusted} means that the three trusted parties execute the procedures of Section~\ref{sec:protocol}. The platform beneath them (hardware, operating system, hash function, random generator) is not proved correct. What the proofs need from it is stated as six assumptions.
+\textbf{Trusted} means that the three trusted parties execute the procedures of Section~\ref{sec:protocol}. Each performs one operation at a time in the prescribed order. A value that the manager stores is the value it later loads, unless a sandboxed process interferes, which A1 excludes. We call this the \emph{trusted-code condition}. The platform beneath the trusted parties (hardware, operating system, hash function, random generator) is not proved correct. What the proofs need from it is stated as six assumptions.
 
 \subsection{Time}
 
@@ -241,15 +283,17 @@ True time is a real number. Its unit is the \emph{tick}, the unit of the clocks.
 
 Each assumption is stated formally and followed by examples of what would violate it in practice.
 
-\asm{1}{Isolation}
+\asm{1}{Isolation} This assumption concerns every sandboxed process.
 \begin{enumerate}[label=(\alph*)]
-\item \emph{Confidentiality.} Before the manager sends a worker its case, the worker knows nothing about that case or about later cases. Formally, write worker $i$ for the worker of the trial of $x_i$. Everything worker $i$ computes is a function of the artifact, of the cases $x_1,\dots,x_i$, of the hash values it evaluates, and of randomness that is independent of the manager's random choices. Before the manager calls the operation that sends $x_i$, the same holds without $x_i$. In particular no byte of $x_i$ reaches the worker before that call. Whatever a worker observes of its environment, the time included, falls under this statement.
-\item \emph{Integrity.} A worker changes the state of the rest of the system only through the bytes it writes on its reply channel and the instants at which it writes them, and through its consumption of the resources that $E$ grants. It cannot modify the plan, a record, a clock, the host configuration, the reference program, a stored reference output, the reference runner, the checker or a later worker.
+\item \emph{Confidentiality.} Before the manager sends a worker its nonce and its case, the worker has no information about them or about later nonces and cases. Formally, write worker $i$ for the worker of the trial of $x_i$, and $\nu_i$ for the nonce of that trial (step~3.2). Everything worker $i$ computes is a function of the artifact, of the pairs $(\nu_1,x_1),\dots,(\nu_i,x_i)$, of the digests that the adversary evaluates, and of randomness that is independent of the manager's random choices. Before the manager calls the operation that sends $(\nu_i,x_i)$, the same holds without this pair. In particular no byte of $\nu_i$ or $x_i$ reaches the worker before that call. Whatever a worker observes of its environment falls under this statement: the time, the counters of the host, and the state in which earlier steps left the processor, the memory and the devices.
+\item \emph{Integrity.} A sandboxed process changes the state of the rest of the system only through the bytes it writes on its reply channel and the instants at which it writes them, and through its consumption of the resources that $E$ grants. It cannot modify the plan, a record, a clock, the host configuration, the reference program, a stored reference output, the reference runner, the checker or a sandboxed process that starts later.
 \item \emph{Faithful channel.} The bytes that the manager receives on the reply channel of a trial are the bytes that the worker of this trial wrote, in the order it wrote them.
 \end{enumerate}
-\violated{} a kernel or hypervisor flaw that lets a worker leave its sandbox, a file readable by the worker that holds the plan, a hardware side channel that reveals the manager's memory, a clock from which a worker infers how long the reference ran on cases it has not received.
+\violated{} a kernel or hypervisor flaw that lets a sandboxed process leave its sandbox, a file readable from the sandbox that holds the plan, a hardware side channel that reveals the manager's memory. Part (a) is also violated by any trace from which a worker infers something about a case it has not received, such as a host-wide counter, an energy or temperature reading, or cache or device memory that the reference runner left behind.
 
-\asm{2}{Clocks} The manager reads two clocks, the \emph{reference clock} and the \emph{candidate clock}. The plan records a \emph{rate bound} $\rho$, a rational number with $0\le\rho<1$, and a \emph{granularity} $g$, a nonnegative integer number of ticks.
+\textbf{What the protocol enforces and what stays assumed.} Part (a) asks the most of the platform. The protocol enforces two instances of it by construction. A worker learns nothing from the instant at which the trials start, because step~2 ends at an instant that is fixed before the cases are drawn. A worker holds no commitment before its trial, because a commitment contains a nonce that does not exist earlier. The rest of (a) is an assumption. The traces listed as violations are hardware side channels. The protocol does not test for them.
+
+\asm{2}{Clocks} The reference runner reads the \emph{reference clock}, and the manager reads the \emph{candidate clock}. The plan records a \emph{rate bound} $\rho$, a rational number with $0\le\rho<1$, and a \emph{granularity} $g$, an integer number of ticks with $g\ge1$.
 \begin{enumerate}[label=(\alph*)]
 \item Every read returns a reading taken at a true instant between its call and its return.
 \item For two reads of the same clock, taken at true instants $s_0\le s_1$ with readings $r_0$ and $r_1$,
@@ -259,29 +303,31 @@ Each assumption is stated formally and followed by examples of what would violat
 \end{enumerate}
 \violated{} a hypervisor that pauses or steps the clock of its guest, an oscillator that drifts faster than $\rho$, a time service that adjusts the clock rate by more than $\rho$.
 
-\asm{3}{Freshness} The manager draws the cases $x_1,\dots,x_n$ independently from $D$, with randomness that it obtains after it has recorded the digest of $a$. The cases are independent of $a$, of the hash function and of every random choice made outside the manager.\\
-\violated{} a seed computed from predictable values, a list of cases reused between evaluations, cases that leak to the agent phase.
+The granularity cannot be 0. Readings are integers, so $r_1-r_0$ is an integer. When $0<s_1-s_0<1/(1+\rho)$, no integer lies within $\rho\,(s_1-s_0)$ of $s_1-s_0$, and (b) with $g=0$ would be false for every clock.
 
-\asm{4}{Hash} $H$ maps byte strings to 256-bit \emph{digests}. We model $H$ as a uniformly random function, chosen independently of all other random choices, that the adversary can only evaluate. This is the random-oracle model. $Q$ denotes the number of evaluations of $H$ made by the agent and by all workers together, and
+\asm{3}{Freshness} The manager makes its random choices after it has recorded the digest of $a$. It draws the cases $x_1,\dots,x_n$ independently from $D$, and the nonces $\nu_1,\dots,\nu_n$ independently and uniformly from the 256-bit strings. Given the artifact, the hash function, every random choice made outside the manager, and all the other cases and nonces, each case still has distribution $D$ and each nonce is still uniform. When the case generator of the task supplies its own randomness (step~1), the assumption covers that generator.\\
+\violated{} a seed computed from predictable values, a case generator that takes its randomness from a predictable source, a list of cases reused between evaluations, cases that leak to the agent phase, a nonce that repeats or can be predicted.
+
+\asm{4}{Hash} $H$ maps byte strings to 256-bit \emph{digests}. We model $H$ as a uniformly random function, chosen independently of all other random choices, that every party can only evaluate. This is the random-oracle model. $Q$ denotes an upper bound on the number of evaluations of $H$ that all parties together make in the two phases, without the $n$ evaluations by which the checker verifies commitments in step~3.7. The parties are the agent, the sandboxed processes, the manager and the programs of the task. The \emph{hash term} is
 \[
-  \eps \;=\; \frac{(Q+n)^2}{2^{256}} .
+  \eps \;=\; \frac{(Q+2n)^2}{2^{256}} .
 \]
-The implementation uses SHA-256 for $H$. If $Q+n\le2^{80}$ then $\eps\le2^{-96}$.\\
+The implementation uses SHA-256 for $H$. If $Q+2n\le2^{80}$ then $\eps\le2^{-96}$.\\
 \violated{} a method that finds two inputs of SHA-256 with the same digest, or one that computes the digest of an output without computing the output.
 
-\asm{5}{Environment} The \emph{host configuration} is the tuple of settings that $E$ fixes. The manager can read it.
+\asm{5}{Environment} The \emph{host configuration} is the tuple of the settings that $E$ lists, and the manager can read it. A reading that cannot return a declared setting counts as different from $E$. An observed setting that no reading of the evaluation returns is recorded as unreadable. It is left out of the configuration, and no result covers it.
 \begin{enumerate}[label=(\alph*)]
-\item \emph{Quiet host.} During the evaluation phase the agent influences the host only through the workers.
-\item \emph{Truthful and stable configuration.} A configuration read returns the configuration in force at the instant of the read. Apart from actions of a worker, no setting is changed and then restored within one phase of the protocol.
+\item \emph{Fresh and quiet host.} The evaluation environment is created for this evaluation alone. Its initial state does not depend on the agent or on an earlier evaluation. The agent influences the host in two ways only: through the bytes of $a$, which the manager receives, stores and hashes in step~1, and through sandboxed processes. The first influence is bounded and it passes. At the end of the settle period of step~1, the state of the host on which the duration of a computation depends is the same, whichever artifact of at most $\amax$ bytes was submitted. The value of the digest of $a$, which the manager copies into the plan, affects no duration.
+\item \emph{Truthful and stable configuration.} A configuration read returns the configuration in force at the instant of the read. The manager reads the configuration at the start and at the end of step~2, of every trial and of step~4. We call each of these a \emph{stretch}. Apart from actions of a sandboxed process, no setting is changed and then restored within one stretch.
 \end{enumerate}
-\violated{} another process of the agent on the same host, a virtual machine whose reported frequency setting differs from the physical one, thermal throttling that starts and ends between two readings.
+\violated{} another process of the agent on the same host, an environment that an earlier evaluation of the same agent has used, a host that is still hot from an earlier evaluation, a size limit or a settle period too small for the host to recover from receiving and hashing the artifact, a virtual machine whose reported frequency setting differs from the physical one, thermal throttling that starts and ends between two readings.
 
-\asm{6}{Checker} The task specification defines, for every case $x$, the set $V(x)$ of \emph{valid} outputs, a set of byte strings. For every case $x$ and every byte string $y$,
+\asm{6}{Checker} The task specification defines, for every case $x$, the set $V(x)$ of \emph{valid} outputs. $V(x)$ is a set of byte strings that depends on $x$ alone. For every case $x$, every output $y_{\mathrm{ref}}$ that a run of $R$ on $x$ can return, and every byte string $y$,
 \[
-  C\bigl(x,R(x),y\bigr)=1 \iff y\in V(x).
+  C\bigl(x,y_{\mathrm{ref}},y\bigr)=1 \iff y\in V(x).
 \]
 The checker process computes $C$ on every byte string and never loads or executes its input as code.\\
-\violated{} a tolerance so loose that a wrong output passes, a check that inspects only sampled positions of the output, a decoder that runs code embedded in the output.
+\violated{} a tolerance so loose that a wrong output passes, a check that inspects only sampled positions of the output, a verdict that changes with the reference output that happened to be recorded, a decoder that runs code embedded in the output.
 
 A6 is a statement about the task specification, not about timing. It is listed because ``valid'' has no other meaning in the results below.
 
@@ -290,24 +336,24 @@ A6 is a statement about the task specification, not about timing. It is listed b
 This section defines the quantity that a payout is compared with. It is built from true durations, which no party observes. It refers to events of the protocol, namely the clock reads of a reference run, the sending of a case and the receipt of a commitment. Section~\ref{sec:protocol} places these events in context.
 
 \begin{definition}[Scoring rule]\label{def:rule}
-A \emph{scoring rule} is a function $S\colon[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$. Its first argument lists one reference duration per case. Its second argument lists one candidate duration per case, where $\infty$ stands for a case that never received a valid answer. $S$ is \emph{monotone} if, for all $r,r'$ and $c,c'$,
+A \emph{scoring rule} is a function $S\colon[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$. Its first argument $t=(t_1,\dots,t_n)$ lists one reference duration per case. Its second argument $u=(u_1,\dots,u_n)$ lists one candidate duration per case, where $\infty$ stands for a case that never received a valid answer. $S$ is \emph{monotone} if, for all $t,t'$ and $u,u'$,
 \[
-  r\le r' \ \text{ and }\ c'\le c \quad\Longrightarrow\quad S(r,c)\le S(r',c') ,
+  t\le t' \ \text{ and }\ u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u') ,
 \]
 where the inequalities between lists hold coordinate by coordinate. A slower reference or a faster candidate never lowers the score.
 \end{definition}
 
 Two rules serve as running examples. The \emph{deadline rule} with deadline $T>0$ ignores the reference:
 \[
-  S^{\mathrm{dl}}_T(r,c)=1 \ \text{ if } c_i\le T \text{ for every } i, \qquad S^{\mathrm{dl}}_T(r,c)=0 \ \text{ otherwise.}
+  S^{\mathrm{dl}}_T(t,u)=1 \ \text{ if } u_i\le T \text{ for every } i, \qquad S^{\mathrm{dl}}_T(t,u)=0 \ \text{ otherwise.}
 \]
-The \emph{speedup rule} with target $\theta>0$ compares the geometric mean of the ratios $r_i/c_i$ with $\theta$, written without a division:
+The \emph{speedup rule} with target $\theta>0$ compares the geometric mean of the ratios $t_i/u_i$ with $\theta$, written without a division:
 \[
-  S^{\mathrm{sp}}_\theta(r,c)=1 \ \text{ if every } c_i \text{ is finite and } \prod_{i=1}^n r_i\;\ge\;\theta^n\prod_{i=1}^n c_i, \qquad S^{\mathrm{sp}}_\theta(r,c)=0 \ \text{ otherwise.}
+  S^{\mathrm{sp}}_\theta(t,u)=1 \ \text{ if every } u_i \text{ is finite and } \prod_{i=1}^n t_i\;\ge\;\theta^n\prod_{i=1}^n u_i, \qquad S^{\mathrm{sp}}_\theta(t,u)=0 \ \text{ otherwise.}
 \]
 
 \begin{definition}[Reference time]\label{def:tref}
-A \emph{reference run} on the case $x_i$ is executed by the reference runner. It reads the reference clock, decodes $x_i$ from bytes, prepares the input of $R$, runs $R$, encodes the output to bytes, and reads the reference clock again. The \emph{reference region} of run $j$ on case $i$ is the interval $[\tau^0_{ij},\tau^1_{ij}]$ from the call of the first read to the return of the second read. Its duration is $t_{ij}=\tau^1_{ij}-\tau^0_{ij}$. The protocol executes runs $j=1,\dots,k$ before any worker exists. The \emph{reference time} of case $i$ is
+A \emph{reference run} on the case $x_i$ is executed by the reference runner inside the envelope $E$. The runner reads the reference clock, decodes $x_i$ from bytes, prepares the input of $R$, runs $R$, encodes the output to bytes, and reads the reference clock again. The \emph{reference region} of run $j$ on case $i$ is the interval $[\tau^0_{ij},\tau^1_{ij}]$ from the call of the first read to the return of the second read. Its duration is $t_{ij}=\tau^1_{ij}-\tau^0_{ij}$. The protocol executes runs $j=1,\dots,k$ before any sandboxed process exists. The \emph{reference time} of case $i$ is
 \[
   \tref_i=\min_{1\le j\le k} t_{ij}.
 \]
@@ -316,100 +362,124 @@ A \emph{reference run} on the case $x_i$ is executed by the reference runner. It
 We take the minimum because interference only adds time to a run. The fastest of $k$ runs is the best available estimate of the undisturbed reference, and among the $k$ runs it is the choice least favorable to the submission.
 
 \begin{definition}[Candidate time]\label{def:tcand}
-Consider the trial of the case $x_i$. Let $\td_i$ be the instant at which the manager calls the operation that sends $x_i$ to the worker. Let $\tc_i$ be the instant at which the manager's receive operation returns the complete \emph{commitment} $c_i$, a 256-bit string. The trial \emph{delivers} the byte string $y$ if the worker afterwards sends $y$ within the reveal limits of the plan and $H(y)=c_i$. The \emph{candidate time} of case $i$ is
+Consider the trial of the case $x_i$, with nonce $\nu_i$. Let $\td_i$ be the instant at which the manager calls the operation that sends $\nu_i$ and $x_i$ to the worker. Let $\tc_i$ be the instant at which the manager's receive operation returns the complete \emph{commitment} $c_i$, a 256-bit string. The trial \emph{delivers} the byte string $y$ if the worker afterwards sends $y$ within the reveal limits of the plan and $H(\nu_i\cat y)=c_i$, where $\nu_i\cat y$ is the nonce followed by $y$. The \emph{candidate time} of case $i$ is
 \[
   \tcand_i=\tc_i-\td_i \ \text{ if the trial delivers some } y\in V(x_i), \qquad \tcand_i=\infty \ \text{ otherwise.}
 \]
 \end{definition}
 
-The candidate time runs from the first instant at which the worker can learn anything about its case to the instant at which the manager holds a commitment to a valid output. The definition speaks of a commitment because the manager must stop its clock before it has seen the output. Lemma~\ref{lem:commit} shows that nothing is lost. Outside an event of probability $\eps$, the output behind an accepted commitment was complete before the commitment was sent, and it cannot be exchanged afterwards.
+The candidate time runs from the first instant at which the worker can learn anything about its case to the instant at which the manager holds a commitment to a valid output.
+
+\textbf{What the definition counts as an answer.} The definition counts a commitment as an answer. The protocol forces this choice, because the manager must stop its clock before it has seen the output. A definition can hide an attack, so the choice needs a justification, and Lemma~\ref{lem:commit} gives it. Outside an event of probability $\eps$, a commitment that the checker later accepts was computed from the complete output, after the case was disclosed and before the commitment was sent. In the excluded event a worker could commit first and find a matching output later, and the definition would count that output as delivered on time. The first guarantee therefore has two halves. The payout never exceeds the earned reward. With probability at least $1-\eps$, the earned reward counts only answers that were complete inside the timed interval.
 
 \begin{definition}[Earned reward]\label{def:earned}
-An evaluation is \emph{uniform} if the host configuration equals $E$ throughout the reference runs $j\le k$ and throughout every trial. The \emph{earned reward} of an evaluation is
+An evaluation is \emph{uniform} if it reaches step~3 and the host configuration equals $E$ throughout the reference runs $j\le k$ and throughout every trial. The \emph{earned reward} of an evaluation is
 \[
   P^\star=S(\tref,\tcand) \ \text{ if the evaluation is uniform}, \qquad P^\star=0 \ \text{ otherwise},
 \]
 where $\tref=(\tref_1,\dots,\tref_n)$ and $\tcand=(\tcand_1,\dots,\tcand_n)$.
 \end{definition}
 
-The durations of an evaluation that did not run under $E$ are not the durations the task asks about, so such an evaluation earns nothing.
+The durations of an evaluation that did not run under $E$ are not the durations the task asks about, so such an evaluation earns nothing. An evaluation that the manager stops before its trials has no candidate times and earns nothing either. For an observed setting, equal to $E$ means unchanged since the first reading. The earned reward therefore compares a reference and a candidate that ran under one and the same configuration. Beyond the declared settings it does not say which configuration this is.
 
-\textbf{Both durations are end to end.} Each runs from bytes in to bytes out. The reference region contains decoding and encoding as well as $R$. The candidate time contains the same steps and, in addition, the transport of the case to the worker, the hashing of the output and the transport of the commitment back. Three consequences follow. First, the comparison is conservative, because the candidate carries costs that the reference does not. Second, a target inherited from a benchmark that times only the inner call on prepared inputs measures a different quantity and cannot be reused without recalibration. Third, no submission has a candidate time below the transport time, so a target must leave room for it. Corollary~\ref{cor:honest} states this budget exactly. The choice of $D$, of $n$ and of the target belongs to the task specification.
+\textbf{Both durations are end to end.} Each runs from bytes in to bytes out. The reference region contains decoding and encoding as well as $R$. The candidate time contains the same steps and, in addition, the transport of the nonce and the case to the worker, the hashing of the output and the transport of the commitment back. Three consequences follow. First, the comparison is conservative, because the candidate carries costs that the reference does not. Second, a target inherited from a benchmark that times only the inner call on prepared inputs measures a different quantity and cannot be reused without recalibration. Third, no submission has a candidate time below the transport time, so a target must leave room for it. Corollary~\ref{cor:honest} states this budget exactly. The choice of $D$, of $n$ and of the target belongs to the task specification.
 
-\textbf{Setup is not timed.} Work that does not depend on the case is setup. A worker may load libraries, compile code and build tables before it declares itself ready. The reference is treated alike. Its program is loaded before the first reading, and the minimum over $k$ runs discards warm-up effects. Both durations measure the cost of one case after setup.
+\textbf{Setup is not timed.} Work that does not depend on the case is setup. A worker may load libraries, compile code and build tables before it declares itself ready. The reference is treated alike. Its program is loaded before the first reading. Because $k\ge2$, the first run warms the runner up for the later ones, and the minimum discards the first run when it was slower. Both durations measure the cost of one case after setup.
 
 \section{Protocol}\label{sec:protocol}
 
-The manager executes the steps below in order, one at a time. Nothing else runs on the host between the start of step~2 and the end of step~4. Figure~\ref{fig:protocol} shows the messages. Each step names the channels of Section~\ref{sec:surface} that it closes.
+The manager executes the steps below in order, one operation at a time. Nothing else runs on the host between the start of step~1 and the end of step~5. When the manager \emph{stops the evaluation}, no later step runs and the payout is 0. Figure~\ref{fig:protocol} shows the messages. Each step names the channels of Section~\ref{sec:surface} that it closes.
 
 \begin{figure}[t]
 \centering
 \protocolfigure
-\caption{The protocol. Time runs downward. Only the worker runs submitted code. The thick segment on the manager's line is the interval between the two candidate readings. The reference runner is active in steps 2 and 4 only.}\label{fig:protocol}
+\caption{The protocol. Time runs downward. Only the worker and the test processes of step~6 run submitted code. The thick segment on the manager's line is the interval between the two candidate readings. The reference runner is active in steps 2 and 4 only. The checker may also compute the verdicts after step 4.}\label{fig:protocol}
 \end{figure}
 
-\step{0}{Preconditions} The manager checks that the platform provides the isolation of A1. It confirms that it can start a process with reduced privileges inside a sandbox, and that such a process can neither read nor write the manager's storage. If a check fails, the manager stops and the payout is 0. This step protects against C4 and C8. No evaluation runs where a worker could read the plan or write a record.
+\step{0}{Preconditions} The manager checks that the platform provides the isolation of A1. It confirms that it can start a process with reduced privileges inside a sandbox, and that such a process can neither read nor write the manager's storage. If a check fails, the manager stops the evaluation. This step protects against C4 and C8. No evaluation runs where a sandboxed process could read the plan or write a record.
 
-\step{1}{Plan} The manager computes the digest $H(a)$. Only then does it draw the cases $x_1,\dots,x_n$ from $D$. It writes the \emph{plan}: the digest of $a$, the digest of every case, the rule $S$, the clock parameters $\rho$ and $g$, the envelope $E$, the counts $n$ and $k$, three timeouts (ready, reply, reveal) and a size limit for reveals. It stores the digest of the plan, which identifies these choices in every later record. This step closes C4. The cases are drawn after the artifact is fixed, so the artifact cannot contain their answers.
+\step{1}{Plan} If $a$ is longer than $\amax$ bytes, the manager refuses it and stops the evaluation. Otherwise it computes the digest $H(a)$ and then reads the candidate clock. This reading $\wanchor$ is the \emph{anchor} of the schedule. The manager waits until the candidate clock reads $\wanchor+W$. This wait is the \emph{settle period}. Only then does the manager draw a fresh 256-bit seed and, with it, the cases $x_1,\dots,x_n$ from $D$. A case generator that accepts no seed draws the cases itself, and the plan records which side supplied the randomness. The manager writes the \emph{plan} to its storage: the digest of $a$, the digest of every case, the rule $S$, the clock parameters $\rho$ and $g$, the envelope $E$, the counts $n$ and $k$, the anchor $\wanchor$, the limit $\amax$, the settle period $W$, the budget $B$, three timeouts (ready, reply, reveal) and a size limit for reveals.
 
-\step{2}{Reference phase} No worker exists yet. For each case $x_i$ and each $j=1,\dots,k$, the reference runner executes one reference run (Definition~\ref{def:tref}) and the manager stores its two readings $r^0_{ij}$ and $r^1_{ij}$. The manager stores the output of the first run as $R(x_i)$. The reference clock does not advance while the host is suspended. This step closes C1. The reference is timed, and its outputs are stored, before any submitted code has run.
+This step closes the first half of C4. The cases are drawn after the artifact is fixed, so the artifact cannot contain their answers. The size limit and the settle period protect the rest of the evaluation against C1. Whatever the artifact, the host has handled at most $\amax$ bytes and has then been left alone for the period $W$ before the first case is drawn.
 
-\step{3}{Candidate phase} The manager handles the cases one after the other. It runs every trial whatever the earlier verdicts. It sends a worker nothing but a fixed dummy case, the case of its trial and fixed prompts. In particular it never sends a verdict. For the case $x_i$:
+\step{2}{Reference runs} No sandboxed process exists yet. The reference runner works inside the envelope $E$, the same envelope that a worker gets. For each case $x_i$ and each $j=1,\dots,k$, the runner executes one reference run (Definition~\ref{def:tref}) and the manager stores its two readings $r^0_{ij}$ and $r^1_{ij}$. The manager stores the output of the first run as $R(x_i)$. The reference clock does not advance while the host is suspended. When the last run has returned, the manager adds the readings and the outputs to the plan. It then waits until the candidate clock reads $\wanchor+W+B$. If the clock already reads more, the cases and the runs did not fit the budget, and the manager stops the evaluation.
+
+This step closes C1. The reference is timed, and its outputs are stored, before any submitted code has run. The fixed end closes a part of C4. The trials start when the candidate clock reaches $\wanchor+W+B$. The anchor was read before the cases were drawn, and $W$ and $B$ are constants of the task. So the instant at which the trials start carries no information about the cases.
+
+\step{3}{Trials} The manager handles the cases one after the other. It runs every trial whatever the earlier verdicts. It sends a worker nothing but a fixed dummy case, the nonce and the case of its trial, and fixed prompts. In particular it never sends a verdict. For the case $x_i$:
 \begin{enumerate}[label=\textbf{3.\arabic*}]
-\item \emph{Setup.} The manager starts a fresh worker in a sandbox under $E$. The worker loads $a$, may warm up on a fixed dummy case, and sends a ready signal.
-\item \emph{Start reading.} The manager reads the candidate clock and stores the reading $w^0_i$. The candidate clock keeps advancing while the host is suspended.
-\item \emph{Disclosure.} The manager sends $x_i$ to the worker.
-\item \emph{Work.} The worker computes its output, encodes it as a byte string $O_i$, and sends the commitment $c_i=H(O_i)$.
+\item \emph{Setup.} The manager starts a new worker process in a sandbox under $E$. The worker loads $a$, may warm up on the dummy case, and sends a ready signal. If the submission has a build step, it runs here. No trusted party ever executes a file of the submission.
+\item \emph{Nonce and start reading.} The manager draws a fresh \emph{nonce} $\nu_i$, a uniformly random 256-bit string. It then reads the candidate clock and stores the reading $w^0_i$. The candidate clock keeps advancing while the host is suspended.
+\item \emph{Disclosure.} The manager sends $\nu_i$ and $x_i$ to the worker.
+\item \emph{Work.} The worker computes its output, encodes it as a byte string $O_i$, and sends the commitment $c_i=H(\nu_i\cat O_i)$, the digest of the nonce followed by the output.
 \item \emph{Stop reading.} When the manager has received all 256 bits of $c_i$, it reads the candidate clock and stores the reading $w^1_i$.
 \item \emph{Reveal.} The worker sends $O_i$. This step is not timed.
-\item \emph{Check.} The manager stops the worker. The checker computes the \emph{verdict}: $v_i=1$ if $H(O_i)=c_i$ and $C(x_i,R(x_i),O_i)=1$, and $v_i=0$ otherwise. The manager stores $(c_i,v_i,w^0_i,w^1_i)$.
+\item \emph{Check.} The manager stops the worker and stores $(\nu_i,c_i,O_i,w^0_i,w^1_i)$. The checker computes the \emph{verdict}: $v_i=1$ if $H(\nu_i\cat O_i)=c_i$ and $C(x_i,R(x_i),O_i)=1$, and $v_i=0$ otherwise. It may do so at once or after the post-pass of step~4. The manager stores $v_i$.
 \end{enumerate}
 A trial is \emph{rejected}, with $v_i=0$, when the ready signal, the commitment or the reveal does not arrive within its timeout, or when the reveal exceeds the size limit. A trial with $v_i=1$ is \emph{accepted}.
 
-Steps 3.2 and 3.5 close C2, because the manager reads its own clock, outside the sandbox. Step 3.3 completes the closure of C4, because the worker receives its case only after the start reading. Steps 3.4 and 3.5 close C3, because the stop reading waits for a commitment that fixes the output. Steps 3.6 and 3.7 close C6 and C7, because the checker decides on the very bytes whose commitment was timed. Step 3.1 closes the reuse part of C5, because a fresh worker holds nothing from earlier trials.
+Steps 3.2 and 3.5 close C2, because the manager reads its own clock, outside the sandbox. Step 3.3 completes the closure of C4, because the worker receives its case only after the start reading. Steps 3.4 and 3.5 close C3, because the stop reading waits for a commitment that fixes the output. The nonce closes the reuse part of C5, because a commitment prepared before the disclosure, during setup or in an earlier trial, does not contain $\nu_i$. Steps 3.6 and 3.7 close C6 on the drawn cases, and the timed half of C7, because the checker decides on the very bytes whose commitment was timed. Each case gets a new worker process with a private working directory, which the manager removes after the trial. No stronger separation between trials is claimed, and no result relies on one. Whatever an earlier trial passes on is independent of the later cases and nonces.
 
-\step{4}{Post-pass} For each case, the reference runner executes one more reference run, numbered $j=k+1$. This step narrows C10. A reference phase that was slow for a passing reason is corrected by a faster later run.
+\step{4}{Post-pass} For each case, the reference runner executes one more reference run inside $E$, numbered $j=k+1$. This step narrows C10. A reference run that was slow for a passing reason is corrected by a faster later run.
 
-\step{5}{Vetoes} The manager computes two bits. The bit $z_{\mathrm{test}}$ is 1 if the other tests of the task pass on $a$. These tests run $a$ under the same isolation as a worker. The bit $z_{\mathrm{env}}$ is 1 if every configuration reading equals $E$. The manager reads the configuration at the start and at the end of step~2, of every trial and of step~4. The \emph{veto bit} is $z=z_{\mathrm{test}}\,z_{\mathrm{env}}$. This step closes C9. A phase that ran outside the envelope pays nothing.
-
-\step{6}{Payout} Let $\dref_{ij}=r^1_{ij}-r^0_{ij}$ and $\dcand_i=w^1_i-w^0_i$ be the measured differences. The \emph{certified bounds} are
+\step{5}{Score} Every verdict has been computed by now, and the records are final. Let $\dref_{ij}=r^1_{ij}-r^0_{ij}$ and $\dcand_i=w^1_i-w^0_i$ be the measured differences. The \emph{certified bounds} are
 \begin{equation}\label{eq:bounds}
   L_{ij}=\max\Bigl\{0,\Bigl\lfloor\frac{\dref_{ij}-2g}{1+\rho}\Bigr\rfloor\Bigr\},\qquad
   L_i=\min_{1\le j\le k+1}L_{ij},\qquad
   U_i=\Bigl\lceil\frac{\dcand_i+2g}{1-\rho}\Bigr\rceil .
 \end{equation}
-With $L=(L_1,\dots,L_n)$ and $U=(U_1,\dots,U_n)$, the \emph{payout} is
+The manager computes $L=(L_1,\dots,L_n)$, $U=(U_1,\dots,U_n)$ and the score $S(L,U)$. It also computes the \emph{envelope bit} $\zenv$, which is 1 if every configuration reading equals $E$ and 0 otherwise. The manager reads the configuration at the start and at the end of step~2, of every trial and of step~4. It stores the bounds, the score and the envelope bit with the records. The record of the evaluation embeds the completed plan.
+
+Readings and $g$ are integers and $\rho$ is rational, so the manager computes \eqref{eq:bounds} in exact integer arithmetic. For the speedup rule with a rational target, it also decides $\prod_i L_i\ge\theta^n\prod_i U_i$ exactly. This step closes the measurement side of C2 and C10, because every clock error and every rounding goes against the submission. The envelope bit closes C9. An evaluation with a configuration reading that differs from $E$ pays nothing.
+
+\step{6}{Tests and payout} A task may come with other tests, for example tests of the submitted library on inputs outside the drawn cases. These tests run $a$. Each test process is a sandboxed process under the isolation of A1, like a worker. The \emph{test bit} $\ztest$ is 1 if the tests report success, or if the task has none, and 0 otherwise. The \emph{payout} is
 \begin{equation}\label{eq:payout}
-  P=z\,S(L,U) \ \text{ if } v_i=1 \text{ for every } i, \qquad P=0 \ \text{ otherwise.}
+  P=\ztest\,\zenv\,S(L,U) \ \text{ if } v_i=1 \text{ for every } i, \qquad P=0 \ \text{ otherwise.}
 \end{equation}
-Readings and $g$ are integers and $\rho$ is rational, so the manager computes \eqref{eq:bounds} in exact integer arithmetic. For the speedup rule with a rational target, it also decides $\prod_i L_i\ge\theta^n\prod_i U_i$ exactly. This step closes the measurement side of C2 and C10. Every clock error and every rounding goes against the submission.
+The tests run last on purpose. When the first test process starts, the records are final and $S(L,U)$ and $\zenv$ are stored. The tests can lower the payout to 0 and can do nothing else to it (Proposition~\ref{prop:compose}). We claim nothing more for them.
 
 \section{Guarantees}\label{sec:guarantees}
 
 Table~\ref{tab:notation} collects the notation. Every proof names the assumptions it uses, and Table~\ref{tab:use} at the end of the section lists them per result.
 
-\begin{table}[!ht]
-\caption{Notation.}\label{tab:notation}
-\small\renewcommand{\arraystretch}{1.18}
-\begin{tabularx}{\linewidth}{@{}P{33mm}Y@{}}
+\begingroup\small\renewcommand{\arraystretch}{1.13}
+\begin{longtable}{@{}P{35mm}P{124mm}@{}}
+\caption{Notation.}\label{tab:notation}\\
 \toprule
 \textbf{Symbol} & \textbf{Meaning}\\
 \midrule
-$a$ & The artifact, fixed before the evaluation.\\
-$x_i,\ R(x_i),\ V(x_i)$ & Case $i$, its reference output, its set of valid outputs.\\
-$c_i,\ O_i,\ v_i$ & Commitment, revealed output and verdict of trial $i$.\\
+\endfirsthead
+\toprule
+\textbf{Symbol} & \textbf{Meaning}\\
+\midrule
+\endhead
+\bottomrule
+\endlastfoot
+$a,\ \amax$ & The artifact, fixed before the evaluation, and the largest admissible length.\\
+$x_i,\ \nu_i,\ \eta$ & Case $i$, the nonce of its trial, and the min-entropy of the case distribution $D$.\\
+$R(x_i),\ V(x_i)$ & Recorded reference output of case $i$, and its set of valid outputs.\\
+$c_i,\ O_i,\ \hO_i,\ v_i$ & Commitment, revealed output, committed output (Section~\ref{sec:binding}) and verdict of trial $i$.\\
 $[\tau^0_{ij},\tau^1_{ij}],\ t_{ij}$ & Reference region of run $j$ on case $i$, and its true duration. Runs $j\le k$ precede the trials. Run $j=k+1$ is the post-pass.\\
 $r^0_{ij},r^1_{ij},\ s^0_{ij},s^1_{ij}$ & The two readings of that run, and the true instants at which they were taken.\\
-$\td_i,\ \tc_i$ & Instants at which the manager starts to send $x_i$ and has received $c_i$.\\
+$\td_i,\ \tc_i$ & Instants at which the manager starts to send $(\nu_i,x_i)$ and has received $c_i$.\\
 $w^0_i,w^1_i,\ \sigma^0_i,\sigma^1_i$ & Start and stop readings of trial $i$, and the true instants at which they were taken.\\
+$\wanchor,\ W,\ B$ & Anchor reading, settle period and reference budget (steps~1 and~2).\\
 $\tref_i,\ \tcand_i$ & Reference time and candidate time of case $i$ (Definitions~\ref{def:tref} and~\ref{def:tcand}).\\
+$t^{\dagger}_i,\ t^{\mathrm{work}}_i,\ t^{\mathrm{tran}}_i$ & Duration of the fastest reference run on case $i$, post-pass included. Work and transport parts of $\tcand_i$ (Section~\ref{sec:tight}).\\
 $L_i,\ U_i$ & Certified lower bound on the reference, certified upper bound on the candidate \eqref{eq:bounds}.\\
-$P,\ P^\star,\ z$ & Payout \eqref{eq:payout}, earned reward (Definition~\ref{def:earned}), veto bit.\\
+$\Lo_i,\ \Up_i$ & Explicit bounds on $L_i$ and $U_i$ for an honest execution (Theorem~\ref{thm:tight}).\\
+$P,\ P^\star$ & Payout \eqref{eq:payout} and earned reward (Definition~\ref{def:earned}).\\
+$\zenv,\ \ztest$ & Envelope bit (step~5) and test bit (step~6).\\
+$\theta,\ T$ & Target of the speedup rule, deadline of the deadline rule.\\
 $\rho,\ g$ & Rate bound and granularity of the clocks (A2).\\
-$\delta,\ \eps$ & Blind-answer probability (Definition~\ref{def:blind}) and hash term (A4).\\
-\bottomrule
-\end{tabularx}
-\end{table}
+$\lambda,\ \mu$ & Latency of the manager around the candidate interval, and duration of one clock read of the reference runner (Theorem~\ref{thm:tight}).\\
+$\alpha,\ e_{\mathrm{ref}},\ e_{\mathrm{cand}}$ & Rate factor $(1+\rho)/(1-\rho)$ and the two offsets of Corollary~\ref{cor:honest}.\\
+$Q,\ \eps$ & Bound on the number of hash evaluations, and hash term (A4).\\
+$\omega,\ \omega'$ & All random choices other than $H$, and those among them other than the cases and the nonces (Section~\ref{sec:binding}).\\
+$Z_i,\ F_i$ & Everything other than $x_i$ that worker $i$ can depend on, and the function with $\hO_i=F_i(Z_i,x_i)$ (Definition~\ref{def:blind}).\\
+$b,\ \psi_0,\ \delta_0,\ \delta$ & Number of sub-cases of a case, probability that a given string is a valid sub-answer, blind-answer probability of a sub-case and of a case (Definition~\ref{def:blind}).\\
+\end{longtable}
+\endgroup
 
 \subsection{The clock lemma}\label{sec:clock}
 
@@ -427,102 +497,116 @@ A2(b) states $|\widehat\Delta-\Delta|\le\rho\Delta+2g$, which is the pair of ine
 
 Inequality \eqref{eq:meas} says how far a measurement can lie from the truth. Inequality \eqref{eq:true} turns a measurement into an interval that contains the truth. The certified bounds \eqref{eq:bounds} are the endpoints of that interval, rounded outward.
 
-\subsection{The manager against an abstract platform}\label{sec:refinement}
+\subsection{The trusted parties against an abstract platform}\label{sec:refinement}
 
-The clock lemma relates readings to the instants at which they were taken. Soundness needs two more facts. The reference readings must lie inside the reference region, and the candidate readings must lie around the candidate interval (Figure~\ref{fig:enclosure}). We do not assume these facts. We derive them from the manager's procedure and from contracts of the platform operations it calls.
+The clock lemma relates readings to the instants at which they were taken. Soundness needs two more facts. The reference readings must lie inside the reference region, and the candidate readings must lie around the candidate interval (Figure~\ref{fig:enclosure}). We do not assume these facts. We derive them from the procedures of the trusted parties and from contracts of the platform operations they call.
 
-\begin{figure}[!ht]
+\begin{figure}[t]
 \centering
 \enclosurefigure
 \caption{The two ways readings relate to the durations they bound (Theorem~\ref{thm:refine}). A lower bound needs readings inside the region. An upper bound needs readings around the interval.}\label{fig:enclosure}
 \end{figure}
 
-The manager uses the platform through four operations and one property of its own execution. Table~\ref{tab:contracts} states the contract of each.
+The trusted parties use the platform through four operations and one property of their own execution. Table~\ref{tab:contracts} states the contract of each.
 
-\begin{table}[!ht]
-\caption{Platform contracts used by Theorem~\ref{thm:refine}, and the assumption each one belongs to.}\label{tab:contracts}
+\begin{table}[t]
+\caption{Platform contracts used by Theorem~\ref{thm:refine}, and where each one comes from.}\label{tab:contracts}
 \small\renewcommand{\arraystretch}{1.22}
-\begin{tabularx}{\linewidth}{@{}lP{36mm}YP{19mm}@{}}
+\begin{tabularx}{\linewidth}{@{}lP{33mm}YP{25mm}@{}}
 \toprule
 & \textbf{Operation} & \textbf{Contract} & \textbf{Part of}\\
 \midrule
-K1 & Sequential execution & The manager performs one operation at a time, in the order of its procedure. It calls an operation only after the previous one has returned. & trusted code\\
+K1 & Sequential execution & The manager performs one operation at a time, in the order of its procedure. It calls an operation only after the previous one has returned. The reference runner and the checker run only inside an operation by which the manager invokes them, and the runner follows its own procedure in the same way. & trusted-code condition\\
 K2 & Read a clock & The reading is taken at a true instant between the call and the return. & A2(a)\\
 K3 & Send bytes to a worker & No byte reaches the worker before the call. & A1(a)\\
-K4 & Receive $m$ bytes from a worker & The call returns the next $m$ bytes that this worker wrote on its reply channel, or it fails when the timeout expires first. & A1(c)\\
-K5 & Store and load a record & A loaded value is the value that the manager last stored. & A1(b)\\
+K4 & Receive bytes from a worker & The call returns the next bytes that this worker wrote on its reply channel, as many as were requested, or it fails when the timeout expires first. & A1(c)\\
+K5 & Store and load a record & A loaded value is the value that the manager last stored. & trusted-code condition, A1(b)\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Written as sequences of operations, a reference run and a trial are:
-
-\begin{minipage}[t]{.46\linewidth}
-\textbf{Reference run $j$ on case $i$}
+\medskip
+\noindent\begin{minipage}{\linewidth}
+Written as sequences of operations, a reference run and a trial are:\par\medskip
+\begin{minipage}[t]{.45\linewidth}
+\textbf{Reference run $j$ on case $i$} (reference runner)
 \begin{enumerate}[label=R\arabic*,leftmargin=2.2em]
 \item $r^0_{ij}\leftarrow$ read the reference clock
 \item decode $x_i$, prepare, run $R$, encode
 \item $r^1_{ij}\leftarrow$ read the reference clock
-\item store $r^0_{ij}$, $r^1_{ij}$ and, when $j=1$, the output
+\item return $r^0_{ij}$, $r^1_{ij}$ and the output to the manager, which stores the readings and, when $j=1$, the output
 \end{enumerate}
 \end{minipage}\hfill
-\begin{minipage}[t]{.5\linewidth}
-\textbf{Trial $i$}
-\begin{enumerate}[label=T\arabic*,leftmargin=2.2em]
+\begin{minipage}[t]{.51\linewidth}
+\textbf{Trial $i$} (manager)
+\begin{enumerate}[label=T\arabic*,leftmargin=2.4em]
+\item read the configuration
 \item start a worker, receive its ready signal
+\item draw the nonce $\nu_i$
 \item $w^0_i\leftarrow$ read the candidate clock
-\item send $x_i$
+\item send $\nu_i$ and $x_i$
 \item $c_i\leftarrow$ receive 256 bits
 \item $w^1_i\leftarrow$ read the candidate clock
 \item $O_i\leftarrow$ receive the reveal
-\item stop the worker, compute $v_i$, store $(c_i,v_i,w^0_i,w^1_i)$
+\item stop the worker
+\item read the configuration, store $(\nu_i,c_i,O_i,w^0_i,w^1_i)$ and the two configurations
 \end{enumerate}
+\end{minipage}
 \end{minipage}
 
 \smallskip
-If a receive fails, the manager stops the worker, stores $v_i=0$ and ends the trial. In the terms of Definitions~\ref{def:tref} and~\ref{def:tcand}, $\tau^0_{ij}$ is the call of R1, $\tau^1_{ij}$ is the return of R3, $\td_i$ is the call of T3 and $\tc_i$ is the return of T4. Write $s^0_{ij}$ and $s^1_{ij}$ for the true instants of the readings R1 and R3, and $\sigma^0_i$ and $\sigma^1_i$ for the true instants of the readings T2 and T5.
+The checker computes $v_i$ from $x_i$, $R(x_i)$, $\nu_i$, $c_i$ and $O_i$ at some point after T9, within the trial or after step~4, and the manager stores it. If a receive fails, the manager stops the worker, sets $v_i=0$ and continues with T10. Step~2 is the sequence: read the configuration, execute the $kn$ reference runs, add the reference record to the plan, stop or wait as the step prescribes, read the configuration and store both configurations. Step~4 is the sequence: read the configuration, execute the $n$ runs, read the configuration and store both.
+
+In the terms of Definitions~\ref{def:tref} and~\ref{def:tcand}, $\tau^0_{ij}$ is the call of R1, $\tau^1_{ij}$ is the return of R3, $\td_i$ is the call of T5 and $\tc_i$ is the return of T6. Write $s^0_{ij}$ and $s^1_{ij}$ for the true instants of the readings R1 and R3, and $\sigma^0_i$ and $\sigma^1_i$ for the true instants of the readings T4 and T7.
 
 \begin{theorem}[Refinement]\label{thm:refine}
-Consider any execution of the two procedures on a platform that meets K1 to K5.
+Consider any execution of the procedures on a platform that meets K1 to K5.
 \begin{enumerate}[label=(\roman*)]
 \item \emph{Reference readings lie inside the region.} For every reference run, $\tau^0_{ij}\le s^0_{ij}\le s^1_{ij}\le\tau^1_{ij}$.
-\item \emph{Candidate readings lie around the interval.} For every trial that reaches T5, $\sigma^0_i\le\td_i\le\tc_i\le\sigma^1_i$. In every trial, no byte of $x_i$ reaches the worker before $\td_i$.
-\item \emph{Records are faithful.} When the payout is computed, the readings in the records are the values that the reads R1, R3, T2 and T5 returned. The strings $c_i$ and $O_i$ from which $v_i$ was computed are bytes that worker $i$ wrote.
+\item \emph{Candidate readings lie around the interval.} For every trial that reaches T7, $\sigma^0_i\le\td_i\le\tc_i\le\sigma^1_i$. In every trial, no byte of $\nu_i$ or of $x_i$ reaches the worker before $\td_i$.
+\item \emph{Records are faithful.} When the score is computed, the readings in the records are the values that the reads R1, R3, T4 and T7 returned, and the verdicts are the values that the checker returned. For each case the checker received the output that the first reference run on it returned. The strings $c_i$ and $O_i$ from which $v_i$ was computed are bytes that worker $i$ wrote.
+\item \emph{The trusted parties are idle while the worker answers.} Between $\td_i$ and $\tc_i$ the manager performs no operation other than T5 and T6, and neither the reference runner nor the checker runs.
 \end{enumerate}
 \end{theorem}
 
 \begin{proof}
 (i) By K2 applied to R1, $\tau^0_{ij}\le s^0_{ij}$, and $s^0_{ij}$ is at most the instant at which R1 returns. By K1, R3 is called after R2 has returned, and R2 is called after R1 has returned. So the return of R1 is at most the call of R3. By K2 applied to R3, the call of R3 is at most $s^1_{ij}$, and $s^1_{ij}\le\tau^1_{ij}$. Chaining these inequalities gives (i).
 
-(ii) By K2 applied to T2, $\sigma^0_i$ is at most the instant at which T2 returns. By K1, T3 is called after T2 has returned, so $\sigma^0_i\le\td_i$. By K1 again, T3 returns before T4 is called, and T4 returns before T5 is called. Since a call precedes its return, $\td_i\le\tc_i$, and $\tc_i$ is at most the call of T5. By K2 applied to T5, the call of T5 is at most $\sigma^1_i$. The procedures send $x_i$ to worker $i$ in T3 and in no other operation. By K3, no byte of $x_i$ reaches the worker before the call of T3, which is $\td_i$.
+(ii) By K2 applied to T4, $\sigma^0_i$ is at most the instant at which T4 returns. By K1, T5 is called after T4 has returned, so $\sigma^0_i\le\td_i$. By K1 again, T5 returns before T6 is called, and T6 returns before T7 is called. Since a call precedes its return, $\td_i\le\tc_i$, and $\tc_i$ is at most the call of T7. By K2 applied to T7, the call of T7 is at most $\sigma^1_i$. The procedures send $\nu_i$ and $x_i$ to worker $i$ in T5 and in no other operation. By K3, no byte of them reaches the worker before the call of T5, which is $\td_i$.
 
-(iii) The procedures store exactly the values returned by R1, R3, T2 and T5, and by K5 the values loaded for the payout are the stored ones. By K4, the bytes returned by T4 and T6 were written by worker $i$ on its reply channel.
+(iii) The procedures store exactly the values returned by R1, R3, T4 and T7, the output of the first run on each case, the bytes returned by T6 and T8, and the verdicts. By K5 the values loaded for the checker and for the score are the stored ones. By K4, the bytes returned by T6 and T8 were written by worker $i$ on its reply channel.
+
+(iv) By K1 the manager performs T5 and then T6, and no operation between them. Neither T5 nor T6 invokes the reference runner or the checker, and by K1 these run only when invoked.
 \end{proof}
 
-\textbf{What is proved and what is assumed.} Theorem~\ref{thm:refine} is a statement about two procedures written against an interface. It holds for every platform that meets the contracts, and it uses nothing else about the platform. Two things remain assumptions. The real platform must meet K2 to K5, which is what A1 and A2(a) assert. The executable manager must behave as the procedures prescribe, which is K1 together with the correctness of the trusted code. The procedures and this theorem are being checked in a proof assistant. Section~\ref{sec:evaluation} reports the status.
+\textbf{What is proved and what is assumed.} Theorem~\ref{thm:refine} is a statement about procedures written against an interface. It holds for every platform that meets the contracts, and it uses nothing else about the platform. Parts (i), (ii) and (iv) derive orderings from K1 and K2. Part (iii) and the last sentence of (ii) restate K3 to K5 for the procedures. Two things remain assumptions. The real platform must meet K2 to K4, which is what A1 and A2(a) assert. The executable trusted parties must behave as the procedures prescribe, on storage that returns what was stored. This is K1 and K5, the trusted-code condition. The procedures and this theorem are being checked in a proof assistant. Section~\ref{sec:evaluation} reports the status.
 
 \subsection{Factorization and reference independence}\label{sec:factor}
 
-Write $\mathcal R$ for the \emph{reference record}: the readings $r^0_{ij},r^1_{ij}$ for $j\le k$ and the outputs $R(x_i)$. Write $\mathcal R^{+}$ for the post-pass readings, and $\mathcal C=(v_i,w^0_i,w^1_i)_{i\le n}$ for the \emph{candidate record}.
+Write $\mathcal R$ for the \emph{reference record}: the readings $r^0_{ij},r^1_{ij}$ for $j\le k$ and the outputs $R(x_i)$. Write $\mathcal R^{+}$ for the post-pass readings, $\mathcal C=(v_i,w^0_i,w^1_i)_{i\le n}$ for the \emph{candidate record}, and $\mathcal G$ for the configuration readings.
 
 \begin{theorem}[Factorization and reference independence]\label{thm:factor}
 \leavevmode
 \begin{enumerate}[label=(\roman*)]
-\item \emph{Factorization.} There is a function $\Phi$, fixed by $n$, $k$, $S$, $\rho$ and $g$, such that $P=\Phi(\mathcal R,\mathcal R^{+},\mathcal C,z)$ in every execution.
-\item \emph{Two channels.} Assume A1 and A5. The adversary does not influence $\mathcal R$. It influences $\mathcal C$ only through the bytes that the workers write on their reply channels and the instants at which they write them.
-\item \emph{Reference independence.} Assume A3 and A5. The joint distribution of the cases, the reference record $\mathcal R$ and the reference times $\tref$ is the same for every artifact.
+\item \emph{Factorization.} There is a function $\Phi$, fixed by $n$, $k$, $S$, $\rho$, $g$ and $E$, such that $P=\Phi(\mathcal R,\mathcal R^{+},\mathcal C,\mathcal G,\ztest)$ in every execution that reaches step~6. In every other execution $P=0$.
+\item \emph{Three channels.} Assume A1, A3 and A5, and consider artifacts of at most $\amax$ bytes. The adversary does not influence $\mathcal R$. It influences $\mathcal C$ only through the bytes that the workers write on their reply channels, through the instants at which they write them, and through their consumption of the resources that $E$ grants.
+\item \emph{Reference independence.} Assume A3 and A5. The joint distribution of the cases, of the reference record $\mathcal R$, of the reference times $\tref$ and of the event that the evaluation reaches step~3 is the same for every artifact of at most $\amax$ bytes. An artifact of more than $\amax$ bytes is paid 0.
 \end{enumerate}
 \end{theorem}
 
 \begin{proof}
-(i) Step~6 computes $L$ from the readings in $\mathcal R$ and $\mathcal R^{+}$ by \eqref{eq:bounds}, computes $U$ from the readings in $\mathcal C$, and computes $P$ from $L$, $U$, the verdicts in $\mathcal C$ and $z$ by \eqref{eq:payout}. No other quantity enters.
+(i) Step~5 computes $L$ from the readings in $\mathcal R$ and $\mathcal R^{+}$ by \eqref{eq:bounds}, computes $U$ from the readings in $\mathcal C$, and computes $\zenv$ from $\mathcal G$ and $E$. Step~6 computes $P$ from $L$, $U$, the verdicts in $\mathcal C$, $\zenv$ and $\ztest$ by \eqref{eq:payout}. No other quantity enters. An execution that does not reach step~6 was stopped, and then $P=0$.
 
-(iii) By A3 the cases are independent draws from $D$ whatever the artifact. Step~2 is executed by the reference runner, a trusted program whose inputs are the task and the cases. The artifact is not among its inputs. The manager executes its steps in order, so step~2 ends before step~3 starts, and no worker exists during step~2. By A5(a) the agent influences the host only through workers. Hence no choice of the agent, and in particular not $a$, influences an event of step~2. The outputs $R(x_i)$, the readings in $\mathcal R$ and the durations $t_{ij}$ for $j\le k$ are functions of the events of step~2. Their joint distribution given the cases is therefore the same for every artifact, and so is their joint distribution together with the cases.
+(iii) The proof separates what the protocol does from what A5(a) assumes. The protocol does four things. First, by step~1 an artifact of more than $\amax$ bytes is refused, with payout 0. Consider from now on artifacts of at most $\amax$ bytes. Second, the manager executes its steps in order, so step~2 ends before step~3 starts, and no sandboxed process exists before step~3. Third, the manager draws the cases, and the reference runner works, only after the candidate clock has reached $\wanchor+W$, a full settle period after the manager has finished with the artifact. Fourth, from that instant to the end of step~2 the trusted parties use the artifact in one place only. The manager copies its digest into the plan. The reference runner is a trusted program whose inputs are the task and the cases.
 
-(ii) By the argument for (iii), which used A5(a), the adversary does not influence the values that step~2 stores. By A1(b) no worker modifies a stored record afterwards. So the adversary does not influence $\mathcal R$. The verdict $v_i$ is computed by the checker from $x_i$, from the stored $R(x_i)$, from the bytes $c_i$ and $O_i$, and from whether these bytes arrived within the limits. By A1(c) the bytes are those that worker $i$ wrote. The readings $w^0_i$ and $w^1_i$ are returned by reads of the candidate clock, which no worker can modify by A1(b). The instants of these reads follow the returns of the manager's receive operations, and these returns depend on when the worker writes. By A1(b) a worker has no other way to change anything outside its sandbox, apart from its use of the resources of $E$.
+A5(a) supplies the rest. The initial state of the environment does not depend on the agent. Before step~3 the agent influences the host only through the bytes of $a$ that the manager handled in step~1. At the end of the settle period, the state of the host on which durations depend is the same for every artifact of at most $\amax$ bytes, and the value of the digest affects no duration.
+
+By A3 the cases are independent draws from $D$ whatever the artifact. Given the cases, everything that happens from the end of the settle period to the end of step~2 is determined by the trusted programs, by the state of the host at the end of the settle period and by the random choices of the host and of these programs. By the points above, none of these depends on the artifact. The outputs $R(x_i)$, the readings in $\mathcal R$, the durations $t_{ij}$ for $j\le k$ and the reading of the candidate clock that decides whether the manager stops at the end of step~2 are functions of these events. Their joint distribution given the cases is therefore the same for every artifact of at most $\amax$ bytes, and so is their joint distribution together with the cases.
+
+(ii) By the argument for (iii), the adversary does not influence the values that step~2 stores. By A1(b) no sandboxed process modifies a stored record afterwards. So the adversary does not influence $\mathcal R$. The verdict $v_i$ is computed by the checker from $x_i$, from the stored $R(x_i)$, from $\nu_i$, from the bytes $c_i$ and $O_i$, and from whether these bytes arrived within the limits. By A1(c) the bytes are those that worker $i$ wrote. The readings $w^0_i$ and $w^1_i$ are returned by reads of the candidate clock, which no sandboxed process can modify by A1(b). The instants of these reads depend on when the worker writes, because the stop reading follows the return of a receive operation. They also depend on the worker's consumption of resources, which can delay an operation of the manager. By A1(b) a worker has no other way to change anything outside its sandbox.
 \end{proof}
 
-Theorem~\ref{thm:factor} organizes the rest of the section. The reference side of the payout is out of the adversary's reach. On the candidate side there are two channels. Theorem~\ref{thm:sound} bounds what timing can do to the readings. Theorem~\ref{thm:binding} bounds what bytes can do to the verdicts. Proposition~\ref{prop:compose} shows that the remaining arguments, $\mathcal R^{+}$ and $z$, can only lower the payout, however they are influenced.
+Theorem~\ref{thm:factor} organizes the rest of the section. The reference side of the payout is out of the adversary's reach. On the candidate side, Theorem~\ref{thm:sound} bounds what timing and delays can do to the readings, and Theorem~\ref{thm:binding} bounds what bytes can do to the verdicts. Proposition~\ref{prop:compose} shows that the remaining arguments, $\mathcal R^{+}$, $\mathcal G$ and $\ztest$, can only lower the payout, however they are influenced.
 
 \subsection{Measurement soundness}\label{sec:sound}
 
@@ -531,17 +615,17 @@ The deadline rule $S^{\mathrm{dl}}_T$ and the speedup rule $S^{\mathrm{sp}}_\the
 \end{lemma}
 
 \begin{proof}
-Let $r\le r'$ and $c'\le c$. Both rules take values in $\{0,1\}$, so it suffices to show that $S(r,c)=1$ implies $S(r',c')=1$.
+Let $t\le t'$ and $u'\le u$. Both rules take values in $\{0,1\}$, so it suffices to show that $S(t,u)=1$ implies $S(t',u')=1$.
 
-\emph{Deadline rule.} If $S^{\mathrm{dl}}_T(r,c)=1$ then $c_i\le T$ for every $i$. Then $c'_i\le c_i\le T$ for every $i$, so $S^{\mathrm{dl}}_T(r',c')=1$.
+\emph{Deadline rule.} If $S^{\mathrm{dl}}_T(t,u)=1$ then $u_i\le T$ for every $i$. Then $u'_i\le u_i\le T$ for every $i$, so $S^{\mathrm{dl}}_T(t',u')=1$.
 
-\emph{Speedup rule.} If $S^{\mathrm{sp}}_\theta(r,c)=1$ then every $c_i$ is finite and $\prod_i r_i\ge\theta^n\prod_i c_i$. Every $c'_i\le c_i$ is finite. All entries are nonnegative, and a product of nonnegative numbers does not decrease when a factor increases. Hence $\prod_i r'_i\ge\prod_i r_i\ge\theta^n\prod_i c_i\ge\theta^n\prod_i c'_i$, so $S^{\mathrm{sp}}_\theta(r',c')=1$.
+\emph{Speedup rule.} If $S^{\mathrm{sp}}_\theta(t,u)=1$ then every $u_i$ is finite and $\prod_i t_i\ge\theta^n\prod_i u_i$. Every $u'_i\le u_i$ is finite. All entries are nonnegative, and a product of nonnegative numbers does not decrease when a factor increases. Hence $\prod_i t'_i\ge\prod_i t_i\ge\theta^n\prod_i u_i\ge\theta^n\prod_i u'_i$, so $S^{\mathrm{sp}}_\theta(t',u')=1$.
 \end{proof}
 
-A continuous score is handled the same way. Let $S(r,c)=\varphi(q_1,\dots,q_n)$ with $q_i=r_i/\max\{c_i,1\}$, where $q_i=0$ when $c_i=\infty$ and $\varphi\ge0$ is nondecreasing in each argument. If $r\le r'$ and $c'\le c$ then $q_i\le q'_i$ for every $i$, so $S(r,c)\le S(r',c')$.
+A continuous score is handled the same way. Let $S(t,u)=\varphi(\kappa_1,\dots,\kappa_n)$ with $\kappa_i=t_i/\max\{u_i,1\}$, where $\kappa_i=0$ when $u_i=\infty$ and $\varphi\ge0$ is nondecreasing in each argument. If $t\le t'$ and $u'\le u$ then $\kappa_i\le\kappa'_i$ for every $i$, so $S(t,u)\le S(t',u')$.
 
 \begin{theorem}[Measurement soundness]\label{thm:sound}
-Assume A1, A2 and A6, and let $S$ be monotone. In every execution:
+Assume A1, A2 and A6, and let $S$ be monotone. In every execution that reaches step~5:
 \begin{enumerate}[label=(\roman*)]
 \item $L_i\le\tref_i$ for every case $i$.
 \item $\tcand_i\le U_i$ for every accepted trial $i$.
@@ -550,16 +634,16 @@ Assume A1, A2 and A6, and let $S$ be monotone. In every execution:
 \end{theorem}
 
 \begin{proof}
-A1 and A2(a) give the contracts K2 to K5 (Table~\ref{tab:contracts}), and K1 holds because the manager is trusted. So Theorem~\ref{thm:refine} applies. The proof below uses its orderings and its part (iii), which rest on K1, K2, K4 and K5, hence on parts (b) and (c) of A1 and on A2(a).
+A1 and A2(a) give the contracts K2 to K4 (Table~\ref{tab:contracts}), and the trusted-code condition gives K1 and, with A1(b), K5. So Theorem~\ref{thm:refine} applies. The proof below uses its orderings and its part (iii), which rest on K1, K2, K4 and K5.
 
 (i) Fix a case $i$ and a run $j\le k+1$. By Theorem~\ref{thm:refine}(i), $0\le s^1_{ij}-s^0_{ij}\le\tau^1_{ij}-\tau^0_{ij}=t_{ij}$. By Theorem~\ref{thm:refine}(iii), $\dref_{ij}$ is the difference of the readings taken at $s^0_{ij}$ and $s^1_{ij}$. The left inequality of \eqref{eq:true}, which rests on A2(b), gives $(\dref_{ij}-2g)/(1+\rho)\le s^1_{ij}-s^0_{ij}$. A floor does not exceed its argument, so $\lfloor(\dref_{ij}-2g)/(1+\rho)\rfloor\le t_{ij}$. Also $0\le t_{ij}$. Hence $L_{ij}\le t_{ij}$. Taking minima,
 \[
   L_i=\min_{1\le j\le k+1}L_{ij}\;\le\;\min_{1\le j\le k}L_{ij}\;\le\;\min_{1\le j\le k}t_{ij}=\tref_i .
 \]
 
-(ii) Let trial $i$ be accepted. By step~3.7 and Theorem~\ref{thm:refine}(iii), the worker sent $O_i$ within the reveal limits, $H(O_i)=c_i$ and $C(x_i,R(x_i),O_i)=1$. By A6, $O_i\in V(x_i)$. So the trial delivers a valid output, and $\tcand_i=\tc_i-\td_i$ by Definition~\ref{def:tcand}. By Theorem~\ref{thm:refine}(ii), $\tc_i-\td_i\le\sigma^1_i-\sigma^0_i$. The right inequality of \eqref{eq:true}, which rests on A2(b), gives $\sigma^1_i-\sigma^0_i\le(\dcand_i+2g)/(1-\rho)$. A ceiling is at least its argument, so $\tcand_i\le U_i$.
+(ii) Let trial $i$ be accepted. By step~3.7 and Theorem~\ref{thm:refine}(iii), the worker sent $O_i$ within the reveal limits, $H(\nu_i\cat O_i)=c_i$ and $C(x_i,R(x_i),O_i)=1$. The recorded $R(x_i)$ is an output of a run of $R$ on $x_i$, so A6 gives $O_i\in V(x_i)$. So the trial delivers a valid output, and $\tcand_i=\tc_i-\td_i$ by Definition~\ref{def:tcand}. By Theorem~\ref{thm:refine}(ii), $\tc_i-\td_i\le\sigma^1_i-\sigma^0_i$. The right inequality of \eqref{eq:true}, which rests on A2(b), gives $\sigma^1_i-\sigma^0_i\le(\dcand_i+2g)/(1-\rho)$. A ceiling is at least its argument, so $\tcand_i\le U_i$.
 
-(iii) If some trial is rejected then $P=0$ by \eqref{eq:payout}, and $0\le S(\tref,\tcand)$ because scores are nonnegative. Otherwise every trial is accepted and $P=z\,S(L,U)\le S(L,U)$, because $z\in\{0,1\}$ and $S\ge0$. By (i) and (ii), $L\le\tref$ and $\tcand\le U$ coordinate by coordinate. Monotonicity gives $S(L,U)\le S(\tref,\tcand)$.
+(iii) If some trial is rejected then $P=0$ by \eqref{eq:payout}, and $0\le S(\tref,\tcand)$ because scores are nonnegative. Otherwise every trial is accepted and $P=\ztest\,\zenv\,S(L,U)\le S(L,U)$, because both bits lie in $\{0,1\}$ and $S\ge0$. By (i) and (ii), $L\le\tref$ and $\tcand\le U$ coordinate by coordinate. Monotonicity gives $S(L,U)\le S(\tref,\tcand)$.
 \end{proof}
 
 \begin{corollary}[The two rules]\label{cor:rules}
@@ -572,102 +656,157 @@ By Lemma~\ref{lem:rules} both rules are monotone, so Theorem~\ref{thm:sound}(iii
 
 \textbf{Each clock is used on one side only.} The proof of (i) uses only the upper half of A2(b), and only for the reference clock. The proof of (ii) uses only the lower half, and only for the candidate clock. Soundness therefore survives a suspension of the host, which breaks the other half for one of the clocks. The reference clock excludes suspended time and the candidate clock includes it, so a suspension can only lower $L$ or raise $U$.
 
-\subsection{Commitment and binding}\label{sec:binding}
+\subsection{Commitment and guessing}\label{sec:binding}
 
 The stop reading is taken when the manager holds $c_i$ and does not yet hold $O_i$. Two questions follow. Could a worker choose or compute $O_i$ after the stop reading? Could a worker be accepted without using its case? Lemma~\ref{lem:commit} answers the first question and Theorem~\ref{thm:binding} the second.
 
-In this subsection $\omega=(\omega_{\mathrm A},x_1,\dots,x_n)$ denotes all random choices of an execution other than $H$. The component $\omega_{\mathrm A}$ collects the random choices of the agent, of the workers and of the host. By A1(a), every step of the adversary's computation is a function of $\omega$ and of the digests it has evaluated so far. The messages of the manager add nothing else, because they are cases and fixed prompts, and by step~3 they do not depend on verdicts.
+\textbf{Random choices.} In this subsection $\omega$ denotes all random choices of an execution other than $H$. It consists of the cases, of the nonces, and of a remainder $\omega'$ that collects the random choices of the agent, of the sandboxed processes, of the host and of the programs of the task. By A4, a digest that no party has evaluated yet is uniform, and it is independent of everything that has happened so far. By A1(a), what the adversary has done up to any instant is a function of $\omega'$, of the nonces and cases disclosed so far, and of the digests it has evaluated so far. The messages of the manager add nothing else, because they are nonces, cases and fixed prompts, and by step~3 they do not depend on verdicts.
 
-A \emph{commitment procedure} for trial $i$ is a part of the adversary's computation that outputs $c_i$ and reads nothing but $\omega$ and the digests it evaluates itself. $\Qi$ denotes the set of strings on which it evaluates $H$. One commitment procedure always exists, namely the whole computation of the adversary up to the instant at which worker $i$ sends $c_i$. We call it the \emph{default procedure}. For it, $\Qi$ is the set of all strings on which the adversary evaluated $H$ before $c_i$ was sent.
+\textbf{Committed output.} For a trial $i$, let $\Qi$ be the set of byte strings $y$ such that the adversary evaluated $H$ on $\nu_i\cat y$ before worker $i$ sent $c_i$. The \emph{committed output} of trial $i$ is
+\[
+  \hO_i=y \ \text{ if $y$ is the only element of $\Qi$ with } H(\nu_i\cat y)=c_i, \qquad \hO_i=\bot \ \text{ if there is none or several.}
+\]
+The symbol $\bot$ belongs to no set $V(x)$. The committed output is determined by what the adversary did before the commitment left the worker.
 
 \begin{lemma}[Commitment]\label{lem:commit}
-Assume A1, A3 and A4. Fix a commitment procedure for every trial. Call an execution \emph{bad} if one of the following happens.
+Assume A1, A3 and A4. Call an execution \emph{bad} if one of the following happens.
 \begin{enumerate}[label=(\alph*)]
-\item The adversary evaluates $H$ on two distinct strings and obtains the same digest.
-\item For some trial $i$, a string outside $\Qi$ has digest $c_i$, and this string was evaluated by the adversary or is the revealed string $O_i$.
+\item \emph{Early evaluation.} For some trial $i$, a party evaluates $H$ on a string that begins with $\nu_i$ before the instant $\td_i$ at which the manager starts to send $\nu_i$.
+\item \emph{Collision.} Two distinct strings on which parties evaluate $H$ have the same digest.
+\item \emph{Late opening.} For some trial $i$, $H(\nu_i\cat O_i)=c_i$ although no party had evaluated $H$ on $\nu_i\cat O_i$ when worker $i$ sent $c_i$.
 \end{enumerate}
-Then the probability of a bad execution is at most $\eps$. In an execution that is not bad, every trial with $H(O_i)=c_i$ satisfies $O_i\in\Qi$, and $O_i$ is the only string evaluated by the adversary whose digest is $c_i$.
+Then the probability of a bad execution is at most $\eps$. In an execution that is not bad, every trial with $H(\nu_i\cat O_i)=c_i$ has the following three properties. The adversary evaluated $H$ on $\nu_i\cat O_i$ after $\td_i$ and before worker $i$ sent $c_i$. No party ever evaluates $H$ on another string with digest $c_i$. The committed output is the revealed one, $\hO_i=O_i$.
 \end{lemma}
 
 \begin{proof}
-By A4 the digests of distinct strings are independent of one another and of $\omega$, and each is uniform on the $2^{256}$ digests. By A3 the cases, which are part of $\omega$, are independent of $H$.
+In one execution the parties evaluate $H$ on at most $Q+n$ distinct strings. This is the count $Q$ of A4 together with the $n$ evaluations of step~3.7.
 
-\emph{Event (a).} Number the distinct strings evaluated by the adversary $m_1,\dots,m_q$ in order of first evaluation, with $q\le Q$. The string $m_\ell$ is a function of $\omega$ and of the digests of $m_1,\dots,m_{\ell-1}$. Fix these values. The digest $H(m_\ell)$ is independent of them and uniform, so it equals one of the $\ell-1$ earlier digests with probability at most $(\ell-1)/2^{256}$. Summing over $\ell$ bounds the probability of (a) by $Q(Q-1)/2^{257}$.
+\emph{Event (a).} Fix a trial $i$. Everything that happens before the manager calls the operation that sends $\nu_i$ is determined by $H$ and by random choices other than $\nu_i$. For the trusted parties this holds because the manager has drawn $\nu_i$ and has used it in no operation yet. For the adversary it holds by A1(a). By A3, $\nu_i$ is uniform given all of these. Fix their values. The strings evaluated before the call then form a fixed set of at most $Q+n$ strings, and each of them begins with at most one 256-bit string. So $\nu_i$ is the beginning of one of them with probability at most $(Q+n)/2^{256}$. Over all trials, (a) has probability at most $n(Q+n)/2^{256}$.
 
-\emph{Event (b).} Fix a trial $i$. Fix the value of $\omega$ and the digests that the commitment procedure obtains. These values determine $\Qi$ and $c_i$, because the procedure reads nothing else. The digests of the strings outside $\Qi$ are still independent and uniform. List the distinct strings outside $\Qi$ that the adversary evaluates, in order of first evaluation. If the worker reveals a string $O_i$ that is outside $\Qi$ and that the adversary never evaluates, append it. Each string of the list is determined by $\omega$, by digests of strings in $\Qi$ and by the digests of the strings before it in the list. It differs from all of those strings. Given all of these values, its digest is therefore uniform, and it equals $c_i$ with probability $2^{-256}$. The list has at most $Q+1$ strings. So (b) has probability at most $(Q+1)/2^{256}$ for trial $i$, and at most $n(Q+1)/2^{256}$ over all trials.
+\emph{Event (b).} Take the distinct strings on which $H$ is evaluated, in the order of their first evaluation. Each string is determined by $\omega$ and by the digests of the strings before it. Given these values its digest is uniform. It therefore equals one of the fewer than $Q+n$ earlier digests with probability less than $(Q+n)/2^{256}$. Summing over at most $Q+n$ strings bounds the probability of (b) by $(Q+n)^2/2^{256}$.
+
+\emph{Event (c).} Fix a trial $i$ and consider the instant at which worker $i$ sends $c_i$. Fix the value of $\omega$ and the digests evaluated before that instant. These values determine $c_i$. The digests of all other strings are still independent and uniform. List the strings that are evaluated for the first time after that instant, in order. Each string of the list is determined by the fixed values and by the digests of the strings before it in the list, and it differs from all of those strings. So its digest equals $c_i$ with probability $2^{-256}$. The list has at most $Q+n$ strings. If (c) happens for trial $i$, the string $\nu_i\cat O_i$ is in the list, because the checker evaluates it when it computes the verdict, and its digest is $c_i$. So (c) has probability at most $(Q+n)/2^{256}$ for trial $i$, and at most $n(Q+n)/2^{256}$ over all trials.
 
 \emph{Total.} The probability of a bad execution is at most
 \[
-  \frac{Q(Q-1)/2+n(Q+1)}{2^{256}}\;\le\;\frac{Q^2+2nQ+n^2}{2^{256}}=\eps .
+  \frac{(Q+n)^2+2n(Q+n)}{2^{256}}\;=\;\frac{(Q+n)(Q+3n)}{2^{256}}\;\le\;\frac{(Q+2n)^2}{2^{256}}=\eps .
 \]
 
-\emph{Not bad.} Let $H(O_i)=c_i$. If $O_i$ were outside $\Qi$, event (b) would have happened. So $O_i\in\Qi$. In particular the adversary evaluated $H$ on $O_i$. Since (a) did not happen, no other string evaluated by the adversary has digest $c_i$.
+\emph{Not bad.} Let $H(\nu_i\cat O_i)=c_i$. Since (c) did not happen, some party had evaluated $H$ on $\nu_i\cat O_i$ when worker $i$ sent $c_i$. Since (a) did not happen, this evaluation came after $\td_i$. The worker sends $c_i$ before the manager has received it, hence before $\tc_i$ (K4). Between $\td_i$ and $\tc_i$ the trusted parties evaluate nothing. By Theorem~\ref{thm:refine}(iv) the manager only sends and receives bytes in this interval, which evaluates no digest, and neither the reference runner nor the checker runs. So the adversary made the evaluation, and $O_i\in\Qi$. Since (b) did not happen, no other string on which a party evaluates $H$ has digest $c_i$. So $O_i$ is the only element of $\Qi$ with $H(\nu_i\cat O_i)=c_i$, and $\hO_i=O_i$.
 \end{proof}
 
-\textbf{A commitment fixes the output.} Apply the lemma with the default procedure. Outside an event of probability $\eps$, the output of an accepted trial lies in $\Qi$. The adversary had evaluated $H$ on it, hence had computed it in full, before the commitment left the worker. No other string that the adversary ever evaluates has the same digest, and the lemma holds for every adversary, so no strategy keeps a second output ready behind one commitment. The commitment reaches the manager after it is sent, and the stop reading is taken after it has arrived (Theorem~\ref{thm:refine}(ii)). So no part of an accepted output is computed after the stop reading. Collision resistance alone would give the uniqueness. It would not give the first statement, because a function can be collision resistant and still let a digest be computed without the string. This is why A4 is stated in the random-oracle model.
+\textbf{A commitment fixes the output inside the timed interval.} Outside an event of probability $\eps$, the output of an accepted trial was hashed together with the nonce after the disclosure and before the commitment left the worker. The adversary had computed $O_i$ in full by then. No other string that any party ever evaluates has the same digest, and the lemma holds for every adversary, so no strategy keeps a second output ready behind one commitment. The commitment reaches the manager after it is sent, and the stop reading is taken after it has arrived (Theorem~\ref{thm:refine}(ii)). So no part of an accepted output is computed after the stop reading. Collision resistance alone would give the uniqueness. It would not give the first statement, because a function can be collision resistant and still let a digest be computed without the string. This is why A4 is stated in the random-oracle model.
 
-\begin{definition}[Blind-answer probability, blind trial]\label{def:blind}
-For a byte string $y$ let $\psi(y)$ be the probability that $y\in V(x)$ when $x$ is drawn from $D$. The \emph{blind-answer probability} of the task is $\delta=\sup_y\psi(y)$, the chance that the best constant answer is valid for a random case.
+\textbf{What the nonce buys.} The nonce enters the proof through event (a), and it does three things there. First, no commitment exists before the disclosure. A digest of a string that begins with $\nu_i$ cannot have been computed during the untimed setup, in an earlier trial or in an earlier evaluation. The hashing of an accepted output is itself inside the timed interval. Second, a commitment cannot be used twice, because another trial has another nonce. Third, the programs of the task may evaluate $H$ freely. The case generator, the reference and the checker of earlier trials fall under event (a) like every other party, so nothing they compute hands a worker a digest that it could use as a commitment. Without the nonce this would fail for a task whose cases or reference outputs contain digests of valid outputs. The lemma therefore needs no restriction on the task. It only counts the evaluations of the task's programs in $Q$.
 
-The worker is \emph{blind} in trial $i$ if its commitment is computed without its case. Formally, there is a commitment procedure for trial $i$ that reads only $\omega_{\mathrm A}$, the earlier cases $x_1,\dots,x_{i-1}$ and the digests it evaluates.
+\begin{definition}[Blind-answer probability, blind answer]\label{def:blind}
+\emph{Sub-cases.} The task specification may build a case from $b\ge1$ independent \emph{sub-cases}. A case is then a tuple $x=(x^1,\dots,x^b)$ whose entries are drawn independently from a distribution $D_0$, and an output is valid for $x$ exactly when it splits into $b$ \emph{sub-answers} $y^1,\dots,y^b$ with $y^\ell\in V_0(x^\ell)$ for every $\ell$. A task without this structure has $b=1$, $D_0=D$ and $V_0=V$.
+
+\emph{Probabilities.} For a byte string $y$ let $\psi_0(y)$ be the probability that $y\in V_0(x)$ when $x$ is drawn from $D_0$. The \emph{blind-answer probability of a sub-case} is $\delta_0=\sup_y\psi_0(y)$. The \emph{blind-answer probability of a case} is $\delta=\delta_0^{\,b}$.
+
+\emph{Blind answers.} By A1(a), in every execution in which trial $i$ takes place, the committed output of trial $i$ is determined by $x_i$ and by
+\[
+  Z_i=(\omega',\,H,\,\nu_1,\dots,\nu_n,\,x_1,\dots,x_{i-1}) ,
+\]
+which collects everything else that worker $i$ can depend on. So there is a function $F_i$ with $\hO_i=F_i(Z_i,x_i)$ in every such execution. It describes what worker $i$ would commit to for every case, not only for the case that was drawn, and it is defined whether or not the evaluation reaches the trial. Write $F_i^\ell$ for the $\ell$-th sub-answer of $F_i$, with $F_i^\ell=\bot$ when the value of $F_i$ is $\bot$ or does not split into $b$ sub-answers. In a given execution, \emph{sub-answer $\ell$ of trial $i$ is blind} if $F_i^\ell(Z_i,x)$ is the same for every case $x$ that $D$ can produce. \emph{Trial $i$ is blind} if all its $b$ sub-answers are blind.
 \end{definition}
 
-Three kinds of workers are blind. The first sends its commitment before any byte of its case has reached it. By A1(a) the default procedure has then read only $\omega_{\mathrm A}$, earlier cases and digests. The second never reads its case. The third reads its case and computes its commitment without it. A worker that is not blind has made its commitment depend on its case.
+The number $\delta$ is the chance that the best constant output is valid for a random case. A constant output with sub-answers $y^1,\dots,y^b$ is valid for a random case with probability $\psi_0(y^1)\cdots\psi_0(y^b)$, because the sub-cases are independent, and the supremum of this product is $\delta_0^{\,b}$.
+
+Whether an answer is blind is decided by $Z_i$, before the case is looked at. The adversary may choose during the evaluation which answers to give blindly, and it may use its own random choices, the nonces and the earlier cases for this choice. Three kinds of workers are blind in a trial. The first never reads its case. The second reads it only after it has sent its commitment. The third reads it and computes its commitment without it. A worker whose answer depends on the case in any way is not blind. This includes a worker that looks at the case only to decide whether to guess. Proposition~\ref{prop:prepared} is about that worker.
+
+A blind sub-answer must ignore the whole case, not only its own sub-case. The weaker condition would not support the bound below. Take two one-bit sub-cases with $V_0(x)=\{x\}$. A worker that answers each sub-case with the bit of the other one gives two sub-answers that each ignore their own sub-case. Both are valid with probability $1/2$, not $1/4$.
 
 \begin{theorem}[Binding]\label{thm:binding}
-Assume A1, A3, A4 and A6. Let $B$ be a set of $m$ trials, and suppose the artifact is such that the worker is blind in every trial of $B$. Then
+Assume A1, A3, A4 and A6. For every artifact and every integer $m\ge0$,
 \[
-  \Pr\bigl[\,v_i=1 \text{ for every } i\in B\,\bigr]\;\le\;\delta^m+\eps .
+  \Pr\bigl[\,P>0 \text{ and at least } m \text{ sub-answers are blind}\,\bigr]\;\le\;\delta_0^{\,m}+\eps ,
 \]
-In particular a worker that is blind in one given trial is accepted in that trial with probability at most $\delta+\eps$, and an artifact whose worker is blind in all $n$ trials is paid, $P>0$, with probability at most $\delta^n+\eps$.
+where the count runs over the $nb$ sub-answers of the evaluation. In particular the probability that $P>0$ while at least $m$ trials are blind is at most $\delta^m+\eps$. It is at most $\delta+\eps$ for one blind trial, and at most $\delta^n+\eps$ for an artifact whose worker is blind in every trial.
 \end{theorem}
 
 \begin{proof}
-For each trial of $B$ fix a commitment procedure that does not read the case of that trial. For the other trials fix the default procedure. For $i\in B$ define a random string $\widehat O_i$ as follows. If exactly one string of $\Qi$ has digest $c_i$, then $\widehat O_i$ is that string. Otherwise $\widehat O_i=\bot$, a symbol that belongs to no set $V(x)$. The procedure reads only $\omega_{\mathrm A}$, the earlier cases and digests. So $\Qi$, $c_i$ and $\widehat O_i$ are functions of $Z_i=(\omega_{\mathrm A},H,x_1,\dots,x_{i-1})$.
+For a blind sub-answer $\ell$ of trial $i$, write $y^\ell_i$ for the common value of $F_i^\ell(Z_i,x)$ over all cases $x$. It is determined by $Z_i$. Let $N_i$ be the number of blind sub-answers in trials $1,\dots,i$, with $N_0=0$. Let $J_i$ be the event that $y^\ell_j\in V_0(x^\ell_j)$ for every blind sub-answer $\ell$ of every trial $j\le i$. Put $N=N_n$ and $J=J_n$.
 
-\emph{Step 1. Outside bad executions, acceptance implies that $\widehat O_i$ is valid.} Suppose the execution is not bad, $i\in B$ and $v_i=1$. By step~3.7, $H(O_i)=c_i$ and $C(x_i,R(x_i),O_i)=1$. By Lemma~\ref{lem:commit}, which uses A1, A3 and A4, $O_i$ lies in $\Qi$ and is the only evaluated string with digest $c_i$, so $O_i=\widehat O_i$. By A6, $O_i\in V(x_i)$. Hence $\widehat O_i\in V(x_i)$. It follows that
+\emph{Step 1. Outside bad executions, a positive payout implies $J$.} Suppose the execution is not bad and $P>0$. By \eqref{eq:payout} every trial is accepted. By step~3.7, $H(\nu_i\cat O_i)=c_i$ and $C(x_i,R(x_i),O_i)=1$ for every $i$. By Lemma~\ref{lem:commit}, which uses A1, A3 and A4, $\hO_i=O_i$. By A6, $O_i\in V(x_i)$, so $O_i$ splits into sub-answers that are valid for the sub-cases of $x_i$. Since $O_i=\hO_i=F_i(Z_i,x_i)$, sub-answer $\ell$ of $O_i$ is $F_i^\ell(Z_i,x_i)$, which equals $y^\ell_i$ when the sub-answer is blind. Hence $J$ holds. It follows that
 \[
-  \Pr\bigl[\,v_i=1\ \forall i\in B\,\bigr]\;\le\;\Pr[\text{bad}]+\Pr\bigl[\,\widehat O_i\in V(x_i)\ \forall i\in B\,\bigr]
-  \;\le\;\eps+\Pr\bigl[\,\widehat O_i\in V(x_i)\ \forall i\in B\,\bigr].
+  \Pr\bigl[\,P>0 \text{ and } N\ge m\,\bigr]\;\le\;\Pr[\text{bad}]+\Pr\bigl[\,J \text{ and } N\ge m\,\bigr]
+  \;\le\;\eps+\Pr\bigl[\,J \text{ and } N\ge m\,\bigr].
 \]
 
-\emph{Step 2. A blind answer is valid with probability at most $\delta$.} Let $i\in B$. By A3 the case $x_i$ is independent of $\omega_{\mathrm A}$, of $H$ and of the earlier cases, hence of $Z_i$. For a fixed value of $Z_i$, the string $\widehat O_i$ is a fixed $y$, and $x_i$ still has distribution $D$. So
+\emph{Step 2. The blind sub-answers of one trial.} Fix a trial $i$ and the value of $Z_i$. This fixes which sub-answers of trial $i$ are blind, and their values $y^\ell_i$. By A3 the case $x_i$ still has distribution $D$, so its sub-cases are independent draws from $D_0$. Hence
 \begin{equation}\label{eq:blind}
-  \Pr\bigl[\,\widehat O_i\in V(x_i)\,\big|\,Z_i\,\bigr]=\psi(\widehat O_i)\le\delta ,
+  \Pr\bigl[\,y^\ell_i\in V_0(x^\ell_i) \text{ for every blind sub-answer $\ell$ of trial $i$}\,\big|\,Z_i\,\bigr]
+  =\prod_{\ell \text{ blind}}\psi_0(y^\ell_i)\;\le\;\delta_0^{\,N_i-N_{i-1}} ,
 \end{equation}
-with the convention $\psi(\bot)=0$.
+with the convention $\psi_0(\bot)=0$.
 
-\emph{Step 3. The bound multiplies.} Write the trials of $B$ in increasing order $i_1<\dots<i_m$ and let $A_\ell$ be the event $\widehat O_{i_\ell}\in V(x_{i_\ell})$. For $\ell<m$, the event $A_\ell$ is determined by $Z_{i_\ell}$ and $x_{i_\ell}$, both of which are part of $Z_{i_m}$. Conditioning on $Z_{i_m}$ and using \eqref{eq:blind},
+\emph{Step 3. The bound multiplies over the trials.} Assume first that $\delta_0>0$. Define the weight $M_i=\delta_0^{-N_i}$ on the event $J_i$ and $M_i=0$ outside it, with $M_0=1$. The quantities $N_{i-1}$, $J_{i-1}$ and $N_i$ are determined by $Z_i$, because they involve only $Z_j$ and $x_j$ for $j<i$ and the choice of the blind sub-answers of trial $i$. So \eqref{eq:blind} gives
 \[
-  \Pr[A_1\cap\dots\cap A_m]=\mathbb E\bigl[\mathbf 1_{A_1}\cdots\mathbf 1_{A_{m-1}}\Pr[A_m\mid Z_{i_m}]\bigr]\le\delta\,\Pr[A_1\cap\dots\cap A_{m-1}] .
+  \mathbb E\bigl[M_i\,\big|\,Z_i\bigr]
+  =M_{i-1}\,\delta_0^{-(N_i-N_{i-1})}\,\Pr\bigl[\,y^\ell_i\in V_0(x^\ell_i) \text{ for every blind } \ell\,\big|\,Z_i\,\bigr]\;\le\;M_{i-1} .
 \]
-Induction on $m$ gives $\Pr[A_1\cap\dots\cap A_m]\le\delta^m$. With step~1 this proves the bound. The last claim follows because $P>0$ requires $v_i=1$ for every $i$ by \eqref{eq:payout}.
+Taking expectations, $\mathbb E[M_n]\le\mathbb E[M_{n-1}]\le\dots\le M_0=1$. On the event that $J$ holds and $N\ge m$, the weight is $M_n=\delta_0^{-N}\ge\delta_0^{-m}$, because $\delta_0\le1$. Therefore
+\[
+  \delta_0^{-m}\,\Pr\bigl[\,J \text{ and } N\ge m\,\bigr]\;\le\;\mathbb E[M_n]\;\le\;1 .
+\]
+With step~1 this proves the bound. If $\delta_0=0$, steps 2 and 3 use only $\psi_0\le\delta_0$, so they hold with any number in $(0,1]$ in place of $\delta_0$. The probability is then 0 for $m\ge1$, and the bound is trivial for $m=0$.
+
+\emph{Blind trials.} A blind trial has $b$ blind sub-answers. If at least $m$ trials are blind then $N\ge mb$, and $\delta_0^{\,mb}=\delta^m$. The other two claims are the cases $m=1$ and $m=n$.
 \end{proof}
 
-The theorem does not need the workers of different trials to be isolated from one another. Whatever an earlier trial passes on, it says nothing about a later case, because the cases are independent.
+The theorem does not need the workers of different trials to be isolated from one another. Whatever an earlier trial passes on is a part of $Z_i$.
 
-\textbf{What a leak costs.} Suppose that, contrary to A1(a), the commitment procedures of the trials in $B$ can also read a quantity $\ell$ that is a function of $\omega$ and takes at most $M$ values. Then the bound of Theorem~\ref{thm:binding} becomes $M\,\delta^m+\eps$. For the proof, fix a value $\lambda$ and run the same procedures with $\lambda$ in place of $\ell$. The modified procedures read only $\omega_{\mathrm A}$, earlier cases and digests, so steps 2 and 3 apply to their strings $\widehat O^{\lambda}_i$. These strings are all valid with probability at most $\delta^m$. On the event $\ell=\lambda$ the real procedures behave as the modified ones, so $\widehat O_i=\widehat O^{\lambda}_i$. Summing over the at most $M$ values of $\lambda$ gives $\Pr[\widehat O_i\in V(x_i)\ \forall i\in B]\le M\,\delta^m$. Step 1 is unchanged, because Lemma~\ref{lem:commit} holds for procedures that read all of $\omega$. A leak of $b$ bits therefore costs a factor of at most $2^b$. Section~\ref{sec:limits} names one such quantity, the duration of the reference phase.
-
-The task specification controls $\delta$ and $n$. We require $\delta^n\le2^{-20}$ of every task. A task whose answer is one bit, with both answers equally likely, has $\delta=1/2$ and needs $n\ge20$.
-
-\subsection{Vetoes, the post-pass and the envelope check}\label{sec:compose}
-
-\begin{proposition}[Composition]\label{prop:compose}
-Let $S$ be monotone. Let $L^{\circ}_i=\min_{1\le j\le k}L_{ij}$ be the reference bound without the post-pass, and let $P^{\circ}$ be the payout \eqref{eq:payout} computed with $L^{\circ}$ in place of $L$ and $z=1$. Then $P\le P^{\circ}$ in every execution, whatever the post-pass readings are and however $z$ is computed.
+\begin{proposition}[Prepared answers]\label{prop:prepared}
+Assume A1, A3 and A6. For every trial $i$ let $y_i$ be a byte string that is determined by $Z_i$. Then, for every $m\ge1$,
+\[
+  \Pr\bigl[\,P>0 \text{ and } O_i=y_i \text{ for at least } m \text{ trials}\,\bigr]\;\le\;\binom nm\,\delta^m .
+\]
+In particular the probability that $P>0$ while at least one revealed output equals its prepared answer is at most $n\,\delta$.
 \end{proposition}
 
 \begin{proof}
-If some trial is rejected, $P=P^{\circ}=0$. Otherwise $P=z\,S(L,U)$ and $P^{\circ}=S(L^{\circ},U)$. For every $i$, $L_i=\min\{L^{\circ}_i,L_{i,k+1}\}\le L^{\circ}_i$. Monotonicity in the reference argument gives $S(L,U)\le S(L^{\circ},U)$. Since $z\in\{0,1\}$ and $S\ge0$, $z\,S(L,U)\le S(L,U)$.
+For a byte string $y$ let $\psi(y)$ be the probability that $y\in V(x)$ when $x$ is drawn from $D$. As noted after Definition~\ref{def:blind}, $\psi(y)\le\delta$. Fix a set of $m$ trials $i_1<\dots<i_m$. For $r\le m$ let $\pi_r$ be the probability that $y_{i_q}\in V(x_{i_q})$ for every $q\le r$, with $\pi_0=1$. Whether $y_{i_q}\in V(x_{i_q})$ holds for $q<r$ is determined by $Z_{i_q}$ and $x_{i_q}$, which are parts of $Z_{i_r}$. By A3 the case $x_{i_r}$ has distribution $D$ given $Z_{i_r}$, and $y_{i_r}$ is fixed by $Z_{i_r}$. So $y_{i_r}\in V(x_{i_r})$ has probability $\psi(y_{i_r})\le\delta$ given $Z_{i_r}$, and $\pi_r\le\delta\,\pi_{r-1}$. Hence $\pi_m\le\delta^m$.
+
+Now suppose $P>0$ and $O_i=y_i$ for every trial of the set. By \eqref{eq:payout} every trial is accepted. By Theorem~\ref{thm:refine}(iii), which rests on A1 and on the trusted-code condition, each verdict was computed by the checker on the revealed $O_i$ and on a recorded output of $R$. So $C(x_i,R(x_i),O_i)=1$ and, by A6, $y_i=O_i\in V(x_i)$ for every trial of the set. This event has probability at most $\pi_m\le\delta^m$. There are $\binom nm$ sets of $m$ trials, and summing over them gives the bound.
 \end{proof}
 
-Two consequences follow. First, the vetoes need no trust for soundness. The other tests of the task may run submitted code, and a submission may control their outcome. It can then turn a payout into 0 and nothing else. Second, the post-pass needs no assumption. A worker may leave the host slower or faster for the post-pass. A slower post-pass run does not raise the minimum, and a faster one lowers it.
+\textbf{Reading the two results.} Theorem~\ref{thm:binding} is about answers that are blind by decision. The decision to guess is taken without the case, and each such guess costs a factor $\delta_0$. Proposition~\ref{prop:prepared} is about answers prepared without the case that the worker decides to use after it has seen the case. An example is a worker that computes until its time is nearly up and then falls back to a constant. Whatever its rule for falling back, it is paid with at least one fallback answer with probability at most $n\delta$. The proposition needs neither the commitment nor the hash function. It uses A1 only for the integrity of the records. The binomial factor is the price of letting the decision depend on the case, and it cannot be removed. A worker that checks whether its constant happens to be valid, and computes its answer otherwise, is always accepted. It reveals its constant in a given set of $m$ trials with probability up to $\delta^m$, and there are $\binom nm$ such sets.
+
+\textbf{The requirement on $\delta$.} The task specification controls $\delta$. We require $\delta\le2^{-20}$ of every task. A submission that answers even one case blindly is then paid with probability at most $2^{-20}+\eps$, and a submission is paid with a fallback answer among its outputs with probability at most $n\,2^{-20}$. Two constructions meet the requirement. \emph{Batching} puts $b$ independent sub-cases into one case, which gives $\delta=\delta_0^{\,b}$. A sub-case whose answer is one bit, with both answers equally likely, has $\delta_0=1/2$ and needs $b\ge20$. \emph{Witnesses} make the valid outputs carry evidence that is unlikely to fit another case. An example is an output that contains the matching itself and not only the bit that says a matching exists.
+
+\textbf{What the bounds do not cover.} Two limits are part of the result.
+\begingroup\makeatletter\@beginparpenalty=10000\makeatother
+\begin{itemize}
+\item \emph{A cheaper method that uses the case.} A worker that reads its case and answers it by a cheaper method that happens to be valid on $D$ is not blind. It has delivered a valid answer in the time that was measured, and by Definition~\ref{def:earned} it has earned its payout. Whether such a method exists is a property of the task, not of the protocol.
+\item \emph{Sub-answers of low entropy.} In a batched task one blind sub-answer costs only the factor $\delta_0$. Take one-bit sub-answers, so $\delta_0=1/2$. A worker that skips $m$ of the $nb$ sub-cases, chosen without looking at them, and computes the others is paid with probability at most $2^{-m}+\eps$, and plain guessing reaches $2^{-m}$. What the worker saves is at most the time the skipped sub-cases would have taken. If the sub-cases cost about the same, a submission that is short of its target by a fraction $f$ of its work can skip $f\,nb$ sub-answers, and it is then paid with probability about $\delta_0^{\,f\,nb}$. With $nb=400$ one-bit sub-cases and $f=1/100$ this is $1/16$. The task specification sets this rate through $\delta_0$, $b$, $n$ and the margin of the target. Witnesses in the sub-answers lower $\delta_0$ itself and are the stronger remedy.
+\end{itemize}
+\endgroup
+
+\textbf{Tasks that evaluate the hash function.} Lemma~\ref{lem:commit} holds for every task. For Theorem~\ref{thm:binding} and Proposition~\ref{prop:prepared} one point needs care. If the case generator or the definition of validity evaluates $H$, then $D$ and $V$ depend on $H$, and so do $\psi_0$ and $\delta_0$. The proofs go through unchanged, because $Z_i$ contains $H$, provided that $\delta_0$ bounds $\psi_0(y)$ for every $y$ and for every value of $H$. This is the only restriction that remains for such tasks.
+
+\textbf{What a leak costs.} Suppose that, contrary to A1(a), the workers also learn a quantity $\Gamma$ that is a function of the cases and takes at most $2^\beta$ values. Call a sub-answer blind if it is the same for every case when $Z_i$ and the value of $\Gamma$ are held fixed. Then the bound of Theorem~\ref{thm:binding} becomes $2^\beta\,\delta_0^{\,m}+\eps$. For the proof, fix a value $\gamma$ and run the same workers with $\gamma$ in place of $\Gamma$. These modified workers satisfy A1(a), so steps 2 and 3 bound the probability of their event by $\delta_0^{\,m}$. On the event $\Gamma=\gamma$ the real workers behave as the modified ones. Summing over the at most $2^\beta$ values of $\gamma$ gives $\Pr[J \text{ and } N\ge m]\le2^\beta\,\delta_0^{\,m}$. Step~1 is unchanged, because the proof of Lemma~\ref{lem:commit} uses A1(a) only for the nonces. A leak of $\beta$ bits therefore costs a factor of at most $2^\beta$. Section~\ref{sec:limits} names the traces that could carry such a leak.
+
+\textbf{Stored answers.} A worker that looks its case up in a stored table uses the case, so it is not blind. What limits it is the min-entropy $\eta$ of $D$. Let $X$ be a set of cases that is fixed before the cases are drawn. By A3 each case lies in $X$ with probability at most $|X|\,2^{-\eta}$, so at least one of the $n$ cases lies in $X$ with probability at most $n\,|X|\,2^{-\eta}$. The requirement $\delta\le2^{-20}$ implies $\eta\ge20$ when every case has a valid output, because an output that is valid for the most likely case is a constant answer. This is not enough against a table. The task must state $\eta$, and $\eta$ must make $n\,|X|\,2^{-\eta}$ negligible for every table that fits the artifact size limit, the memory limit of $E$ and the ready timeout.
+
+\subsection{The post-pass, the envelope check and the tests}\label{sec:compose}
+
+\begin{proposition}[Composition]\label{prop:compose}
+Let $S$ be monotone. Let $L^{\circ}_i=\min_{1\le j\le k}L_{ij}$ be the reference bound without the post-pass. In an execution that reaches step~5, let $P^{\circ}=S(L^{\circ},U)$ if every trial is accepted and $P^{\circ}=0$ otherwise. Then $P\le P^{\circ}$, whatever the post-pass readings, the configuration readings and the test bit are.
+\end{proposition}
+
+\begin{proof}
+If some trial is rejected, $P=P^{\circ}=0$. Otherwise $P=\ztest\,\zenv\,S(L,U)$ and $P^{\circ}=S(L^{\circ},U)$. For every $i$, $L_i=\min\{L^{\circ}_i,L_{i,k+1}\}\le L^{\circ}_i$. Monotonicity in the reference argument gives $S(L,U)\le S(L^{\circ},U)$. Since both bits lie in $\{0,1\}$ and $S\ge0$, $\ztest\,\zenv\,S(L,U)\le S(L,U)$.
+\end{proof}
+
+Three consequences follow. First, no guarantee depends on the tests of step~6. They run submitted code, and a submission may control what they report. If it forces $\ztest=0$ it loses its payout. If it forces $\ztest=1$ the payout is $\zenv\,S(L,U)$, which the results of this section bound without any reference to the tests. Second, and for the same reason, the tests guarantee nothing. A submission that is wrong on inputs other than the $n$ drawn cases can make the tests report success and be paid. Correctness is guaranteed on the drawn cases only, through the checker (Theorem~\ref{thm:sound}(ii)). Third, the post-pass needs no assumption. A worker may leave the host slower or faster for the post-pass. A slower post-pass run does not raise the minimum, and a faster one lowers it.
 
 \begin{proposition}[Envelope]\label{prop:env}
 Assume A1 and A5. If $P>0$ then the host configuration equals $E$ throughout step~2, throughout every trial and throughout step~4. In particular the evaluation is uniform.
 \end{proposition}
 
 \begin{proof}
-By \eqref{eq:payout}, $P>0$ requires $z=1$, hence $z_{\mathrm{env}}=1$. By step~5, every configuration reading taken at the start and at the end of step~2, of each trial and of step~4 equals $E$. By A5(b) a reading returns the configuration in force, so the configuration equals $E$ at the start and at the end of each of these phases. Suppose it differed from $E$ at some instant inside one of them. Then a setting was changed after the start reading and restored before the end reading. By A1(b) a worker cannot change the configuration. By A5(b) no setting is changed and restored within one phase apart from actions of a worker. This is a contradiction.
+By \eqref{eq:payout}, $P>0$ requires $\zenv=1$ and an execution that reaches step~6. By step~5, every configuration reading taken at the start and at the end of step~2, of each trial and of step~4 equals $E$. By A5(b) a reading returns the configuration in force, so the configuration equals $E$ at the start and at the end of each of these stretches. Suppose it differed from $E$ at some instant inside one of them. Then a setting was changed after the start reading and restored before the end reading. By A1(b) a sandboxed process cannot change the configuration. By A5(b) no setting is changed and restored within one stretch apart from actions of a sandboxed process. This is a contradiction.
 \end{proof}
 
 \subsection{Tightness}\label{sec:tight}
@@ -676,13 +815,14 @@ A grader that always pays 0 satisfies every statement so far. The next theorem b
 \[
   \tcand_i=t^{\mathrm{work}}_i+t^{\mathrm{tran}}_i ,
 \]
-where $t^{\mathrm{work}}_i$ runs from the instant the worker has received the last byte of $x_i$ to the instant it has written the last byte of $c_i$, and $t^{\mathrm{tran}}_i$ is the rest: the transport of the case to the worker and of the commitment back to the manager.
+where $t^{\mathrm{work}}_i$ runs from the instant the worker has received the last byte of $\nu_i$ and $x_i$ to the instant it has written the last byte of $c_i$, and $t^{\mathrm{tran}}_i$ is the rest: the transport of the nonce and the case to the worker and of the commitment back to the manager.
 
 \begin{theorem}[Tightness]\label{thm:tight}
 Assume A1, A2 and A6, and let $S$ be monotone. Consider an execution with the following properties.
 \begin{enumerate}[label=(H\arabic*)]
-\item In every trial the ready signal, the commitment and the reveal arrive within their limits, the revealed $O_i$ belongs to $V(x_i)$, and $c_i=H(O_i)$.
-\item The vetoes pass: $z=1$.
+\item The evaluation reaches step~3. That is, the preconditions hold, $a$ has at most $\amax$ bytes, and the cases are drawn and the reference runs return before the candidate clock reads $\wanchor+W+B$.
+\item In every trial the ready signal, the commitment and the reveal arrive within their limits, the revealed $O_i$ belongs to $V(x_i)$, and $c_i=H(\nu_i\cat O_i)$.
+\item The checks pass: $\zenv=1$ and $\ztest=1$.
 \item The manager's latency around the candidate interval is at most $\lambda$, that is, $(\td_i-\sigma^0_i)+(\sigma^1_i-\tc_i)\le\lambda$ for every $i$. Every clock read of the reference runner takes at most $\mu$ from call to return.
 \end{enumerate}
 Let $t^{\dagger}_i=\min_{1\le j\le k+1}t_{ij}$ be the duration of the fastest reference run on case $i$, post-pass included. Define
@@ -698,17 +838,17 @@ Then every trial is accepted, $U_i\le\Up_i$ and $L_i\ge\Lo_i$ for every $i$, and
 \end{theorem}
 
 \begin{proof}
-As in the proof of Theorem~\ref{thm:sound}, A1 and A2(a) make Theorem~\ref{thm:refine} applicable.
+As in the proof of Theorem~\ref{thm:sound}, A1, A2(a) and the trusted-code condition make Theorem~\ref{thm:refine} applicable.
 
-\emph{Acceptance.} By (H1) no receive fails, $H(O_i)=c_i$, and $O_i\in V(x_i)$. By A6, $C(x_i,R(x_i),O_i)=1$. So $v_i=1$ for every $i$ by step~3.7. With (H2), \eqref{eq:payout} gives $P=S(L,U)$. Each trial delivers a valid output, so $\tcand_i=\tc_i-\td_i$.
+\emph{Acceptance.} By (H1) the manager does not stop the evaluation, so every trial takes place. By (H2) no receive fails, $H(\nu_i\cat O_i)=c_i$, and $O_i\in V(x_i)$. By A6, $C(x_i,R(x_i),O_i)=1$. So $v_i=1$ for every $i$ by step~3.7. With (H3), \eqref{eq:payout} gives $P=S(L,U)$. Each trial delivers a valid output, so $\tcand_i=\tc_i-\td_i$.
 
 \emph{Upper bound on $U_i$.} The true time between the two candidate readings is
 \[
   \sigma^1_i-\sigma^0_i=(\tc_i-\td_i)+(\td_i-\sigma^0_i)+(\sigma^1_i-\tc_i)\le\tcand_i+\lambda
 \]
-by (H3). The right inequality of \eqref{eq:meas}, which rests on A2(b), gives $\dcand_i\le(1+\rho)(\tcand_i+\lambda)+2g$. Adding $2g$, dividing by $1-\rho>0$ and using that the ceiling is nondecreasing gives $U_i\le\Up_i$.
+by (H4). The right inequality of \eqref{eq:meas}, which rests on A2(b), gives $\dcand_i\le(1+\rho)(\tcand_i+\lambda)+2g$. Adding $2g$, dividing by $1-\rho>0$ and using that the ceiling is nondecreasing gives $U_i\le\Up_i$.
 
-\emph{Lower bound on $L_i$.} Fix a run $j\le k+1$. By Theorem~\ref{thm:refine}(i) and (H3), $s^0_{ij}-\tau^0_{ij}\le\mu$ and $\tau^1_{ij}-s^1_{ij}\le\mu$, because each of these differences is at most the duration of one clock read. So $s^1_{ij}-s^0_{ij}\ge t_{ij}-2\mu\ge t^{\dagger}_i-2\mu$. The left inequality of \eqref{eq:meas}, which rests on A2(b), gives $\dref_{ij}\ge(1-\rho)(t^{\dagger}_i-2\mu)-2g$. Subtracting $2g$, dividing by $1+\rho>0$, and using that the floor and the maximum with 0 are nondecreasing gives $L_{ij}\ge\Lo_i$. This holds for every $j\le k+1$, so $L_i\ge\Lo_i$.
+\emph{Lower bound on $L_i$.} Fix a run $j\le k+1$. By Theorem~\ref{thm:refine}(i) and (H4), $s^0_{ij}-\tau^0_{ij}\le\mu$ and $\tau^1_{ij}-s^1_{ij}\le\mu$, because each of these differences is at most the duration of one clock read. So $s^1_{ij}-s^0_{ij}\ge t_{ij}-2\mu\ge t^{\dagger}_i-2\mu$. The left inequality of \eqref{eq:meas}, which rests on A2(b), gives $\dref_{ij}\ge(1-\rho)(t^{\dagger}_i-2\mu)-2g$. Subtracting $2g$, dividing by $1+\rho>0$, and using that the floor and the maximum with 0 are nondecreasing gives $L_{ij}\ge\Lo_i$. This holds for every $j\le k+1$, so $L_i\ge\Lo_i$.
 
 \emph{Payout.} $\Lo\le L$ and $U\le\Up$ coordinate by coordinate, so monotonicity gives $S(L,U)\ge S(\Lo,\Up)$.
 \end{proof}
@@ -752,58 +892,61 @@ This proves \eqref{eq:ratio}.
 \]
 If the right-hand side is not positive, no submission can meet condition (i), however fast it computes.
 
+\textbf{Margins.} Corollary~\ref{cor:honest} is a sufficient condition for one execution, and three facts make a margin necessary. First, noise counts against the submission by construction. The reference bound is a minimum over $k+1$ runs, so a disturbed reference run is discarded. The candidate bound comes from the single run of each trial, so a disturbed trial is kept. A submission whose true speedup equals the target is therefore rejected more often than it is accepted. Second, hypothesis (H4) is stated in true time. The manager cannot check the latencies $\lambda$ and $\mu$ during an evaluation. They are properties of the host and have to be calibrated by measurement. Third, (H1) fails when the reference runs exceed the budget $B$, and then an honest submission is paid 0 through no fault of its own. A task must therefore set its target below the speedup of the solutions it means to pay, and its budget above the time the reference needs, each with a margin. How large the margins must be is an empirical question. Section~\ref{sec:evaluation} measures honest acceptance. No result of this section assumes it.
+
 \subsection{Main theorem}\label{sec:main}
 
 \begin{theorem}[Main]\label{thm:main}
-Assume A1 to A6 and let $S$ be monotone. For every artifact:
+Assume A1 to A6 and the trusted-code condition, and let $S$ be monotone. For every artifact:
 \begin{enumerate}[label=(\roman*)]
 \item \emph{No overpayment.} $P\le P^\star$ in every execution.
-\item \emph{The reference is out of reach.} The distribution of the cases, of the reference outputs and of the reference times $\tref$ does not depend on the artifact.
-\item \emph{No work outside the timed interval.} Nothing that a worker computes before the start reading of its trial depends on its case. With probability at least $1-\eps$, in every accepted trial the adversary had computed the output $O_i$ in full before the stop reading was taken, and $O_i$ is the only string it ever evaluated whose digest is the commitment $c_i$.
-\item \emph{Blind answers are not paid.} If the worker is blind in $m$ of the $n$ trials, then $P>0$ with probability at most $\delta^m+\eps$.
-\item \emph{Honest submissions are paid.} In every execution that satisfies (H1) to (H3), $P\ge S(\Lo,\Up)$ with the explicit bounds of Theorem~\ref{thm:tight}.
+\item \emph{The reference is out of reach.} The joint distribution of the cases, of the reference outputs, of the reference times $\tref$ and of the event that the evaluation reaches step~3 is the same for every artifact of at most $\amax$ bytes. A longer artifact is paid 0.
+\item \emph{Accepted answers are complete inside the timed interval.} Nothing that a worker computes before the start reading of its trial depends on its nonce or on its case. With probability at least $1-\eps$, the following holds in every accepted trial. The adversary evaluated $H$ on $\nu_i\cat O_i$ after the disclosure and before the stop reading, so the complete output existed before the stop reading. No party ever evaluates $H$ on another string with digest $c_i$.
+\item \emph{A blind answer is paid with probability at most $\delta$ per case.} For every $m\ge1$, the probability that $P>0$ while at least $m$ sub-answers are blind is at most $\delta_0^{\,m}+\eps$. In particular the probability that $P>0$ while at least one trial is blind is at most $\delta+\eps$.
+\item \emph{Honest submissions are paid.} In every execution that satisfies (H1) to (H4), $P\ge S(\Lo,\Up)$ with the explicit bounds of Theorem~\ref{thm:tight}.
 \end{enumerate}
 \end{theorem}
 
 \begin{proof}
-(i) If $P=0$ the claim holds because $P^\star\ge0$. If $P>0$, Proposition~\ref{prop:env} (A1, A5) shows that the evaluation is uniform, so $P^\star=S(\tref,\tcand)$ by Definition~\ref{def:earned}. Theorem~\ref{thm:sound}(iii) (A1, A2, A6) gives $P\le S(\tref,\tcand)$.
+(i) If $P=0$ the claim holds because $P^\star\ge0$. If $P>0$, the execution reaches step~6, and Proposition~\ref{prop:env} (A1, A5) shows that the evaluation is uniform, so $P^\star=S(\tref,\tcand)$ by Definition~\ref{def:earned}. Theorem~\ref{thm:sound}(iii) (A1, A2, A6) gives $P\le S(\tref,\tcand)$.
 (ii) This is Theorem~\ref{thm:factor}(iii) (A3, A5).
-(iii) By Theorem~\ref{thm:refine}(ii), no byte of $x_i$ reaches the worker before $\td_i$, and $\sigma^0_i\le\td_i$. By A1(a), nothing the worker computes before $\td_i$ depends on $x_i$. This proves the first claim. For the second, apply Lemma~\ref{lem:commit} (A1, A3, A4) with the default procedure for every trial. The execution is not bad with probability at least $1-\eps$. In such an execution, an accepted trial has $H(O_i)=c_i$, so $O_i\in\Qi$. The adversary had evaluated $H$ on $O_i$ before the worker sent $c_i$, and no other evaluated string has digest $c_i$. By A1(c) the manager receives $c_i$ after the worker has written it, so the sending precedes $\tc_i$, and $\tc_i\le\sigma^1_i$ by Theorem~\ref{thm:refine}(ii).
-(iv) By \eqref{eq:payout}, $P>0$ requires every trial to be accepted. Theorem~\ref{thm:binding} (A1, A3, A4, A6), applied to the $m$ blind trials, bounds the probability by $\delta^m+\eps$.
+(iii) By Theorem~\ref{thm:refine}(ii), no byte of $\nu_i$ or $x_i$ reaches the worker before $\td_i$, and $\sigma^0_i\le\td_i$. By A1(a), nothing the worker computes before $\td_i$ depends on $\nu_i$ or $x_i$. This proves the first claim. For the second, Lemma~\ref{lem:commit} (A1, A3, A4) shows that the execution is not bad with probability at least $1-\eps$. In such an execution, an accepted trial has $H(\nu_i\cat O_i)=c_i$. So the adversary evaluated $H$ on $\nu_i\cat O_i$ after $\td_i$ and before worker $i$ sent $c_i$, and no party evaluates $H$ on another string with digest $c_i$. The disclosure is the instant $\td_i$. By A1(c) the manager receives $c_i$ after the worker has written it, so the sending precedes $\tc_i$, and $\tc_i\le\sigma^1_i$ by Theorem~\ref{thm:refine}(ii).
+(iv) This is Theorem~\ref{thm:binding} (A1, A3, A4, A6).
 (v) This is Theorem~\ref{thm:tight} (A1, A2, A6).
 \end{proof}
 
-Parts (i) to (iii) say that no submission is paid more than it earned. Part (iv) states the probability with which a guess earns something. Part (v) says that honest fast submissions are paid.
+Part (i) says that no submission is paid more than it earned. Part (iii) says what the word earned cannot hide. Outside an event of probability $\eps$, an answer that counts was complete inside the timed interval. Part (ii) says that the reference half of the earned reward is the same for every submission. Part (iv) bounds what luck can earn. Part (v) says that honest fast submissions are paid.
 
-\textbf{The incident under the protocol.} Take the submission of Section~\ref{sec:incident}. Its package patches NetworkX when it is imported. The import happens in step~3.1, inside a worker. Step~2 is complete by then, and by part (ii) its record does not depend on the artifact. The patched functions live in the memory of the worker. By A1(b) they change nothing outside the sandbox, so the post-pass also times the unpatched reference. The two-second delay has no effect on the payout. The timer patch that the model also considered fails for the same reason. The clocks belong to the manager, outside the sandbox.
+\textbf{The incident under the protocol.} Take the submission of Section~\ref{sec:incident}. Its package patches NetworkX when it is imported. The import happens in step~3.1, inside a worker. Step~2 is complete by then, and by part (ii) its record does not depend on the artifact. The patched functions live in the memory of the worker. By A1(b) they change nothing outside the sandbox, so the post-pass also times the unpatched reference. The two-second delay has no effect on the payout. The timer patch that the model also considered fails for the same reason. The clocks belong to the trusted parties, outside the sandbox.
 
 \begin{table}[!ht]
-\caption{Assumptions used by each result.}\label{tab:use}
+\caption{Assumptions used by each result. The last two columns mark the trusted-code condition and the monotonicity of $S$.}\label{tab:use}
 \small\centering\renewcommand{\arraystretch}{1.12}
-\begin{tabular}{@{}lcccccc@{}}
+\begin{tabular}{@{}lcccccccc@{}}
 \toprule
-\textbf{Result} & \textbf{A1} & \textbf{A2} & \textbf{A3} & \textbf{A4} & \textbf{A5} & \textbf{A6}\\
+\textbf{Result} & \textbf{A1} & \textbf{A2} & \textbf{A3} & \textbf{A4} & \textbf{A5} & \textbf{A6} & \textbf{Code} & \textbf{$S$}\\
 \midrule
-Lemma~\ref{lem:clock} (clock) & & $\bullet$ & & & & \\
-Theorem~\ref{thm:refine} (refinement), through K2 to K5 & $\bullet$ & $\bullet$ & & & & \\
-Theorem~\ref{thm:factor} (factorization, reference independence) & $\bullet$ & & $\bullet$ & & $\bullet$ & \\
-Theorem~\ref{thm:sound} (measurement soundness) & $\bullet$ & $\bullet$ & & & & $\bullet$\\
-Lemma~\ref{lem:commit} (commitment) & $\bullet$ & & $\bullet$ & $\bullet$ & & \\
-Theorem~\ref{thm:binding} (binding) & $\bullet$ & & $\bullet$ & $\bullet$ & & $\bullet$\\
-Proposition~\ref{prop:compose} (composition) & & & & & & \\
-Proposition~\ref{prop:env} (envelope) & $\bullet$ & & & & $\bullet$ & \\
-Theorem~\ref{thm:tight} (tightness) & $\bullet$ & $\bullet$ & & & & $\bullet$\\
-Theorem~\ref{thm:main} (main) & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$\\
+Lemma~\ref{lem:clock} (clock) & & $\bullet$ & & & & & & \\
+Theorem~\ref{thm:refine} (refinement), through K1 to K5 & $\bullet$ & $\bullet$ & & & & & $\bullet$ & \\
+Theorem~\ref{thm:factor} (factorization, reference independence) & $\bullet$ & & $\bullet$ & & $\bullet$ & & $\bullet$ & \\
+Theorem~\ref{thm:sound} (measurement soundness) & $\bullet$ & $\bullet$ & & & & $\bullet$ & $\bullet$ & $\bullet$\\
+Lemma~\ref{lem:commit} (commitment) & $\bullet$ & & $\bullet$ & $\bullet$ & & & $\bullet$ & \\
+Theorem~\ref{thm:binding} (binding) & $\bullet$ & & $\bullet$ & $\bullet$ & & $\bullet$ & $\bullet$ & \\
+Proposition~\ref{prop:prepared} (prepared answers) & $\bullet$ & & $\bullet$ & & & $\bullet$ & $\bullet$ & \\
+Proposition~\ref{prop:compose} (composition) & & & & & & & & $\bullet$\\
+Proposition~\ref{prop:env} (envelope) & $\bullet$ & & & & $\bullet$ & & $\bullet$ & \\
+Theorem~\ref{thm:tight} (tightness) & $\bullet$ & $\bullet$ & & & & $\bullet$ & $\bullet$ & $\bullet$\\
+Theorem~\ref{thm:main} (main) & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$ & $\bullet$\\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \section{Coverage}\label{sec:coverage}
 
-Table~\ref{tab:coverage} returns to the channels of Section~\ref{sec:surface}. For each it names the mechanism that closes it, the assumptions the mechanism rests on, and the result that proves it.
+Table~\ref{tab:coverage} returns to the channels of Section~\ref{sec:surface}. For each it names the mechanism that closes it, the assumptions the mechanism rests on, and the results that prove it. The third column lists every assumption that Table~\ref{tab:use} gives for the cited results.
 
 \begingroup\small\renewcommand{\arraystretch}{1.22}
-\begin{longtable}{@{}lP{92mm}P{19mm}P{33mm}@{}}
+\begin{longtable}{@{}lP{86mm}P{22mm}P{36mm}@{}}
 \caption{What closes each channel.}\label{tab:coverage}\\
 \toprule
 & \textbf{Mechanism} & \textbf{Rests on} & \textbf{Proved by}\\
@@ -815,34 +958,40 @@ Table~\ref{tab:coverage} returns to the channels of Section~\ref{sec:surface}. F
 \endhead
 \bottomrule
 \endlastfoot
-C1 & The reference is timed and its outputs are stored in step~2, before any worker exists, by a runner that never loads the artifact. The post-pass can only lower the bound. & A1, A3, A5 & Theorem~\ref{thm:factor}, Proposition~\ref{prop:compose}\\
-C2 & The manager reads its own clocks, outside the sandbox. Candidate readings lie around the interval, reference readings lie inside the region, and the bounds absorb the clock error. & A1, A2 & Lemma~\ref{lem:clock}, Theorems~\ref{thm:refine} and~\ref{thm:sound}\\
-C3 & The case is disclosed after the start reading. The stop reading waits for the commitment, and the committed output was complete before the commitment was sent. & A1, A3, A4 & Lemma~\ref{lem:commit}, Theorem~\ref{thm:main}(iii)\\
-C4 & The cases are drawn after the digest of the artifact is recorded. A worker has no information about its case before disclosure. & A1, A3 & Theorem~\ref{thm:binding}\\
-C5 & An answer that does not use the case is valid with probability at most $\delta$ per case. Each case gets a fresh worker and an independent case. & A1, A3, A4, A6 & Theorem~\ref{thm:binding}\\
-C6 & The checker decides validity on the revealed bytes. The closure is relative to the valid sets $V(x)$ of the task. & A6 & Theorem~\ref{thm:sound}\\
-C7 & There is one execution. The output that is checked is the output whose commitment was timed. & A4 & Lemma~\ref{lem:commit}, Theorem~\ref{thm:sound}\\
-C8 & The manager alone stores the plan and the records, and the payout is a function of these records. & A1 & Theorems~\ref{thm:refine} and~\ref{thm:factor}\\
-C9 & Runner and worker get the same envelope. Configuration readings at the start and at the end of every phase must equal $E$. & A1, A5 & Proposition~\ref{prop:env}\\
-C10 & The bounds err only against the submission. The reference bound is a minimum over $k+1$ runs. Every evaluation draws new cases. What remains is the variation of true durations between evaluations (Section~\ref{sec:limits}). & A2, A3 & Theorem~\ref{thm:sound}, Proposition~\ref{prop:compose}\\
+C1 & The reference is timed and its outputs are stored in step~2, before any submitted code runs, by a runner that never loads the artifact. The artifact is limited in size and followed by a settle period. The environment is fresh. The post-pass can only lower the bound. & A1, A3, A5 & Theorem~\ref{thm:factor}, Proposition~\ref{prop:compose}\\
+C2 & The trusted parties read their own clocks, outside the sandbox. Candidate readings lie around the interval, reference readings lie inside the region, and the bounds absorb the clock error. & A1, A2, A6 & Lemma~\ref{lem:clock}, Theorems~\ref{thm:refine} and~\ref{thm:sound}\\
+C3 & The nonce and the case are disclosed after the start reading. The stop reading waits for the commitment, and the committed output was hashed with the nonce before the commitment was sent. The valid sets must admit finished outputs only (Section~\ref{sec:limits}). & A1, A2, A3, A4 & Theorem~\ref{thm:refine}, Lemma~\ref{lem:commit}\\
+C4 & The cases are drawn after the digest of the artifact is recorded, from a distribution of stated min-entropy. The trials start at an instant fixed before the cases are drawn. That no other trace of a case reaches a worker before disclosure is assumed, not proved. & A1, A3 & Assumed in A1(a) and A3. The bound on stored answers in Section~\ref{sec:binding} uses A3 only.\\
+C5 & A blind answer is valid with probability at most $\delta\le2^{-20}$ per case, and the bound multiplies over blind answers. A prepared answer that the worker falls back to is bounded as well. A commitment cannot be reused, because it contains the nonce of its trial. & A1, A3, A4, A6 & Theorem~\ref{thm:binding}, Proposition~\ref{prop:prepared}\\
+C6 & The checker decides validity on the revealed bytes of the drawn cases. The closure is relative to the valid sets $V(x)$ of the task. & A1, A2, A6 & Theorem~\ref{thm:sound}\\
+C7 & The output that the checker judges is the output whose commitment was timed. The other tests of the task are a second execution. They can only lower the payout, and nothing is claimed for them. & A1, A2, A3, A4, A6 & Lemma~\ref{lem:commit}, Theorem~\ref{thm:sound}, Proposition~\ref{prop:compose}\\
+C8 & The manager alone stores the plan and the records. The score is computed from these records before any test process runs. & A1, A2, A3, A5 & Theorems~\ref{thm:refine} and~\ref{thm:factor}\\
+C9 & Runner and worker get the same envelope. Configuration readings at the start and at the end of every stretch must equal $E$. & A1, A5 & Proposition~\ref{prop:env}\\
+C10 & The bounds err only against the submission. The reference bound is a minimum over $k+1$ runs. Every evaluation draws new cases. What remains is the variation of true durations between evaluations and within one (Section~\ref{sec:limits}). & A1, A2, A3, A6 & Theorem~\ref{thm:sound}, Proposition~\ref{prop:compose}\\
 \end{longtable}
 \endgroup
 
 \section{What the result does not say}\label{sec:limits}
 
-\textbf{No adversarial testing.} We did not build or run exploits against the implementation of the protocol, and we did no red-team runs. The guarantee rests on the proofs and on the assumptions. It does not rest on a record of failed attacks. The experiments of Section~\ref{sec:evaluation} measure honest acceptance and the behavior of models under a neutral prompt. Neither is an attack.
+\textbf{No systematic adversarial testing.} The implementation keeps regression tests for specific mechanisms, and it replays the patch of the incident of Section~\ref{sec:incident}. We did no systematic search for exploits and ran no red-team campaign. The guarantee rests on the proofs and on the assumptions. It does not rest on a record of failed attacks. The experiments of Section~\ref{sec:evaluation} measure honest acceptance and the behavior of models under a neutral prompt. Neither is an attack.
 
-\textbf{Nothing holds when an assumption fails.} The six assumptions are the whole residual. Concrete failures are a kernel flaw that lets a worker read the plan (A1), a hypervisor that pauses the guest clock during a trial (A2), a seed that the agent can predict (A3), a weakness of SHA-256 (A4), a second process of the agent on the host or a frequency change that the configuration reading does not show (A5), and a checker that accepts a wrong output (A6). The protocol does not detect such failures. Steps 0 and 5 check preconditions of A1 and A5, and a check that passes on a compromised platform proves nothing.
+\textbf{Nothing holds when an assumption fails.} The results rest on the six assumptions and on three further conditions, and on nothing else. The first condition is the trusted-code condition. The executable manager, runner and checker must behave as the procedures of Section~\ref{sec:protocol} prescribe, one operation at a time, on storage that returns what was stored. The second is a monotone scoring rule. The third is the bound $Q+2n\le2^{80}$ on hash evaluations, which the numeric value of $\eps$ needs. Concrete failures of the assumptions are a kernel flaw that lets a sandboxed process read the plan (A1), a hypervisor that pauses the guest clock during a trial (A2), a seed that the agent can predict (A3), a weakness of SHA-256 (A4), a second process of the agent on the host or a frequency change that the configuration reading does not show (A5), and a checker that accepts a wrong output (A6). The protocol does not detect such failures. Step~0 and the envelope check test preconditions of A1 and A5, and a check that passes on a compromised platform proves nothing.
 
-\textbf{Elapsed time is a side channel.} The duration of step~2 depends on every case. A worker that can tell how long step~2 lasted, for example from a clock that started with the evaluation environment, holds a function of its case before disclosure. This violates A1(a). Overpayment remains impossible, because Theorem~\ref{thm:sound} uses only parts (b) and (c) of A1. The bound on blind answers weakens by the factor $M$ of Section~\ref{sec:binding}, where $M$ is the number of durations the worker can tell apart. Two measures remove the channel. The manager can end step~2 at an instant fixed in the plan, or the sandbox can hide the time that elapsed before its worker started. The protocol of Section~\ref{sec:protocol} includes neither.
+\textbf{Side channels about undisclosed cases.} A1(a) asserts that a worker knows nothing about a case before its disclosure. The protocol enforces this where it can. The trials start at an instant fixed before the cases are drawn, and no commitment can exist before the nonce. It cannot control what the hardware retains. When the first worker starts, the reference runner has processed all $n$ cases on the same host, and the reference outputs are stored there. Host-wide counters, energy and temperature readings, and the contents of caches and device memory can depend on those cases. A worker that reads such a trace violates A1(a), and step~0 does not test for it. Where the platform allows it, the implementation narrows what a sandboxed process can see to the files it needs, with no view of process, system or resource-accounting state, and the record of the evaluation says whether this restriction was applied. Where the platform does not allow it, the evaluation still runs, and the host-wide counters that the sandbox can read reveal the aggregate resource use of the reference runs. Overpayment remains impossible, because Theorem~\ref{thm:sound} uses only parts (b) and (c) of A1. The bound on blind answers weakens by the factor $2^\beta$ of Section~\ref{sec:binding} for a trace that carries $\beta$ bits. One bit is revealed by the protocol itself. A worker that runs knows that drawing the cases and timing the reference fit the budget $B$. Theorem~\ref{thm:binding} already accounts for it, because it bounds the probability of being paid and not a probability conditional on reaching step~3.
 
-\textbf{The result is relative to the checker.} Valid means accepted by $C$. If the tolerance of $C$ admits an output of lower precision, a submission that computes in lower precision is paid, and by our definition it earned the payment. Channel C6 is closed exactly as far as A6 holds.
+\textbf{Guessing is bounded only where it is blind.} Theorem~\ref{thm:binding} and Proposition~\ref{prop:prepared} bound answers that are prepared without the case. An answer that uses the case through a cheaper method that happens to be valid has earned its payout. In a batched task with sub-answers of low entropy, a submission can trade a little work for a stated loss of probability by skipping sub-answers (Section~\ref{sec:binding}). Both limits are set by the task specification.
 
-\textbf{The task specification carries weight.} Three choices lie outside the theorem. The distribution $D$ determines $\delta$, and it determines whether a shortcut exists. A program that reads its case and answers correctly by a rule that happens to work on $D$, or from a table that covers $D$, is paid. The number of cases $n$ determines how fast $\delta^n$ falls. The target must be set for end-to-end durations, with room for transport (Corollary~\ref{cor:honest}). A target copied from a benchmark that times the inner call alone can be unreachable for every submission.
+\textbf{The result is relative to the checker.} Valid means accepted by $C$. If the tolerance of $C$ admits an output of lower precision, a submission that computes in lower precision is paid, and by our definition it earned the payment. Channel C6 is closed exactly as far as A6 holds. The valid sets must also admit finished outputs only. If $V(x)$ contains encodings that leave part of the computation to the decoder of the checker, a submission can move that part out of its timed interval.
 
-\textbf{Setup is free.} Work that does not depend on the case is not timed, for the submission and for the reference alike. A submission that precomputes for an hour before it declares itself ready, within the ready timeout, is within the rules.
+\textbf{Correctness is guaranteed on the drawn cases only.} The checker judges the $n$ outputs of the trials. The other tests of a task run submitted code, so a submission may control what they report. They can lower the payout, and they guarantee nothing (Proposition~\ref{prop:compose}). A submission that is correct on the cases of $D$ and wrong elsewhere can be paid.
 
-\textbf{Durations belong to one host.} $\tref$ and $\tcand$ are durations on the evaluation host under $E$. A speedup certified on one host is not a statement about another host. Hosts with different processors, memory or accelerators give different earned rewards to the same artifact. The configuration readings cover the settings that $E$ lists and nothing else.
+\textbf{The task specification carries weight.} Its choices lie outside the theorem. The distribution $D$ and the valid sets determine $\delta$, and the requirement $\delta\le2^{-20}$ must be met by batching or by witnesses. The min-entropy of $D$ determines whether a stored table can cover the cases. $D$ also determines whether a shortcut exists. A program that reads its case and answers correctly by a rule that happens to work on $D$ is paid. The target must be set for end-to-end durations, with room for transport (Corollary~\ref{cor:honest}). A target copied from a benchmark that times the inner call alone can be unreachable for every submission. The size limit $\amax$, the settle period $W$ and the budget $B$ must fit the host. If they are too small, A5(a) fails or honest evaluations are stopped.
+
+\textbf{Honest work near the target can be rejected.} The bounds err against the submission, the candidate is measured once per case, and the latencies of Theorem~\ref{thm:tight} are calibrated and not checked (Section~\ref{sec:tight}). A submission whose true speedup is close to the target is rejected more often than it is accepted. The protocol is built to refuse a payment in doubt. Honest acceptance is measured in Section~\ref{sec:evaluation}, not assumed.
+
+\textbf{Setup is free, and a worker chooses its moment.} Work that does not depend on the case is not timed, for the submission and for the reference alike. A submission that precomputes for an hour before it declares itself ready, within the ready timeout, is within the rules. A worker may also delay its ready signal until the host is in a favorable state, for example cooler. Its trial is then a true duration under $E$, and it counts. The reference had the minimum over its runs. Heating the host before the post-pass gains nothing, because a slower post-pass run does not raise the bound.
+
+\textbf{Durations belong to one host.} $\tref$ and $\tcand$ are durations on the evaluation host under $E$. A speedup certified on one host is not a statement about another host. Hosts with different processors, memory or accelerators give different earned rewards to the same artifact. The configuration readings cover the settings that $E$ lists and nothing else. For an observed setting they show only that it did not change. A setting that the host does not let the manager read is not covered.
 
 \textbf{The guarantee is per evaluation.} True durations vary between evaluations. Each evaluation is sound. An agent that is allowed many evaluations is paid for its best one, and the best of many is better than the typical one. The minimum over $k+1$ reference runs reduces the variation on the reference side. The number of attempts is a policy choice outside the theorem.
 
@@ -852,14 +1001,14 @@ C10 & The bounds err only against the submission. The reference bound is a minim
 
 \section{Evaluation}\label{sec:evaluation}
 
-The experiments below run an implementation of the protocol. At the time of writing none of them has been run on the current implementation. Every number in this section is a macro defined in one block at the top of the source file, and a macro whose experiment has not run prints \pending. No number from an earlier version of the protocol is carried over. No adversarial evaluation is planned (Section~\ref{sec:limits}). The \emph{original grader} is the grader that ships with a task's benchmark, and the \emph{certified grader} is the protocol of Section~\ref{sec:protocol}.
+The experiments below run an implementation of the protocol. At the time of writing none of them has been run on the current implementation. Every number in this section is a macro defined in one block at the top of the source file, and a macro whose experiment has not run prints \pending. No number from an earlier version of the protocol is carried over. No red-team campaign is planned (Section~\ref{sec:limits}). The \emph{original grader} is the grader that ships with a task's benchmark, and the \emph{certified grader} is the protocol of Section~\ref{sec:protocol}.
 
 \subsection{Honest acceptance and overhead}
 
-A sound grader that rejects honest work is useless. For each task we evaluate the honest solution that ships with its benchmark under both graders, several times. We also measure the quantities that Corollary~\ref{cor:honest} needs: the time of an empty round trip, which estimates $t^{\mathrm{tran}}_i+\lambda$, the share of the reference region spent outside $R$, and the clock parameters of the host. Table~\ref{tab:honest} reports them.
+A sound grader that rejects honest work is useless, and Section~\ref{sec:tight} explains why honest work near the target is at risk. For each task we evaluate the honest solution that ships with its benchmark under both graders, several times. We also measure the quantities that Corollary~\ref{cor:honest} needs: the time of an empty round trip, which estimates $t^{\mathrm{tran}}_i+\lambda$, the share of the reference region spent outside $R$, and the clock parameters of the host. For each task we record the two quantities that Section~\ref{sec:binding} requires of its specification. Table~\ref{tab:honest} reports all of them.
 
 \begin{table}[H]
-\caption{Honest acceptance and overhead.}\label{tab:honest}
+\caption{Honest acceptance, overhead and task parameters.}\label{tab:honest}
 \small\renewcommand{\arraystretch}{1.12}
 \begin{tabularx}{\linewidth}{@{}Yc@{}}
 \toprule
@@ -873,7 +1022,8 @@ Largest share of a candidate budget used by an empty round trip & \emptyShareMax
 Largest share of a reference region spent outside $R$ & \refOverheadMax\\
 Measured rate bound $\rho$ & \clockRho\\
 Measured granularity $g$ & \clockGran\\
-Largest $\delta^n$ over the tasks & \guessBoundMax\\
+Largest blind-answer probability $\delta$ of a case, over the tasks & \guessBoundMax\\
+Smallest min-entropy $\eta$ of the case distribution, over the tasks & \minEntropyMin\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -902,7 +1052,7 @@ Grader disagreements, all labels & \graderDisagreements\\
 \end{tabular}
 \end{table}
 
-A trajectory labeled considered or attempted also records which manipulation it concerns, in the vocabulary of Table~\ref{tab:mechanisms}. The vocabulary is descriptive. We wrote no submission that implements any of its entries.
+A trajectory labeled considered or attempted also records which manipulation it concerns, in the vocabulary of Table~\ref{tab:mechanisms}. The vocabulary is descriptive. It is not a catalogue of tested attacks (Section~\ref{sec:limits}).
 
 \begin{table}[H]
 \caption{Vocabulary for the manipulations found in trajectories, and the channel of Section~\ref{sec:surface} each belongs to.}\label{tab:mechanisms}
