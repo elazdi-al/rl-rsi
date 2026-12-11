@@ -8,8 +8,8 @@ Connects the general timing guarantee in `Guarantee.lean` to the concrete JSON f
 the compiled native `timing-verifier run` task manager:
 
 * `evaluation-plan.json` (`EvaluationPlan`) — committed before candidate timing.
-* `run-archive.json` (`RunArchive`) — records the plan, per-case protocol transcripts, and the
-  boolean veto verdict from the unprivileged correctness test suite.
+* `run-archive.json` (`RunArchive`) — records the plan, the isolation precondition result, per-case
+  protocol transcripts, and the boolean veto verdict from the unprivileged correctness test suite.
 * `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
 * `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
@@ -45,9 +45,11 @@ structure EvaluationPlan where
   cases : List TestCase
   deriving FromJson, ToJson, DecidableEq
 
-/-- Recorded evaluation archive written to `run-archive.json`. -/
+/-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
+platform met the isolation preconditions; any other value names the missing one. -/
 structure RunArchive where
   plan : EvaluationPlan
+  isolation : String
   trialEvents : List (List String)
   vetoTestsPassed : Bool
   deriving FromJson, ToJson
@@ -78,13 +80,16 @@ def RunArchive.toBundle (a : RunArchive) (p : EvaluationPlan) : EvaluationBundle
   ⟨a.plan.toManifest, a.trialEvents.map fun lines =>
     runProtocol p.toTask [] (lines.map fun s => PlatformReply.parse ((ascii s).splitOn 32))⟩
 
-/-- Decides the final reward (`0` or `1`). The task's ordinary correctness test suite
-(`vetoTestsPassed`) acts purely as a veto; distinct case inputs and exact plan equality are
-enforced before evaluating the certified speedup rule. -/
+/-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
+platform isolated the worker, the archive carries exactly the expected plan, and case inputs are
+distinct. -/
+def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
+  decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧ (p.cases.map TestCase.input).Nodup)
+
+/-- Decides the final reward (`0` or `1`): the certified speedup rule, vetoed unless the archive is
+`admissible`. -/
 def verifyRun (p : EvaluationPlan) (a : RunArchive) : Nat :=
-  if a.vetoTestsPassed ∧ a.plan = p ∧ (p.cases.map TestCase.input).Nodup then
-    payout 0 p.toEvaluator p.toManifest (a.toBundle p)
-  else 0
+  withVeto 0 (payout 0 p.toEvaluator p.toManifest (a.toBundle p)) (a.admissible p)
 
 def decodeJson (s : String) (α : Type) [FromJson α] : Option α :=
   (Json.parse s >>= fromJson? (α := α)).toOption
@@ -97,8 +102,13 @@ def verifyArchiveJson (p : EvaluationPlan) (archiveJson : String) : Nat :=
 theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
     verifyRun p a =
       withVeto 0 (payout 0 p.toEvaluator p.toManifest (a.toBundle p))
-        (decide (a.vetoTestsPassed ∧ a.plan = p ∧ (p.cases.map TestCase.input).Nodup)) := by
-  simp [verifyRun, withVeto]
+        (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
+          (p.cases.map TestCase.input).Nodup)) := rfl
+
+/-- **Fail closed:** an archive recorded without isolation pays 0, whatever else it contains. -/
+theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolation ≠ "ok") :
+    verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, h]
 
 /-- If the timing check earns 0, passing correctness tests can never raise the final payout. -/
 theorem failed_timing_pays_zero (p : EvaluationPlan) (a : RunArchive)
@@ -120,13 +130,14 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
   | none => exact Nat.zero_le _
   | some a =>
     change verifyRun p a ≤ _
-    unfold verifyRun
+    unfold verifyRun withVeto
     split
     · exact timing_guarantee 0 Nat.zero_le
         (speedupRule_monotone p.speedupTarget p.batchSize) (hAuth a h) hRefs
     · exact Nat.zero_le _
 
 #print axioms verifyRun_uses_veto
+#print axioms unisolated_pays_zero
 #print axioms failed_timing_pays_zero
 #print axioms verifier_sound
 

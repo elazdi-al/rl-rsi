@@ -1,7 +1,8 @@
 /* Minimal POSIX platform shim statically linked into the Lean `timing-verifier` native binary.
  * Provides:
  *   - monotonic boot-time clock readings (CLOCK_BOOTTIME on Linux, CLOCK_UPTIME_RAW on macOS)
- *   - privilege-dropped subprocess execution (setsid + setgroups([]) + setgid + setuid)
+ *   - the isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
+ *   - sandboxed subprocess execution (setsid + setgroups([]) + setgid + setuid, verified)
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
  *   - directory permission locking (chmod 0700)
  *   - non-blocking pipe I/O with deadlines and bounded newline framing
@@ -36,13 +37,63 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
-static void drop_privileges_if_root(uid_t uid) {
+#define EXIT_DROP_FAILED 126
+
+/* Runs in a forked child before exec. With `strict` every step must succeed and the drop is verified
+ * (the uid is `uid` and root cannot be regained); otherwise the child exits. Without `strict` (isolation
+ * already recorded as absent) the steps are best effort so development runs still execute. */
+static void enter_sandbox(uid_t uid, int strict) {
     setsid();
     if (geteuid() == 0 && uid != 0) {
-        (void)setgroups(0, NULL);
-        if (setgid((gid_t)uid) != 0) _exit(126);
-        if (setuid(uid) != 0) _exit(126);
+        if (setgroups(0, NULL) != 0 || setgid((gid_t)uid) != 0 || setuid(uid) != 0) _exit(EXIT_DROP_FAILED);
     }
+    if (strict && (uid == 0 || getuid() != uid || geteuid() != uid || getgid() != (gid_t)uid ||
+                   getegid() != (gid_t)uid || setuid(0) == 0)) {
+        _exit(EXIT_DROP_FAILED);
+    }
+}
+
+static void reap_uid(uid_t uid) {
+    if (geteuid() != 0 || uid == 0) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        (void)setgroups(0, NULL);
+        if (setgid((gid_t)uid) == 0 && setuid(uid) == 0) (void)kill(-1, SIGKILL);
+        _exit(0);
+    } else if (pid > 0) {
+        int status = 0;
+        (void)waitpid(pid, &status, 0);
+    }
+}
+
+/* ct_isolation_check : String -> UInt32 -> IO String
+ * "ok" iff this platform can isolate the worker: Linux, root, `logs_dir` owned by root with mode 0700,
+ * and a probe child that enters the same sandbox as the worker ends up unprivileged and locked out of
+ * `logs_dir`. Any other result names the missing precondition. */
+LEAN_EXPORT lean_obj_res ct_isolation_check(b_lean_obj_arg logs_dir, uint32_t uid, lean_obj_arg world) {
+    const char *reason = "ok";
+#ifndef __linux__
+    reason = "not-linux";
+#else
+    const char *dir = lean_string_cstr(logs_dir);
+    struct stat st;
+    if (geteuid() != 0) {
+        reason = "not-root";
+    } else if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 07777) != 0700) {
+        reason = "logs-dir-not-root-0700";
+    } else {
+        pid_t pid = fork();
+        if (pid == 0) {
+            enter_sandbox((uid_t)uid, 1);
+            _exit(access(dir, R_OK) == 0 || access(dir, X_OK) == 0 ? 1 : 0);
+        }
+        int status = 0;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) reason = "probe-failed";
+        else if (WEXITSTATUS(status) == EXIT_DROP_FAILED) reason = "privilege-drop-failed";
+        else if (WEXITSTATUS(status) != 0) reason = "logs-dir-readable";
+    }
+#endif
+    return lean_io_result_mk_ok(lean_mk_string(reason));
 }
 
 /* ct_clock_boottime_ns : IO UInt64 */
@@ -75,19 +126,7 @@ LEAN_EXPORT lean_obj_res ct_chmod_0700(b_lean_obj_arg path, lean_obj_arg world) 
 /* ct_reap_uid : UInt32 -> IO Unit
  * Kills every process owned by `uid` when running as root. Safe no-op if unprivileged. */
 LEAN_EXPORT lean_obj_res ct_reap_uid(uint32_t uid, lean_obj_arg world) {
-    if (geteuid() == 0 && uid != 0) {
-        pid_t pid = fork();
-        if (pid == 0) {
-            (void)setgroups(0, NULL);
-            if (setgid((gid_t)uid) == 0 && setuid((uid_t)uid) == 0) {
-                (void)kill(-1, SIGKILL);
-            }
-            _exit(0);
-        } else if (pid > 0) {
-            int status = 0;
-            (void)waitpid(pid, &status, 0);
-        }
-    }
+    reap_uid((uid_t)uid);
     return lean_io_result_mk_ok(lean_box(0));
 }
 
@@ -110,9 +149,9 @@ static void free_argv(char **argv) {
     free(argv);
 }
 
-/* ct_run_unprivileged : Array String -> String -> UInt32 -> IO UInt32
- * Runs a command (e.g. veto test suite) with dropped privileges and reaps its process group. */
-LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, lean_obj_arg world) {
+/* ct_run_unprivileged : Array String -> String -> UInt32 -> Bool -> IO UInt32
+ * Runs a command (e.g. veto test suite) inside the sandbox and reaps its process group. */
+LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, lean_obj_arg world) {
     if (lean_array_size(args) == 0) {
         return lean_io_result_mk_ok(lean_box_uint32(0));
     }
@@ -130,7 +169,7 @@ LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg
         if (devnull >= 0) { dup2(devnull, 0); close(devnull); }
         if (cwd_s[0] != '\0') (void)chdir(cwd_s);
         setenv("HOME", "/tmp", 1);
-        drop_privileges_if_root((uid_t)uid);
+        enter_sandbox((uid_t)uid, strict);
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -139,17 +178,7 @@ LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg
     (void)waitpid(pid, &status, 0);
     /* Kill any lingering process in the child's session/group and all processes owned by uid */
     (void)kill(-pid, SIGKILL);
-    if (geteuid() == 0 && uid != 0) {
-        pid_t rp = fork();
-        if (rp == 0) {
-            (void)setgroups(0, NULL);
-            if (setgid((gid_t)uid) == 0 && setuid((uid_t)uid) == 0) (void)kill(-1, SIGKILL);
-            _exit(0);
-        } else if (rp > 0) {
-            int rs = 0;
-            (void)waitpid(rp, &rs, 0);
-        }
-    }
+    reap_uid((uid_t)uid);
     uint32_t code = WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : 1;
     return lean_io_result_mk_ok(lean_box_uint32(code));
 }
@@ -175,17 +204,7 @@ static void ct_worker_kill_internal(CtWorker *w) {
         (void)waitpid(w->pid, &status, 0);
         w->pid = -1;
     }
-    if (geteuid() == 0 && w->uid != 0) {
-        pid_t rp = fork();
-        if (rp == 0) {
-            (void)setgroups(0, NULL);
-            if (setgid((gid_t)w->uid) == 0 && setuid(w->uid) == 0) (void)kill(-1, SIGKILL);
-            _exit(0);
-        } else if (rp > 0) {
-            int rs = 0;
-            (void)waitpid(rp, &rs, 0);
-        }
-    }
+    reap_uid(w->uid);
 }
 
 static void ct_worker_finalize(void *ptr) {
@@ -206,8 +225,8 @@ static lean_external_class *get_worker_class(void) {
     return g_worker_class;
 }
 
-/* ct_worker_spawn : Array String -> String -> UInt32 -> IO Worker */
-LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, lean_obj_arg world) {
+/* ct_worker_spawn : Array String -> String -> UInt32 -> Bool -> IO Worker */
+LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, lean_obj_arg world) {
     int p_in[2] = {-1, -1}, p_out[2] = {-1, -1};
     if (pipe(p_in) != 0 || pipe(p_out) != 0) {
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("pipe failed")));
@@ -243,7 +262,7 @@ LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd
         clean_env[1] = "HOME=/tmp";
         clean_env[2] = NULL;
         environ = clean_env;
-        drop_privileges_if_root((uid_t)uid);
+        enter_sandbox((uid_t)uid, strict);
         execvp(argv[0], argv);
         _exit(127);
     }

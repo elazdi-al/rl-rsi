@@ -4,7 +4,8 @@
 Minimal trusted OS bindings statically linked into the compiled `timing-verifier` native binary:
 * Monotonic boot-time clock readings (`CLOCK_BOOTTIME` on Linux, `CLOCK_UPTIME_RAW` on macOS)
 * Directory locking (`chmod 0700`) so `/logs/verifier` is inaccessible to `nobody`
-* Privilege-dropped process execution (`setsid` + `setgroups([])` + `setgid`/`setuid`)
+* The isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
+* Sandboxed process execution (`setsid` + `setgroups([])` + `setgid`/`setuid`, verified when `strict`)
 * Unprivileged process reaping (`kill(-1, SIGKILL)` as `nobody`)
 * Non-blocking pipe I/O with deadlines and bounded newline reply framing
 -/
@@ -25,14 +26,20 @@ opaque clockId : IO String
 @[extern "ct_chmod_0700"]
 opaque chmod0700 (path : @& String) : IO Unit
 
+/-- `"ok"` iff the platform can isolate the worker; otherwise the name of the missing precondition. -/
+@[extern "ct_isolation_check"]
+opaque isolationCheck (logsDir : @& String) (uid : UInt32) : IO String
+
 @[extern "ct_reap_uid"]
 opaque reapUid (uid : UInt32) : IO Unit
 
 @[extern "ct_run_unprivileged"]
-opaque runUnprivileged (args : @& Array String) (cwd : @& String) (uid : UInt32) : IO UInt32
+opaque runUnprivileged (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool) :
+    IO UInt32
 
 @[extern "ct_worker_spawn"]
-opaque workerSpawn (args : @& Array String) (cwd : @& String) (uid : UInt32) : IO Worker
+opaque workerSpawn (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool) :
+    IO Worker
 
 @[extern "ct_worker_write"]
 opaque workerWrite (w : @& Worker) (data : @& String) (timeoutMs : UInt32) : IO Bool

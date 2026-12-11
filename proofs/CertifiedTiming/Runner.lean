@@ -44,7 +44,7 @@ def formatReplyLine : PlatformReply → String
 /-- Runs one candidate trial directly under the proved Lean protocol (`nextCommand` / `runProtocol`),
 with native C `CLOCK_BOOTTIME` readings and strictly post-clock disclosure of `secretPayload`. -/
 def runIsolatedTrial (plan : EvaluationPlan) (driverPath appDir clockId workerInit : String)
-    (tc : TestCase) (secretPayload : String) : IO (List String) := do
+    (strict : Bool) (tc : TestCase) (secretPayload : String) : IO (List String) := do
   let task := plan.toTask
   let mut replies : List PlatformReply := []
   let mut lines : List String := []
@@ -57,7 +57,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (driverPath appDir clockId workerIn
         | .issue =>
           pure (PlatformReply.value (ascii tc.nonce))
         | .bind =>
-          let w ← workerSpawn #["python3", "-I", driverPath, "--worker", appDir] "/tmp" unprivilegedUid
+          let w ← workerSpawn #["python3", "-I", driverPath, "--worker", appDir] "/tmp" unprivilegedUid strict
           workerOpt := some w
           -- Only static init (spec source + optional dummy warmup). ZERO secret test-case data!
           let _ ← workerWrite w (workerInit ++ "\n") 30000
@@ -116,8 +116,11 @@ private def formatFixed (x : Float) (decimals : Nat) : String :=
   let s := toString rounded
   s
 
-/-- Prints a concise human-readable timing report matching Harbor's expected grep markers. -/
-def printReport (plan : EvaluationPlan) (trialEvents : List (List String)) (reward : Nat) : IO Unit := do
+/-- Prints a concise human-readable timing report matching Harbor's expected grep markers. Without
+isolation the score is printed as uncertified: `uncertified` is what the same archive would pay had
+the platform isolated the worker, shown for development only. -/
+def printReport (plan : EvaluationPlan) (trialEvents : List (List String)) (isolation : String)
+    (reward uncertified : Nat) : IO Unit := do
   IO.println "\n=== Certified Timing Report ==="
   let mut logSum : Float := 0.0
   let mut measured : Nat := 0
@@ -147,8 +150,11 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String)) (rewa
   let threshold := if plan.batchSize == 1 then toString plan.speedupTarget
     else s!"{plan.speedupTarget}/{plan.batchSize}"
   IO.println s!"  Threshold:            {threshold}x"
-  let verdict := if reward == 1 then "PASS" else "FAIL"
-  IO.println s!"  Result:               {verdict} (Lean payout {reward})"
+  if isolation == "ok" then
+    let verdict := if reward == 1 then "PASS" else "FAIL"
+    IO.println s!"  Result:               {verdict} (Lean payout {reward})"
+  else
+    IO.println s!"  Result:               UNCERTIFIED (isolation absent: {isolation}; Lean payout {reward}; uncertified score {uncertified})"
 
 structure RunConfig where
   specPath : String
@@ -159,10 +165,14 @@ structure RunConfig where
 
 /-- Full certified timing workflow executed directly by the compiled native Lean binary. -/
 def runWorkflow (cfg : RunConfig) : IO UInt32 := do
-  -- Step 0: Lock logs directory so unprivileged candidate code cannot read plans or forge archives
+  -- Step 0: Lock logs directory so unprivileged candidate code cannot read plans or forge archives,
+  -- then decide whether this platform can isolate the worker. Without isolation the run continues
+  -- for development, but the archive records it and `verifyRun` pays 0.
   IO.FS.createDirAll cfg.logsDir
   chmod0700 cfg.logsDir
   reapUid unprivilegedUid
+  let isolation ← isolationCheck cfg.logsDir unprivilegedUid
+  let strict := isolation == "ok"
 
   let clkId ← clockId
   let selfPath ← IO.appPath
@@ -189,7 +199,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     if cfg.vetoCmd.isEmpty then
       pure true
     else do
-      let rc ← runUnprivileged cfg.vetoCmd "/tmp" unprivilegedUid
+      let rc ← runUnprivileged cfg.vetoCmd "/tmp" unprivilegedUid strict
       reapUid unprivilegedUid
       pure (rc == 0)
 
@@ -200,12 +210,13 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   -- Step 4: Execute each case in a fresh isolated unprivileged worker under Lean's proved protocol
   let mut trialEvents : List (List String) := []
   for (tc, payload) in stage.plan.cases.zip stage.payloads do
-    let lines ← runIsolatedTrial stage.plan cfg.driverPath cfg.appDir clkId stage.workerInit tc payload
+    let lines ← runIsolatedTrial stage.plan cfg.driverPath cfg.appDir clkId stage.workerInit strict tc payload
     trialEvents := trialEvents ++ [lines]
 
   -- Step 5: Write run-archive.json and invoke the formally proved `verifyRun` directly in-process
   let archive : RunArchive := {
     plan := stage.plan
+    isolation := isolation
     trialEvents := trialEvents
     vetoTestsPassed := vetoPassed
   }
@@ -213,7 +224,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   IO.FS.writeFile archivePath (toJson archive).compress
 
   let reward := verifyRun stage.plan archive
-  printReport stage.plan trialEvents reward
+  printReport stage.plan trialEvents isolation reward
+    (verifyRun stage.plan { archive with isolation := "ok" })
   return if reward == 1 then 0 else 1
 
 end CertifiedTiming.Runner

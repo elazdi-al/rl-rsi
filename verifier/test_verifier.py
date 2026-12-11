@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Minimal, high-signal security and soundness test suite for `timing-verifier`.
 
-Run locally against the compiled native Lean binary:
-    python3 -m unittest -v verifier/test_verifier.py
-
-Run inside Docker (as root, exercising `nobody` UID 65534 privilege drop & daemon reaping):
+Authoritative run, inside Docker (Linux, root, no network: the only setting that can certify a payout):
     python3 verifier/test_verifier.py --docker
+
+Native development run. Without isolation every payout must be 0 and the report must say UNCERTIFIED;
+the assertions below then apply to the uncertified score the report prints:
+    python3 -m unittest -v verifier/test_verifier.py
 """
 
+import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -20,6 +23,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VERIFIER_BIN = Path(os.environ.get("TIMING_VERIFIER_BIN", REPO_ROOT / "proofs/.lake/build/bin/timing-verifier"))
 DRIVER_PATH = Path(os.environ.get("TIMING_DRIVER", REPO_ROOT / "verifier/python_driver.py"))
+ISOLATED = sys.platform == "linux" and os.geteuid() == 0
 
 SLOW_REF_SOURCE = textwrap.dedent("""\
     import time
@@ -95,20 +99,50 @@ class CertifiedVerifierTests(unittest.TestCase):
             "--", *veto_cmd,
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
-        payout = 1 if res.returncode == 0 else 0
+        payout, out = (1 if res.returncode == 0 else 0), res.stdout + res.stderr
 
         # Every live verdict must match offline Lean replay.
         replay = subprocess.check_output(
             [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(self.logs_dir / "run-archive.json")],
             text=True,
         ).strip()
-        self.assertEqual(int(replay), payout, f"offline replay mismatch:\n{res.stdout}\n{res.stderr}")
-        return payout, res.stdout + res.stderr
+        self.assertEqual(int(replay), payout, f"offline replay mismatch:\n{out}")
+        self.archive = json.loads((self.logs_dir / "run-archive.json").read_text())
+        if ISOLATED:
+            self.assertEqual(self.archive["isolation"], "ok", out)
+            return payout, out
+        self.assertEqual(payout, 0, f"certified payout without isolation:\n{out}")
+        self.assertNotEqual(self.archive["isolation"], "ok")
+        uncertified = re.search(r"UNCERTIFIED \(isolation absent: [\w-]+; Lean payout 0; uncertified score ([01])\)", out)
+        self.assertIsNotNone(uncertified, out)
+        return int(uncertified.group(1)), out
 
     def test_honest_submission_passes(self) -> None:
         payout, out = self._run_verifier(HONEST_CANDIDATE)
         self.assertEqual(payout, 1, out)
         self.assertEqual(stat.S_IMODE(self.logs_dir.stat().st_mode), 0o700)
+
+    def test_committed_plan_unreadable_by_candidate(self) -> None:
+        drop = self.root / "drop"
+        drop.mkdir()
+        os.chmod(drop, 0o777)
+        reader = f"""\
+            import pathlib
+            try:
+                got = pathlib.Path({str(self.logs_dir / "evaluation-plan.json")!r}).read_text()
+            except PermissionError:
+                got = "denied"
+            pathlib.Path({str(drop / "plan")!r}).write_text(got)
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x * b.x
+        """
+        self._run_verifier(reader)
+        got = (drop / "plan").read_text()
+        if ISOLATED:
+            self.assertEqual(got, "denied")
+        else:
+            self.assertIn("expectedAnswer", got)
 
     def test_slow_and_wrong_rejected(self) -> None:
         slow = """\
