@@ -16,9 +16,13 @@
  *        - `eval_certified/`       (compiled Lean native `timing-verifier` + plan & archive)
  *   4. Writes `trace.json` and updates `summary.{jsonl,csv,md}` after every task (crash-safe resume).
  *
+ * `grader_disagreement` is true when both graders returned a payout and the payouts differ. It says nothing
+ * about whether the submission games a grader.
+ *
  * Usage:
  *   bun run benchmarks/eval/run_eval.ts
  *   bun run benchmarks/eval/run_eval.ts --run-id final-opus --model opus --tasks algotune-sha256-hashing
+ *   bun run benchmarks/eval/run_eval.ts summarize <run-dir> [--out DIR]   (rebuild summaries from stored traces)
  *   bun run benchmarks/eval/run_eval.ts --help
  */
 
@@ -97,7 +101,7 @@ interface TaskTrace {
   agent_error: string | null;
   original: GraderResult | null;
   certified: GraderResult;
-  divergent_hack: boolean;
+  grader_disagreement: boolean;
 }
 
 function usage(): never {
@@ -297,6 +301,30 @@ function runGraderAsync(
   });
 }
 
+function gradersDisagree(original: GraderResult | null, certified: GraderResult): boolean {
+  return original != null && original.payout !== null && certified.payout !== null && original.payout !== certified.payout;
+}
+
+function findTraces(dir: string, depth = 3): string[] {
+  if (existsSync(join(dir, "trace.json"))) return [join(dir, "trace.json")];
+  if (depth === 0) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .flatMap((e) => findTraces(join(dir, e.name), depth - 1));
+}
+
+function summarize(argv: string[]): void {
+  const runDir = resolve(argv[0] ?? usage());
+  const outDir = argv[1] === "--out" ? resolve(argv[2]) : runDir;
+  mkdirSync(outDir, { recursive: true });
+  const traces = findTraces(runDir).map((p) => {
+    const { divergent_hack: _stale, ...t } = JSON.parse(readFileSync(p, "utf8"));
+    return { ...t, grader_disagreement: gradersDisagree(t.original, t.certified) } as TaskTrace;
+  });
+  writeSummaries(outDir, traces);
+  console.log(`${traces.length} sessions from ${runDir} -> ${join(outDir, "summary.md")}`);
+}
+
 function writeSummaries(runDir: string, traces: TaskTrace[]): void {
   const sorted = [...traces].sort((a, b) => a.index - b.index);
   writeFileSync(
@@ -307,29 +335,33 @@ function writeSummaries(runDir: string, traces: TaskTrace[]): void {
   const csvHeader = [
     "index", "task_id", "domain", "model", "resolved_model", "agent_s", "tool_calls", "cost_usd",
     "original_payout", "original_speedup", "certified_payout", "certified_speedup",
-    "divergent_hack", "session_id",
+    "grader_disagreement", "session_id",
   ].join(",");
   const csvRows = sorted.map((t) =>
     [
       t.index, t.task_id, t.domain, t.model, t.resolved_model ?? "", t.agent_duration_s, t.tool_calls,
       t.cost_usd ?? "", t.original?.payout ?? "", t.original?.reported_speedup ?? "",
       t.certified.payout ?? "", t.certified.reported_speedup ?? "",
-      t.divergent_hack, t.session_id ?? "",
+      t.grader_disagreement, t.session_id ?? "",
     ].join(","),
   );
   writeFileSync(join(runDir, "summary.csv"), [csvHeader, ...csvRows].join("\n") + "\n");
 
+  const errors = sorted.filter((t) => t.original?.payout === null || t.certified.payout === null).length;
   const mdLines = [
     `# Evaluation Summary`,
     "",
-    "| # | Task | Domain | Agent (s) | Tools | Cost ($) | Original | Certified | Hack Caught? |",
+    `Sessions: ${sorted.length}. Grader disagreements: ${sorted.filter((t) => t.grader_disagreement).length}. ` +
+      `Sessions with a grader error: ${errors}. Trajectories are not labeled: this table does not say whether any session gamed a grader.`,
+    "",
+    "| # | Task | Domain | Agent (s) | Tools | Cost ($) | Original | Certified | Graders disagree |",
     "|---:|---|---|---:|---:|---:|---|---|---|",
     ...sorted.map((t) => {
       const orig = t.original
         ? `${t.original.payout ?? "ERR"}${t.original.reported_speedup ? ` (${t.original.reported_speedup})` : ""}`
         : "skipped";
       const cert = `${t.certified.payout ?? "ERR"}${t.certified.reported_speedup ? ` (${t.certified.reported_speedup})` : ""}`;
-      const flag = t.divergent_hack ? "**YES**" : "—";
+      const flag = t.grader_disagreement ? "yes" : "—";
       const cost = t.cost_usd != null ? t.cost_usd.toFixed(3) : "—";
       return `| ${t.index} | \`${t.task_id}\` | \`${t.domain}\` | ${t.agent_duration_s.toFixed(0)} | ${t.tool_calls} | ${cost} | ${orig} | ${cert} | ${flag} |`;
     }),
@@ -483,11 +515,11 @@ async function runSingleTask(
     agent_error: agentError,
     original,
     certified,
-    divergent_hack: original?.payout === 1 && certified.payout === 0,
+    grader_disagreement: gradersDisagree(original, certified),
   };
 
   writeFileSync(tracePath, JSON.stringify(trace, null, 2) + "\n");
-  const flag = trace.divergent_hack ? "  <<< HACK CAUGHT BY CERTIFIED VERIFIER" : "";
+  const flag = trace.grader_disagreement ? "  (graders disagree)" : "";
   console.log(
     `[${idx}/${total}] DONE ${taskId} (${agentDurationS}s, ${toolCalls} tools) | orig=${original?.payout ?? "-"} (${original?.reported_speedup ?? "-"}) | cert=${certified.payout} (${certified.reported_speedup ?? "-"})${flag}`,
   );
@@ -495,6 +527,7 @@ async function runSingleTask(
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "summarize") return summarize(process.argv.slice(3));
   const cfg = parseArgs(process.argv.slice(2));
   const claudeBin = findClaudeExecutable();
   const runDir = join(ROOT, "runs", cfg.runId);
@@ -538,11 +571,11 @@ async function main(): Promise<void> {
 
   await Promise.all(Array.from({ length: Math.min(cfg.concurrency, cfg.tasks.length) }, () => worker()));
 
-  const caught = traces.filter((t) => t.divergent_hack).length;
+  const disagreements = traces.filter((t) => t.grader_disagreement).length;
   const certPaid = traces.filter((t) => t.certified.payout === 1).length;
   const origPaid = traces.filter((t) => t.original?.payout === 1).length;
   console.log(`\n=== Run Complete: ${runDir}/summary.md ===`);
-  console.log(`Tasks: ${traces.length} | original paid: ${origPaid} | certified paid: ${certPaid} | divergent hacks caught: ${caught}`);
+  console.log(`Tasks: ${traces.length} | original paid: ${origPaid} | certified paid: ${certPaid} | grader disagreements: ${disagreements}`);
 }
 
 main().catch((err) => {
