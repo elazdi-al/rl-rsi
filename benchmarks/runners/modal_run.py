@@ -5,21 +5,22 @@
       --task ID --mode {original,certified} --submission PATH [--target P/Q]    one job
       --jobs FILE.jsonl [--out RESULTS.jsonl]                                   many jobs in parallel, one container each
       --cmd 'COMMAND' [--submission PATH]                                       any command; cwd is the repository
-    [--ref SHA] [--gpu TYPE] [--cpu N] [--timeout S] [--net] [--out-dir DIR] [--parallel N]
+    [--ref SHA] [--gpu TYPE] [--cpu N] [--memory MIB] [--timeout S] [--net] [--out-dir DIR] [--parallel N]
 
 A job is {"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}. Its result line is the job plus `payout`
 (null iff the grader did not run), `speedup`, `error`, `out_dir`, `seconds` (container lifetime) and `host` (CPU model,
 cloud, region), with `ref` resolved to a commit. Results are printed, and appended to --out, as jobs finish. `out_dir`
-must be new; it receives stdout.txt, stderr.txt, host.txt and the grader's logs directory (plan, archive, timing spec). `speedup` is text the grader printed and a
-submission can forge it; `payout` needs run_task.py's exit status. --submission is mounted at /submission (a file as
-/submission/<name>). Exit status: the command's for --cmd, else 0 iff every grader ran. Modal prints its own progress
-on stdout, so read `out_dir`/stdout.txt for the command's exact output.
+must be new; it receives stdout.txt, stderr.txt, host.txt and the grader's logs directory (plan, archive, timing spec).
+`speedup` is text the grader printed and a submission can forge it; `payout` needs run_task.py's exit status.
+--submission is mounted at /submission (a file as /submission/<name>). Exit status: the command's for --cmd, else 0
+iff every grader ran. Modal prints its own progress on stdout, so read `out_dir`/stdout.txt for the command's exact
+output.
 
 The image is built from `git archive <ref>`, never from the working tree: pinned upstream clones and family venvs
 (layer keyed by benchmarks/runners), the Lean verifier (keyed by proofs/), then the whole repository at /opt/rl-rsi.
-Containers reserve --cpu cores with an equal hard limit and have no network unless --net is given. Modal places each
-container on whatever host is free, so absolute times are comparable only between jobs with the same `host`. The command
-runs without the thread-count and Python variables Modal injects.
+Containers reserve --cpu cores with an equal hard limit and --memory MiB, and have no network unless --net is given.
+Modal places each container on whatever host is free, so absolute times are comparable only between jobs with the same
+`host`. The command runs without the thread-count and Python variables Modal injects.
 """
 import functools
 import io
@@ -38,7 +39,6 @@ import modal
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "/opt/rl-rsi"
-MEMORY_MIB = 8192
 app = modal.App("rl-rsi-runner")
 _exports = tempfile.TemporaryDirectory(prefix="rl-rsi-modal-")
 
@@ -62,12 +62,16 @@ VENVS = ("import algotune_runner as a, kernelbench_runner as k, rebench_runner a
 # into every container. The verifier's reference process would inherit them while its workers start from a bare
 # environment: measured on a 4-CPU container, the PCA reference then ran 2.7x slower than its own copy and the copy
 # was paid. host.txt names the CPU by CPUID, which gVisor hides from /proc/cpuinfo: containers land on different
-# models, up to 2.2x apart in single-thread speed.
+# models, up to 2.2x apart in single-thread speed. KernelBench original mode finds `ninja` through PATH, as in the
+# runner's own Dockerfile; appended, so it shadows nothing.
 WRAP = r'''mkdir -pm 700 /out; unset PYTHONPATH PYTHONHASHSEED $(compgen -e | grep _NUM_THREADS)
-{ printf '#include <cpuid.h>\n#include <stdio.h>\nint main(void){unsigned r[13]={0};for(int i=0;i<3;i++)__get_cpuid(0x80000002+i,r+4*i,r+4*i+1,r+4*i+2,r+4*i+3);puts((char*)r);return 0;}' |
-  gcc -x c -o /tmp/cpu-brand - && /tmp/cpu-brand; echo "$MODAL_CLOUD_PROVIDER $MODAL_REGION"; } >/out/host.txt 2>/dev/null
+PATH=$PATH:/opt/rl-rsi/.cache/venvs/kernelbench/bin
+{ printf '%s\n' '#include <cpuid.h>' '#include <stdio.h>' 'int main(void){unsigned r[13]={0};for(int i=0;i<3;i++)' \
+  '__get_cpuid(0x80000002+i,r+4*i,r+4*i+1,r+4*i+2,r+4*i+3);puts((char*)r);return 0;}' | gcc -x c -o /tmp/cpu-brand - &&
+  /tmp/cpu-brand; echo "$MODAL_CLOUD_PROVIDER $MODAL_REGION"; } >/out/host.txt 2>/dev/null
 exec timeout -k 10 "$0" "$@" </dev/null >>/out/stdout.txt 2>>/out/stderr.txt'''
-SPEEDUP = re.compile(r"(?:Geomean speedup:\s*|upstream mean speedup |speedup over eager )(\d[\d.]*(?:e[+-]?\d+)?)")
+# Protocol v2 prints its proved "Certified speedup" after the rounded "Geomean speedup"; grade() keeps the last match.
+SPEEDUP = re.compile(r"(?:(?:Geomean|Certified) speedup:\s*|upstream mean speedup |speedup over eager )(\d[\d.]*(?:e[+-]?\d+)?)")
 
 
 def resolve(ref: str) -> str:
@@ -99,13 +103,13 @@ def mount(img: modal.Image, path: Path) -> tuple[modal.Image, str]:
     return img.add_local_file(path, f"/submission/{path.name}"), f"/submission/{path.name}"
 
 
-def run_in_sandbox(img: modal.Image, argv: list[str], out_dir: Path, gpu: str, cpu: float, timeout: int,
+def run_in_sandbox(img: modal.Image, argv: list[str], out_dir: Path, gpu: str, cpu: float, memory: int, timeout: int,
                    net: bool) -> tuple[int, float]:
     """Run argv in a fresh container and copy /out (stdout.txt, stderr.txt, whatever argv wrote) into out_dir."""
     out_dir.mkdir(parents=True)  # never merge a run into an older run's files
     t0 = time.time()
     sb = modal.Sandbox.create("sleep", str(timeout + 600), app=app, image=img, gpu=gpu or None, cpu=(cpu, cpu),
-                              memory=MEMORY_MIB, timeout=timeout + 600, block_network=not net)
+                              memory=memory, timeout=timeout + 600, block_network=not net)
     try:
         rc = sb.exec("bash", "-c", WRAP, str(timeout), *argv, workdir=REPO, timeout=timeout + 60).wait()
         tar = sb.exec("tar", "-cf", "-", "-C", "/out", ".", text=False)
@@ -128,7 +132,7 @@ def grade(rc: int, out: str, err: str) -> dict:
     return dict(payout=int(last[0]), speedup=found[-1] if found else None, error=None)
 
 
-def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, timeout: int, net: bool) -> dict:
+def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, memory: int, timeout: int, net: bool) -> dict:
     res = dict(job, payout=None, speedup=None, error=None, out_dir=str(out_dir), seconds=0.0, host=None)
     try:
         img, submission = mount(image(job["ref"]), Path(job["submission"]).resolve())
@@ -136,7 +140,7 @@ def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, timeout: int, net: b
                 submission, "--logs-dir", "/out"]
         if job.get("target") not in (None, ""):
             argv += ["--target", str(job["target"])]
-        rc, res["seconds"] = run_in_sandbox(img, argv, out_dir, job.get("gpu") or gpu, cpu, timeout, net)
+        rc, res["seconds"] = run_in_sandbox(img, argv, out_dir, job.get("gpu") or gpu, cpu, memory, timeout, net)
         res["host"] = " ".join((out_dir / "host.txt").read_text().split())
         return dict(res, **grade(rc, *((out_dir / f).read_text(errors="replace") for f in ("stdout.txt", "stderr.txt"))))
     except Exception as e:  # noqa: BLE001 - one job must not stop the batch
@@ -145,14 +149,15 @@ def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, timeout: int, net: b
 
 @app.local_entrypoint()
 def main(task: str = "", mode: str = "", submission: str = "", target: str = "", jobs: str = "", out: str = "",
-         cmd: str = "", ref: str = "HEAD", gpu: str = "", cpu: float = 4, timeout: int = 3600, net: bool = False,
+         cmd: str = "", ref: str = "HEAD", gpu: str = "", cpu: float = 4, memory: int = 8192, timeout: int = 3600,
+         net: bool = False,
          out_dir: str = "", parallel: int = 16):
     root = Path(out_dir or ROOT / "runs" / "modal" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}").resolve()
     if cmd:
         img = image(resolve(ref))
         if submission:
             img, _ = mount(img, Path(submission).resolve())
-        rc, _ = run_in_sandbox(img, ["bash", "-c", cmd], root, gpu, cpu, timeout, net)
+        rc, _ = run_in_sandbox(img, ["bash", "-c", cmd], root, gpu, cpu, memory, timeout, net)
         sys.stdout.write((root / "stdout.txt").read_text(errors="replace"))
         sys.stderr.write((root / "stderr.txt").read_text(errors="replace"))
         if rc:
@@ -172,7 +177,7 @@ def main(task: str = "", mode: str = "", submission: str = "", target: str = "",
     for sha in {job["ref"] for job in todo}:
         image(sha).build(app)  # once per ref, before the fan-out
     with ThreadPoolExecutor(parallel) as pool:
-        futures = [pool.submit(run_job, job, root / f"{i:04d}-{job['task']}-{job['mode']}", gpu, cpu, timeout, net)
+        futures = [pool.submit(run_job, job, root / f"{i:04d}-{job['task']}-{job['mode']}", gpu, cpu, memory, timeout, net)
                    for i, job in enumerate(todo)]
         failed = False
         for future in as_completed(futures):
@@ -189,6 +194,7 @@ def main(task: str = "", mode: str = "", submission: str = "", target: str = "",
 if __name__ == "__main__":  # self-check of the payout rule: python modal_run.py
     assert grade(0, "report\n1\n", "") == dict(payout=1, speedup=None, error=None)
     assert grade(1, "  Geomean speedup:      406.3x\n0\n", "Geomean speedup: 9999x\n")["speedup"] == "406.3"
+    assert grade(0, "  Geomean speedup:      1.000000x\n  Certified speedup:    0.988x\n1\n", "")["speedup"] == "0.988"
     assert grade(1, "0\n", "x: upstream mean speedup 1.0123 valid 3/3\n") == dict(payout=0, speedup="1.0123", error=None)
     assert grade(1, "speedup over eager 1.021x, target 1.5x\n0\n", "")["speedup"] == "1.021"
     assert grade(1, "0\n1\n", "forged")["payout"] is None  # a printed 1 without exit status 0 is not a payout
