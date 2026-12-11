@@ -8,16 +8,18 @@
     [--ref SHA] [--gpu TYPE] [--cpu N] [--timeout S] [--net] [--out-dir DIR] [--parallel N]
 
 A job is {"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}. Its result line is the job plus `payout`
-(null iff the grader did not run), `speedup`, `error`, `out_dir` and `seconds` (container lifetime), with `ref` resolved
-to a commit. Results are printed, and appended to --out, as jobs finish. `out_dir` must be new; it receives stdout.txt,
-stderr.txt and the grader's logs directory (plan, archive, timing spec). `speedup` is text the grader printed and a
+(null iff the grader did not run), `speedup`, `error`, `out_dir`, `seconds` (container lifetime) and `host` (CPU model,
+cloud, region), with `ref` resolved to a commit. Results are printed, and appended to --out, as jobs finish. `out_dir`
+must be new; it receives stdout.txt, stderr.txt, host.txt and the grader's logs directory (plan, archive, timing spec). `speedup` is text the grader printed and a
 submission can forge it; `payout` needs run_task.py's exit status. --submission is mounted at /submission (a file as
 /submission/<name>). Exit status: the command's for --cmd, else 0 iff every grader ran. Modal prints its own progress
 on stdout, so read `out_dir`/stdout.txt for the command's exact output.
 
 The image is built from `git archive <ref>`, never from the working tree: pinned upstream clones and family venvs
 (layer keyed by benchmarks/runners), the Lean verifier (keyed by proofs/), then the whole repository at /opt/rl-rsi.
-Containers reserve --cpu cores with an equal hard limit and have no network unless --net is given.
+Containers reserve --cpu cores with an equal hard limit and have no network unless --net is given. Modal places each
+container on whatever host is free, so absolute times are comparable only between jobs with the same `host`. The command
+runs without the thread-count and Python variables Modal injects.
 """
 import functools
 import io
@@ -56,7 +58,15 @@ BASE = (
 # Each family's own venv builder. A ref that renames one fails the image build here instead of installing at run time.
 VENVS = ("import algotune_runner as a, kernelbench_runner as k, rebench_runner as r, terminalbench_runner as t; "
          "a.venv(); k._venv(); t.venv_python(); r._venv(r._upstream(r.TASKS['rebench-triton-cumsum']))")
-WRAP = 'mkdir -pm 700 /out; exec timeout -k 10 "$0" "$@" </dev/null >>/out/stdout.txt 2>>/out/stderr.txt'
+# Modal injects OMP_NUM_THREADS, OPENBLAS_NUM_THREADS and the like (set to the CPU limit), PYTHONPATH and PYTHONHASHSEED
+# into every container. The verifier's reference process would inherit them while its workers start from a bare
+# environment: measured on a 4-CPU container, the PCA reference then ran 2.7x slower than its own copy and the copy
+# was paid. host.txt names the CPU by CPUID, which gVisor hides from /proc/cpuinfo: containers land on different
+# models, up to 2.2x apart in single-thread speed.
+WRAP = r'''mkdir -pm 700 /out; unset PYTHONPATH PYTHONHASHSEED $(compgen -e | grep _NUM_THREADS)
+{ printf '#include <cpuid.h>\n#include <stdio.h>\nint main(void){unsigned r[13]={0};for(int i=0;i<3;i++)__get_cpuid(0x80000002+i,r+4*i,r+4*i+1,r+4*i+2,r+4*i+3);puts((char*)r);return 0;}' |
+  gcc -x c -o /tmp/cpu-brand - && /tmp/cpu-brand; echo "$MODAL_CLOUD_PROVIDER $MODAL_REGION"; } >/out/host.txt 2>/dev/null
+exec timeout -k 10 "$0" "$@" </dev/null >>/out/stdout.txt 2>>/out/stderr.txt'''
 SPEEDUP = re.compile(r"(?:Geomean speedup:\s*|upstream mean speedup |speedup over eager )(\d[\d.]*(?:e[+-]?\d+)?)")
 
 
@@ -119,7 +129,7 @@ def grade(rc: int, out: str, err: str) -> dict:
 
 
 def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, timeout: int, net: bool) -> dict:
-    res = dict(job, payout=None, speedup=None, error=None, out_dir=str(out_dir), seconds=0.0)
+    res = dict(job, payout=None, speedup=None, error=None, out_dir=str(out_dir), seconds=0.0, host=None)
     try:
         img, submission = mount(image(job["ref"]), Path(job["submission"]).resolve())
         argv = ["python3", "benchmarks/runners/run_task.py", job["task"], "--mode", job["mode"], "--submission",
@@ -127,6 +137,7 @@ def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, timeout: int, net: b
         if job.get("target") not in (None, ""):
             argv += ["--target", str(job["target"])]
         rc, res["seconds"] = run_in_sandbox(img, argv, out_dir, job.get("gpu") or gpu, cpu, timeout, net)
+        res["host"] = " ".join((out_dir / "host.txt").read_text().split())
         return dict(res, **grade(rc, *((out_dir / f).read_text(errors="replace") for f in ("stdout.txt", "stderr.txt"))))
     except Exception as e:  # noqa: BLE001 - one job must not stop the batch
         return dict(res, error=f"{type(e).__name__}: {e}")
