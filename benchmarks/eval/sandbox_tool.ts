@@ -4,7 +4,8 @@
  *
  * run_eval.ts configures it through the environment: SANDBOX_CONTAINER, SANDBOX_LOG, SANDBOX_MAX_TURNS and
  * SANDBOX_DEADLINE_MS. A turn is one executed command. Every call, executed or refused, is appended to
- * SANDBOX_LOG, so the log is the same for every model family and carries the turn count across restarts.
+ * SANDBOX_LOG, so the log is the same for every model family. A restarted server resumes the count from it,
+ * less a command that was in flight when the server died.
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -86,7 +87,8 @@ async function bash(args: { command?: unknown; timeout_s?: unknown }): Promise<s
   const asked = Number(args?.timeout_s) > 0 ? Number(args.timeout_s) : DEFAULT_TIMEOUT_S;
   const timeoutS = Math.max(1, Math.ceil(Math.min(asked, MAX_TIMEOUT_S, leftS)));
   const t0 = Date.now();
-  const { exit, output } = await exec(command, timeoutS);
+  // A command that cannot be started, such as one with a NUL byte, still uses up its turn.
+  const { exit, output } = await exec(command, timeoutS).catch((e) => ({ exit: -1, output: `not started: ${e.message}` }));
   const seconds = Number(((Date.now() - t0) / 1000).toFixed(2));
   const shown = clip(output);
   appendFileSync(logPath, JSON.stringify({ ts, turn, command, timeout_s: timeoutS, exit, seconds, output: shown }) + "\n");

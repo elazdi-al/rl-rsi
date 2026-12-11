@@ -58,8 +58,7 @@ def stage_algotune(task: dict, ws: Path) -> dict:
     )
     prompt = (
         f"# Task: {name}\n\n"
-        f"**Target:** {task['objective']['target'].replace('audit gate', 'pass threshold')}\n"
-        f"**Reference:** {task['objective']['reference_impl']}\n\n"
+        f"**Target:** {task['objective']['target'].replace('audit gate', 'pass threshold')}\n\n"
         f"## Problem Description\n\n{(src / 'description.txt').read_text().strip()}\n\n"
         "## Deliverables\n"
         "- Edit `/app/solver.py` to define `class Solver` with `solve(self, problem, **kwargs)`. "
