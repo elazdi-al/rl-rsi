@@ -66,7 +66,7 @@ $M --jobs jobs.jsonl --out results.jsonl        # one container per job, in para
 $M --cmd 'python3 -m unittest -v verifier/test_verifier.py'
 ```
 
-A jobs line is `{"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}`. A results line adds `payout` (null only if the grader did not run), `speedup`, `error`, `out_dir` and `seconds`. `out_dir` (default `runs/modal/<time>/<n>-<task>-<mode>`) holds `stdout.txt`, `stderr.txt`, the plan and the archive. Each container reserves `--cpu` cores (default 4) with an equal hard limit and has no network unless `--net` is given. `--submission` is mounted at `/submission`, also for `--cmd`. Terminal-Bench original mode, nextjs and dedup need Docker and stay local.
+A jobs line is `{"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}`. A results line adds `payout` (null only if the grader did not run), `speedup`, `error`, `out_dir` and `seconds`, and arrives when its job finishes. `out_dir` (default `runs/modal/<time>/<n>-<task>-<mode>`, which must not exist yet) holds `stdout.txt`, `stderr.txt`, the plan and the archive. `speedup` is text the grader printed; recompute it from the archive before citing it. Each container reserves `--cpu` cores (default 4) with an equal hard limit and has no network unless `--net` is given. `--submission` is mounted at `/submission`, also for `--cmd`. Terminal-Bench original mode, nextjs and dedup need Docker and stay local.
 
 Status 2026-12-11: the job logic passes on local Docker Linux. Nothing has run on Modal yet, because the assigned workspace was over its spend limit.
 
