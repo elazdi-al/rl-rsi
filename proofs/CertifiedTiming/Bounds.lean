@@ -3,16 +3,18 @@ import CertifiedTiming.Verifier
 /-!
 # Guessing Bound and Honest-Acceptance Bound
 
-The soundness theorems of `Guarantee.lean` and `Verifier.lean` hold for a verifier that always pays
-zero. This file adds the two statements that such a verifier does not satisfy.
+The soundness theorems of `Guarantee.lean` and `Verifier.lean` bound the payout from above. They say
+nothing about a worker that guesses, and a verifier that always pays zero satisfies them. This file
+adds one bound for each gap.
 
 * **Guessing does not pay.** The case distribution is a finite list of equally weighted cases and
   validity is a decidable relation between a case and an output. If no output is valid for more than
   `K` of the `N` cases, then at most `K ^ m * N ^ (n - m)` of the `N ^ n` runs of `n` trials have
   every blind answer valid and at least `m` blind answers (`blind_answers_count`), whatever the
   worker does in its other trials and however it chooses, from the earlier cases, which trials to
-  answer blindly. `prepared_answers_count` is the bound with the factor `choose n m` for answers
-  prepared in advance that the worker falls back to after seeing its case.
+  answer blindly. `worker_blind_count` is the same bound for a worker given as a function, with
+  blindness as the brief defines it. `prepared_answers_count` is the bound with the factor
+  `choose n m` for answers prepared in advance that the worker falls back to after seeing its case.
 * **Honest fast submissions are paid.** `ClockModel.upperBound_le_honestUpper` and
   `ClockModel.honestLower_le_lowerBound` bound the certified bounds by explicit functions of the
   true durations. `speedupRule_pays_honest` and `deadlineRule_pays_honest` turn them into a
@@ -153,7 +155,7 @@ private theorem pow_bound {c F N n m : Nat} (hN : 0 < N) (h : c * N ^ m ≤ F * 
       (Nat.le_trans h (Nat.mul_le_mul_left F (Nat.pow_le_pow_right hN (by omega))))
       (Nat.pow_pos hN)
 
-/-- **Guessing bound, probability form (the brief's binding theorem without the hash term).** Let no
+/-- **Guessing bound, probability form (the counting step of the brief's binding theorem).** Let no
 output be valid for more than `K` of the `N` cases, so a blind answer is valid with probability at
 most `K / N`. Then the fraction of the `N ^ n` runs in which every blind answer is valid and at
 least `m` answers are blind is at most `(K / N) ^ m`, for every adaptive strategy. -/
@@ -282,7 +284,8 @@ theorem Strategy.ofWorker_output [DecidableEq β] (cases : List α) (F : List α
     · rfl
   · rfl
 
-/-- A trial of a worker counts as blind iff its output is the same for every case of the list. -/
+/-- A trial of a worker counts as blind iff the list is not empty and the worker's output is the
+same for every case of the list. -/
 theorem Strategy.ofWorker_isBlind [DecidableEq β] (cases : List α) (F : List α → α → β)
     (seen : List α) :
     (Strategy.ofWorker cases F seen).isBlind = true ↔
@@ -301,6 +304,69 @@ theorem Strategy.ofWorker_isBlind [DecidableEq β] (cases : List α) (F : List �
     · rename_i hall
       refine ⟨fun h => (by simp [Move.isBlind] at h), fun h => absurd ?_ hall⟩
       exact List.all_eq_true.2 fun x hx => by simpa using h.2 x hx x₀ (List.mem_cons_self ..)
+
+/-- Every output of the worker `F` on the run is valid for the case of its trial. -/
+def workerAllValid (valid : α → β → Bool) : (List α → α → β) → List α → Bool
+  | _, [] => true
+  | F, x :: t => valid x (F [] x) && workerAllValid valid (fun seen => F (x :: seen)) t
+
+/-- Number of trials of the run in which the worker `F` returns the same output for every case of
+the list. These are the blind trials of the brief's definition. -/
+def workerBlindCount [DecidableEq β] (cases : List α) : (List α → α → β) → List α → Nat
+  | _, [] => 0
+  | F, x :: t => (if cases.all (fun a => cases.all fun b => F [] a == F [] b) then 1 else 0) +
+      workerBlindCount cases (fun seen => F (x :: seen)) t
+
+/-- A run holds cases of the list only. -/
+private theorem mem_of_mem_tuples {cases : List α} {n : Nat} {t : List α}
+    (h : t ∈ tuples cases n) : ∀ x ∈ t, x ∈ cases := by
+  induction n generalizing t with
+  | zero => simp_all [tuples]
+  | succ n ih =>
+    simp only [tuples, List.mem_flatMap, List.mem_map] at h
+    obtain ⟨a, ha, t', ht', rfl⟩ := h
+    intro x hx
+    rcases List.mem_cons.1 hx with rfl | hx
+    · exact ha
+    · exact ih ht' x hx
+
+/-- On a run over a non-empty list, the strategy of a worker has the worker's outputs and its blind
+trials. -/
+private theorem ofWorker_agrees [DecidableEq β] (valid : α → β → Bool) {cases : List α}
+    (hne : cases ≠ []) : ∀ (t : List α) (F : List α → α → β), (∀ x ∈ t, x ∈ cases) →
+      allValid valid (Strategy.ofWorker cases F) t = workerAllValid valid F t ∧
+      blindCount (Strategy.ofWorker cases F) t = workerBlindCount cases F t
+  | [], _, _ => ⟨rfl, rfl⟩
+  | x :: t, F, h => by
+    have ih := ofWorker_agrees valid hne t (fun seen => F (x :: seen))
+      fun y hy => h y (List.mem_cons_of_mem _ hy)
+    have hafter : (Strategy.ofWorker cases F).after x =
+        Strategy.ofWorker cases fun seen => F (x :: seen) := rfl
+    have hout := Strategy.ofWorker_output cases F [] (h x (List.mem_cons_self ..))
+    have hblind : (cases.all fun a => cases.all fun b => F [] a == F [] b) =
+        (Strategy.ofWorker cases F []).isBlind := by
+      rw [Bool.eq_iff_iff, Strategy.ofWorker_isBlind]
+      simp [hne]
+    exact ⟨by simp only [allValid, workerAllValid, hafter, hout, ih.1],
+      by simp only [blindCount, workerBlindCount, hafter, hblind, ih.2]⟩
+
+/-- **The guessing bound for a worker.** The worker is any function of the earlier cases and of the
+case of its trial, and a trial is blind when its output is the same for every case, as the brief
+defines it. At most `K ^ m * N ^ (n - m)` of the `N ^ n` runs have every output valid and at least
+`m` blind trials. -/
+theorem worker_blind_count [DecidableEq β] (valid : α → β → Bool) (cases : List α) (K : Nat)
+    (hK : ∀ y, cases.countP (valid · y) ≤ K) (n m : Nat) (F : List α → α → β) :
+    (tuples cases n).countP
+        (fun t => workerAllValid valid F t && decide (m ≤ workerBlindCount cases F t)) ≤
+      K ^ m * cases.length ^ (n - m) := by
+  by_cases hne : cases = []
+  · subst hne
+    cases n <;> cases m <;> simp [tuples, workerAllValid, workerBlindCount]
+  · refine Nat.le_trans (List.countP_mono_left fun t ht h => ?_)
+      (mixed_strategy_count valid cases K hK n m (Strategy.ofWorker cases F))
+    obtain ⟨h₁, h₂⟩ := ofWorker_agrees valid hne t F (mem_of_mem_tuples ht)
+    rw [h₁, h₂]
+    exact h
 
 /-- Binomial coefficient, by Pascal's rule. -/
 def choose : Nat → Nat → Nat
@@ -408,12 +474,21 @@ example : (tuples [false, true] 3).countP
 
 example := mixed_strategy_count (· == ·) [false, true] 1 demo_valid_cases 3 2 demoStrategy
 
+/-! Blindness is a property of the worker, not a label it chooses. The worker that always answers
+`false` has one blind trial, and its answer is valid on 1 of the 2 runs of one trial. -/
+
+example : (tuples [false, true] 1).countP (fun t =>
+    workerAllValid (· == ·) (fun _ _ => false) t &&
+      decide (1 ≤ workerBlindCount [false, true] (fun _ _ => false) t)) = 1 := by
+  decide
+
 /-! Sub-answers. When a case is a batch of independent sub-cases, read each sub-case as one trial,
-in a fixed order. A blind sub-answer may then depend on the sub-cases before it, and the bound
-counts blind sub-answers. Take two one-bit sub-cases, each answered with the bit of the other. In
-this order the second answer is blind. The first is free, and the count does not look at what a
-free answer is. Of the 4 runs, `1 ^ 1 * 2 ^ (2 - 1) = 2` have the blind answer valid: one blind
-sub-answer costs one factor `K / N`, not two. -/
+in a fixed order. A blind sub-answer may then depend on the sub-cases before it, and
+`blind_answers_count` counts blind sub-answers, because it does not look at the free ones. This
+file does not state that reading as a theorem. Take the brief's example, two one-bit sub-cases, each
+answered with the bit of the other. In this order the second answer is blind and the first is free.
+Of the 4 runs, `1 ^ 1 * 2 ^ (2 - 1) = 2` have the blind answer valid: one blind sub-answer costs one
+factor `K / N`, not two. -/
 
 private def swapStrategy : Strategy Bool Bool
   | [] => .free id
@@ -473,8 +548,7 @@ theorem ClockModel.honestLower_le_lowerBound {c : ClockModel} {t₀ r₀ t₁ r�
   omega
 
 /-- **When the clock model alone orders two readings.** Readings taken more than `2g / (1 - ρ)`
-true ticks apart are strictly ordered. For shorter intervals the model allows a reversed pair, which
-the verifier rejects, so honest acceptance of a short interval needs a monotone clock. -/
+true ticks apart are strictly ordered. -/
 theorem ClockModel.readings_ordered {c : ClockModel} {t₀ r₀ t₁ r₁ : Nat} (h : c.Holds t₀ r₀ t₁ r₁)
     (hLong : ppm * (2 * c.granularity) < (ppm - c.ratePpm) * (t₁ - t₀)) : r₀ < r₁ := by
   have h₂ := h.2
@@ -482,6 +556,12 @@ theorem ClockModel.readings_ordered {c : ClockModel} {t₀ r₀ t₁ r₁ : Nat}
   · exact hlt
   · rw [Nat.sub_eq_zero_of_le hge] at h₂
     omega
+
+/-! For a shorter interval the model allows a reversed pair, which the verifier rejects. With
+`ρ = 0` and `g = 1`, the readings 1 then 0 taken one true tick apart obey it. Honest acceptance
+therefore needs a clock whose readings never decrease, and the definitions below ask for it. -/
+
+example : (⟨0, 1⟩ : ClockModel).Holds 0 1 1 0 := by unfold ClockModel.Holds; decide
 
 /-- The readings `r₀ ≤ r₁` come from a clock that obeys `c` and were taken at most `d` true ticks
 apart. -/
@@ -694,16 +774,19 @@ def compliantReplies (b : TrialBinding) (y : Bytes) (r₀ r₁ : Nat) : List Pla
     .reading b.clockId r₁, .done]
 
 /-- The protocol state machine turns the replies of a trial in which nothing fails into the complete
-event log that `checkTrial` accepts. -/
+event log `compliantEvents`. `checkTrial` accepts that log when the readings are ordered and the
+rate bound is below 1. -/
 theorem runProtocol_compliantReplies (T : Task) (b : TrialBinding) (y : Bytes) (r₀ r₁ : Nat)
     (hy : isCompleteReply y = true) :
     runProtocol T [] (compliantReplies b y r₀ r₁) = compliantEvents T b y r₀ r₁ := by
   simp [compliantReplies, runProtocol, nextCommand, recordReply, compliantEvents, hy]
 
-/-- The case went as in an honest execution: the checker accepted the commitment and the reference
-output, the recorded transcript parses to the replies of a trial in which nothing failed, with
-readings `start` and `stop` and the commitment as its timed reply, and the readings obey the clock
-model on the stated true durations. -/
+/-- The case went as in an honest execution. The checker accepted the commitment and the reference
+output. The recorded transcript parses to the replies of a trial in which nothing failed, with
+readings `start` and `stop` and the commitment as its timed reply. The commitment and the reference
+digest have at most 255 characters. The readings are ordered and obey the clock model on the stated
+true durations. Acceptance and the true durations are hypotheses here. The brief derives them from
+its conditions (H2) and (H4). -/
 structure CaseRecord.Honest (p : EvaluationPlan) (w : CaseRecord) : Prop where
   accepted : w.verdict.accept = true ∧ w.verdict.reveal = "ok" ∧ w.verdict.referenceAccept = true
   commitment : w.verdict.commitment.length ≤ 255
@@ -714,9 +797,12 @@ structure CaseRecord.Honest (p : EvaluationPlan) (w : CaseRecord) : Prop where
   reference : ∀ run ∈ w.case.referenceRuns ++ w.postRuns,
     p.clock.SpansAtLeast run.startReading run.endReading w.refTrue
 
-/-- The archive `a` records an honest execution of the plan `p` whose cases are `hs`, in plan order:
-it is admissible (tests passed, isolation ok, the plan matches, envelope unchanged, post-pass
-present), the plan is well formed, and every case is honest. -/
+/-- The archive `a` records an honest execution of the plan `p` whose cases are `hs`, in plan order.
+It is admissible: tests passed, isolation ok, the plan matches and names a known rule, case inputs
+are distinct, the envelope is unchanged and every case has a post-pass run. The plan is well formed:
+schema, rate bound below 1, distinct nonces, at least one case. Every case is honest. Ordered
+readings, distinct case inputs and an accepted reference output go beyond the brief's conditions
+(H1) to (H4). The verifier needs them. -/
 structure HonestArchive (p : EvaluationPlan) (a : RunArchive) (hs : List CaseRecord) : Prop where
   admissible : a.admissible p = true
   schema : p.schema = "certified-timing/2"
@@ -1122,6 +1208,7 @@ end Verifier
 #print axioms blind_answers_prob
 #print axioms blind_answers_count
 #print axioms mixed_strategy_count
+#print axioms worker_blind_count
 #print axioms all_blind_count
 #print axioms Strategy.ofWorker_output
 #print axioms Strategy.ofWorker_isBlind
