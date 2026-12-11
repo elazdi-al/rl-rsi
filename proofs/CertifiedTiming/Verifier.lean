@@ -148,7 +148,8 @@ holds the SHA-256 of each case payload the post-pass timed, `postManagerDigest` 
 `checkArtifact` the artifact digest the checker recomputed after the trials. `environment`
 holds the envelope read after the reference phase, after the candidate trials and after the
 post-pass; with `plan.envelope`, read before the reference phase, that is one reading before and
-one after each phase. -/
+one after each phase. `vetoTestsPassed` is false in the archive the manager writes before the veto
+tests start and holds their result in the one it writes after them. -/
 structure RunArchive where
   plan : EvaluationPlan
   isolation : String
@@ -325,6 +326,25 @@ theorem open_reference_window_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (h : a.referenceWindowHeld p = false) : verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
 
+/-- **The veto can only lower the payout (M5).** The veto tests run after the timing payout is fixed
+and enter the verdict through one bit, so no archive pays more than its timing payout. -/
+theorem veto_only_lowers (p : EvaluationPlan) (a : RunArchive) :
+    verifyRun p a ≤ a.timingPayout p := by
+  unfold verifyRun withVeto
+  split
+  · exact Nat.le_refl _
+  · exact Nat.zero_le _
+
+/-- The timing payout is fixed by the archive the manager writes before the veto tests start: the
+veto bit does not enter it. -/
+theorem veto_bit_leaves_timing_payout (p : EvaluationPlan) (a : RunArchive) (bit : Bool) :
+    { a with vetoTestsPassed := bit }.timingPayout p = a.timingPayout p := rfl
+
+/-- An archive whose veto bit is unset pays 0. This is the archive on disk while the veto tests run. -/
+theorem unset_veto_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (h : a.vetoTestsPassed = false) : verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, h]
+
 /-- If the timing check earns 0, passing correctness tests can never raise the final payout. -/
 theorem failed_timing_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (hFailed : payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p) = 0) :
@@ -444,6 +464,9 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms reused_nonce_pays_zero
 #print axioms reload_mismatch_pays_zero
 #print axioms open_reference_window_pays_zero
+#print axioms veto_only_lowers
+#print axioms veto_bit_leaves_timing_payout
+#print axioms unset_veto_pays_zero
 #print axioms failed_timing_pays_zero
 #print axioms verifyRun_sound_in_envelope
 #print axioms certifiedSpeedupMilli_sound

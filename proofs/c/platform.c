@@ -287,52 +287,6 @@ static void free_argv(char **argv) {
     free(argv);
 }
 
-/* ct_run_unprivileged : Array String -> String -> UInt32 -> Bool -> UInt64 -> IO UInt32
- * Runs a command (e.g. veto test suite) inside the sandbox and reaps its process group. A command still
- * running after `timeout_ms` is killed and reported as exit code 124. */
-LEAN_EXPORT lean_obj_res ct_run_unprivileged(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, uint64_t timeout_ms, lean_obj_arg world) {
-    if (lean_array_size(args) == 0) {
-        return lean_io_result_mk_ok(lean_box_uint32(0));
-    }
-    char **argv = lean_array_to_argv(args);
-    if (!argv) return lean_io_result_mk_ok(lean_box_uint32(1));
-    const char *cwd_s = lean_string_cstr(cwd);
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        free_argv(argv);
-        return lean_io_result_mk_ok(lean_box_uint32(1));
-    }
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_RDONLY);
-        if (devnull >= 0) { dup2(devnull, 0); close(devnull); }
-        if (cwd_s[0] != '\0') (void)chdir(cwd_s);
-        setenv("HOME", "/tmp", 1);
-        enter_sandbox((uid_t)uid, strict);
-        execvp(argv[0], argv);
-        _exit(127);
-    }
-    free_argv(argv);
-    uint64_t start = monotonic_ns();
-    uint64_t deadline = timeout_ms > (UINT64_MAX - start) / 1000000ULL ? UINT64_MAX : start + timeout_ms * 1000000ULL;
-    int status = 0;
-    pid_t reaped;
-    while ((reaped = waitpid(pid, &status, WNOHANG)) == 0 || (reaped < 0 && errno == EINTR)) {
-        if (monotonic_ns() >= deadline) { reaped = 0; break; }
-        struct timespec nap = {0, 1000000};
-        nanosleep(&nap, NULL);
-    }
-    /* Kill any lingering process in the child's session/group and all processes owned by uid */
-    (void)kill(-pid, SIGKILL);
-    if (reaped == 0) {
-        (void)kill(pid, SIGKILL);
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    }
-    reap_uid((uid_t)uid);
-    uint32_t code = reaped == 0 ? 124 : (reaped == pid && WIFEXITED(status)) ? (uint32_t)WEXITSTATUS(status) : 1;
-    return lean_io_result_mk_ok(lean_box_uint32(code));
-}
-
 /* ct_random_hex : UInt32 -> IO String
  * `nbytes` bytes from the kernel's random generator, as lowercase hex. */
 LEAN_EXPORT lean_obj_res ct_random_hex(uint32_t nbytes, lean_obj_arg world) {
@@ -473,7 +427,9 @@ static lean_obj_res child_result(const char *status, const char *head, size_t he
  * and returns (status, head). `status` is "ok", "exit-<n>", "signal", "timeout", "bad-output" or "io".
  * Framed mode (`raw` false): the child reads `input` and the files of `input_files` as frames on stdin,
  * keeps the manager's stderr and environment, and writes frames on stdout. The head must be ASCII.
- * Raw mode: stdin is /dev/null and the first MAX_RAW_BYTES of stdout and stderr go to the file `out_prefix`.
+ * Raw mode: stdin is /dev/null, the first MAX_RAW_BYTES of stdout and stderr go to the file `out_prefix`,
+ * the environment is PATH, HOME and TMPDIR only, and the child is complete when it exits itself: whatever
+ * it left running, even holding its output, is killed and no longer read.
  * With uid 0 the child keeps the manager's uid; otherwise it enters the sandbox as `uid`. */
 LEAN_EXPORT lean_obj_res ct_run_child(
     b_lean_obj_arg args, uint32_t uid, uint8_t strict, b_lean_obj_arg input, b_lean_obj_arg input_files,
@@ -492,12 +448,21 @@ LEAN_EXPORT lean_obj_res ct_run_child(
     in.files = input_files; in.fd = -1;
     ChildOutput out = { .raw = raw, .prefix = lean_string_cstr(out_prefix), .fd = -1 };
     if (raw) out.fd = open(out.prefix, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    const char *path_env = getenv("PATH");
+    char path_kv[4096];
+    snprintf(path_kv, sizeof(path_kv), "PATH=%s", path_env ? path_env : "/usr/local/bin:/usr/bin:/bin");
+    char *bare_env[] = { path_kv, "HOME=/tmp", "TMPDIR=/tmp", NULL };
 
     pid_t pid = fork();
     if (pid == 0) {
         int stdin_fd = raw ? open("/dev/null", O_RDONLY) : to_child[0];
         if (stdin_fd < 0 || dup2(stdin_fd, 0) < 0 || dup2(from_child[1], 1) < 0 || (raw && dup2(from_child[1], 2) < 0)) {
             _exit(127);
+        }
+        if (raw) {
+            extern char **environ;
+            environ = bare_env;
+            (void)chdir("/tmp");
         }
         if (uid == 0) { close_inherited_fds(); setsid(); }
         else enter_sandbox((uid_t)uid, strict);
@@ -524,17 +489,30 @@ LEAN_EXPORT lean_obj_res ct_run_child(
     while (!exited) {
         uint64_t now = monotonic_ns();
         if (now >= deadline) { timed_out = 1; break; }
-        if (out_fd < 0) {
-            /* stdout is closed: wait for the exit without reaping, so the process group id stays reserved */
+        if (raw || out_fd < 0) {
+            /* The exit is observed without reaping, so the process group id stays reserved. */
             siginfo_t info;
             info.si_pid = 0;
             if (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid == pid) exited = 1;
-            else { struct timespec nap = {0, 1000000}; nanosleep(&nap, NULL); }
+        }
+        if (exited && raw) {
+            /* A process the child left behind may hold the pipe open: it is killed, and only what is
+             * already in the pipe is still read. */
+            (void)kill(-pid, SIGKILL);
+            ssize_t n;
+            while (out_fd >= 0 && out.raw_written < MAX_RAW_BYTES && (n = read(out_fd, buf, sizeof(buf))) > 0) {
+                child_output_take(&out, buf, (size_t)n);
+            }
+        }
+        if (exited) break;
+        if (out_fd < 0) {
+            struct timespec nap = {0, 1000000};
+            nanosleep(&nap, NULL);
             continue;
         }
         struct pollfd pfds[2] = { { .fd = out_fd, .events = POLLIN }, { .fd = in_fd, .events = POLLOUT } };
-        uint64_t wait_ms = (deadline - now) / 1000000ULL + 1;
-        int rc = poll(pfds, in_fd >= 0 ? 2 : 1, wait_ms > 1000 ? 1000 : (int)wait_ms);
+        uint64_t wait_ms = (deadline - now) / 1000000ULL + 1, slice_ms = raw ? 10 : 1000;
+        int rc = poll(pfds, in_fd >= 0 ? 2 : 1, wait_ms > slice_ms ? (int)slice_ms : (int)wait_ms);
         if (rc <= 0) continue;
         if (pfds[0].revents) {
             ssize_t n = read(out_fd, buf, sizeof(buf));

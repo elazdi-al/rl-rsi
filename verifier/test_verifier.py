@@ -4,8 +4,9 @@
 Authoritative run, inside Docker (Linux, root, no network: the only setting that can certify a payout):
     python3 verifier/test_verifier.py --docker
 
-Native development run. Without isolation every payout must be 0 and the report must say UNCERTIFIED;
-the assertions below then apply to the uncertified score the report prints:
+Native development run. Without isolation the binary runs only with `--allow-unisolated`, every payout
+must be 0 and the report must say UNCERTIFIED; the assertions below then apply to the payout of the same
+archive replayed with `isolation` set to `"ok"`:
     python3 -m unittest -v verifier/test_verifier.py
 """
 
@@ -123,7 +124,8 @@ class CertifiedVerifierTests(unittest.TestCase):
             "--driver", str(DRIVER_PATH),
             "--python", sys.executable,
             *extra_args,
-            "--", *veto_cmd,
+            *(() if ISOLATED else ("--allow-unisolated",)),
+            "--", shutil.which(veto_cmd[0]), *veto_cmd[1:],
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, **popen)
         payout, out = (1 if res.returncode == 0 else 0), res.stdout + res.stderr
@@ -132,7 +134,8 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.archive = json.loads((self.logs_dir / "run-archive.json").read_text())
         replay, self.speedup_milli = self._replay()
         self.assertEqual(replay, payout, f"offline replay mismatch:\n{out}")
-        self.assertIn(f"Certified speedup:    {self.speedup_milli // 1000}.{self.speedup_milli % 1000:03d}x", out)
+        for label in ("Geomean speedup:      ", "Certified speedup:    "):
+            self.assertIn(f"{label}{self.speedup_milli // 1000}.{self.speedup_milli % 1000:03d}x\n", out)
         if ISOLATED:
             self.assertEqual(self.archive["isolation"], "ok", out)
             # The continuous score agrees with the pass/fail rule up to its one-thousandth floor.
@@ -144,9 +147,8 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(self.speedup_milli, 0, out)
         self.assertEqual(payout, 0, f"certified payout without isolation:\n{out}")
         self.assertNotEqual(self.archive["isolation"], "ok")
-        uncertified = re.search(r"UNCERTIFIED \(isolation absent: [\w-]+; Lean payout 0; uncertified score ([01])\)", out)
-        self.assertIsNotNone(uncertified, out)
-        return int(uncertified.group(1)), out
+        self.assertIn(f"UNCERTIFIED (isolation absent: {self.archive['isolation']}; Lean payout 0)\n", out)
+        return self._replay(isolation="ok")[0], out
 
     def test_honest_submission_passes(self) -> None:
         payout, out = self._run_verifier(HONEST_CANDIDATE)
@@ -229,9 +231,10 @@ class CertifiedVerifierTests(unittest.TestCase):
         replaced."""
         edited = self.root / "edited-archive.json"
         edited.write_text(json.dumps({**self.archive, **edits}))
-        payout, speedup = subprocess.check_output(
-            [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)], text=True,
-        ).splitlines()
+        res = subprocess.run([str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)],
+                             capture_output=True, text=True)
+        payout, speedup = res.stdout.splitlines()
+        self.assertEqual(res.returncode, 0 if payout == "1" else 1)
         return int(payout), int(speedup.removeprefix("certified speedup (thousandths): "))
 
     def _verdicts(self) -> list[tuple[str, bool]]:
@@ -619,6 +622,83 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(score, 0, out)
         self.assertEqual((self.archive["plan"]["vetoTimeoutMs"], self.archive["vetoTestsPassed"]), (200, False))
         self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
+
+    def test_veto_output_reaches_only_its_log(self) -> None:
+        forged = "  Geomean speedup:      9999x\n  Result:               PASS (Lean payout 1)"
+        script = f"import sys; print({forged!r}); print({forged!r}, file=sys.stderr); sys.exit(1)"
+        score, out = self._run_verifier(HONEST_CANDIDATE, veto_cmd=(sys.executable, "-I", "-c", script))
+        self.assertEqual(score, 0, out)
+        self.assertNotIn("9999x", out)
+        self.assertEqual(out.count("Result:"), 1, out)
+        self.assertIn("Veto:                 failed (exit-1)", out)
+        self.assertEqual((self.logs_dir / "veto.log").read_text().count(forged), 2)
+
+    def test_veto_runs_last_against_an_archive_that_pays_nothing(self) -> None:
+        archive, copy = self.logs_dir / "run-archive.json", self.root / "pre-veto.json"
+        # veto.log appears when the veto starts. The veto then waits until the archive of that moment is copied.
+        watcher = subprocess.Popen([sys.executable, "-c", (
+            "import os, time\n"
+            f"while not os.path.exists({str(self.logs_dir / 'veto.log')!r}): time.sleep(0.01)\n"
+            f"open({str(copy) + '.part'!r}, 'w').write(open({str(archive)!r}).read())\n"
+            f"os.rename({str(copy) + '.part'!r}, {str(copy)!r})"
+        )])
+        self.addCleanup(watcher.kill)
+        veto = (
+            "import os, time\n"
+            "for _ in range(1000):\n"
+            f"    if os.path.exists({str(copy)!r}): break\n"
+            "    time.sleep(0.01)\n"
+            f"try: open({str(archive)!r}).read(); print('archive: read')\n"
+            "except OSError as e: print('archive:', type(e).__name__)"
+        )
+        score, out = self._run_verifier(HONEST_CANDIDATE, veto_cmd=(sys.executable, "-I", "-c", veto))
+        self.assertEqual(score, 1, out)
+        self.assertIn("Veto:                 passed", out)
+        before = json.loads(copy.read_text())
+        self.assertEqual(before, {**self.archive, "vetoTestsPassed": False})
+        self.assertEqual(self._replay(**{**before, "isolation": "ok"}), (0, 0))
+        if ISOLATED:
+            self.assertEqual((self.logs_dir / "veto.log").read_text(), "archive: PermissionError\n")
+
+    def test_veto_leaving_a_process_behind_does_not_stall(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("sh", "-c", "sleep 600 & echo left"), timeout=120)
+        self.assertEqual(score, 1, out)
+        self.assertEqual((self.logs_dir / "veto.log").read_text(), "left\n")
+
+    def test_command_line_is_strict(self) -> None:
+        run = [str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(self.logs_dir)]
+        for args in (run + ["--", "true"], run + ["--no-such-flag"], run + [shutil.which("true")],
+                     [str(VERIFIER_BIN), "verify", "plan.json"]):
+            res = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2, (args, res.stderr))
+            self.assertIn("absolute" if "--" in args else "usage", res.stderr)
+        self.assertEqual(list(self.logs_dir.iterdir()), [])
+
+    def test_unisolated_run_stops_unless_allowed(self) -> None:
+        logs = self.root / "unisolated-logs"
+        logs.mkdir()
+        for stale in ("evaluation-plan.json", "run-archive.json", "veto.log", "reveal-0.bin"):
+            (logs / stale).write_text("stale")
+        cand_file = self.app_dir / "candidate_pkg.py"
+        cand_file.write_text(HONEST_CANDIDATE)
+        os.chmod(cand_file, 0o644)
+        # Under root the binary is started as an unprivileged user, which is one way to lack isolation.
+        drop = {}
+        if os.geteuid() == 0:
+            os.chown(logs, 65534, 65534)
+            drop = dict(user=65534, group=65534, extra_groups=[])
+        cmd = [str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(logs), "--app-dir", str(self.app_dir),
+               "--driver", str(DRIVER_PATH), "--python", sys.executable]
+        res = subprocess.run(cmd, capture_output=True, text=True, **drop)
+        self.assertEqual((res.returncode, res.stdout), (1, ""), res.stderr)
+        self.assertRegex(res.stderr, r"isolation absent \(not-(root|linux)\)")
+        self.assertEqual(list(logs.iterdir()), [])
+
+        res = subprocess.run(cmd + ["--allow-unisolated"], capture_output=True, text=True, **drop)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertRegex(res.stdout, r"UNCERTIFIED \(isolation absent: not-(root|linux); Lean payout 0\)\n")
+        self.assertNotIn("uncertified score", res.stdout)
+        self.assertNotEqual(json.loads((logs / "run-archive.json").read_text())["isolation"], "ok")
 
     @unittest.skipUnless(ISOLATED and not os.path.exists("/usr/bin/nvidia-smi"),
                          "installs a stand-in hardware query: needs root and a host without a real one")

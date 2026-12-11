@@ -63,24 +63,36 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
 
     `python` is the interpreter the verifier launches, by absolute path, for the clean reference, the
     isolated workers and the checker (default: this interpreter); its directory also goes first on PATH
-    for the veto. Raises unless the run wrote an archive and offline `timing-verifier verify` reproduces
-    the live payout. The payout is 1 only on a platform that isolates the worker (Linux, root).
+    for the veto. The veto runs with PATH, HOME and TMPDIR only, its program resolved here to an absolute
+    path. Raises unless the run wrote an archive, its plan names this verifier binary, driver and spec,
+    and offline `timing-verifier verify` reproduces the live payout. On a platform that does not isolate
+    the worker (anything but Linux as root) the verifier runs nothing and this raises.
     """
+    import hashlib
+    import shutil
     import sys
     logs_dir.mkdir(parents=True, exist_ok=True)
     plan, archive = logs_dir / "evaluation-plan.json", logs_dir / "run-archive.json"
-    plan.unlink(missing_ok=True)
-    archive.unlink(missing_ok=True)
     spec_path = logs_dir / "timing_spec.py"
-    spec_path.write_text(spec)
+    spec_path.write_bytes(spec.encode())
     env = dict(os.environ)
     if python is not None:
         env["PATH"] = f"{python.parent}{os.pathsep}{env.get('PATH', '')}"
+    if veto:
+        program = shutil.which(veto[0], path=env.get("PATH"))
+        if program is None:
+            raise RuntimeError(f"veto command {veto[0]!r} not found on PATH")
+        veto = [os.path.abspath(program), *veto[1:]]
     cmd = [VERIFIER, "run", spec_path, "--logs-dir", logs_dir, "--app-dir", app_dir, "--driver", DRIVER,
            "--python", python or sys.executable]
     live = int(subprocess.run([*map(str, cmd), *(["--", *veto] if veto else [])], env=env).returncode == 0)
     if not archive.exists():
         raise RuntimeError(f"timing-verifier failed closed before writing {archive}")
+    recorded = json.loads(plan.read_text())
+    for field, loaded in (("verifierDigest", VERIFIER.read_bytes()),
+                          ("managerDigest", DRIVER.read_bytes() + spec.encode())):
+        if recorded[field] != hashlib.sha256(loaded).hexdigest():
+            raise RuntimeError(f"the plan's {field} is not the digest of what this runner launched")
     replay = subprocess.run([str(VERIFIER), "verify", str(plan), str(archive)], capture_output=True, text=True)
     if replay.stdout.splitlines()[:1] != [str(live)]:
         raise RuntimeError(f"offline replay {replay.stdout.strip()!r} != live payout {live}")

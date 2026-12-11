@@ -45,12 +45,6 @@ opaque isolationCheck (logsDir : @& String) (uid : UInt32) : IO String
 @[extern "ct_reap_uid"]
 opaque reapUid (uid : UInt32) : IO Unit
 
-/-- Runs a command inside the sandbox. A command still running after `timeoutMs` is killed and
-reported as exit code 124. -/
-@[extern "ct_run_unprivileged"]
-opaque runUnprivileged (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool)
-    (timeoutMs : UInt64) : IO UInt32
-
 /-- `nbytes` bytes (at most 64) from the kernel's random generator, as lowercase hex. -/
 @[extern "ct_random_hex"]
 opaque randomHex (nbytes : UInt32) : IO String
@@ -60,7 +54,9 @@ big-endian length followed by that many bytes.
 * Framed mode (`raw = false`): the child reads `input` as frame 0 of its stdin, then one frame per
   file of `inputFiles`. Frame 0 of its stdout is returned as `head` (ASCII only) and frame `j ≥ 1` is
   written to `<outPrefix><j-1>.bin`. The child keeps the manager's stderr and environment.
-* Raw mode: stdin is `/dev/null` and at most 1 MiB of stdout and stderr goes to the file `outPrefix`.
+* Raw mode: stdin is `/dev/null`, at most 1 MiB of stdout and stderr goes to the file `outPrefix`, the
+  environment is `PATH`, `HOME` and `TMPDIR` only and the working directory is `/tmp`. The child is
+  complete when it exits itself. Whatever it left running is killed, even if it holds the output.
 * `status` is `"ok"` iff the child exited 0 before the deadline with well-formed output; otherwise
   `"exit-<n>"`, `"signal"`, `"timeout"`, `"bad-output"` or `"io"`, and `head` is empty.
 * `uid = 0` keeps the manager's uid; any other uid enters the worker sandbox as that uid. -/

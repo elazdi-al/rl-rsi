@@ -7,8 +7,9 @@ import Lean.Data.Json
 
 Executes the certified timing workflow directly from compiled Lean -> C -> native machine code:
 
-0. **Preconditions.** Lock the log directory and decide whether the platform isolates the worker.
-   Without isolation the run continues for development and the archive pays 0.
+0. **Preconditions.** Lock the log directory, delete the files of any earlier run and decide whether
+   the platform isolates the worker. Without isolation the manager stops before it runs anything,
+   unless `--allow-unisolated` asks for a development run, whose archive pays 0.
 1. **Plan.** The trusted driver's `--prepare` stage hashes the whole artifact directory, reads the
    spec's parameters and fixes the reference-phase budget, from the spec or from a calibration pass
    over freshly drawn cases that it discards. The manager adds its own fields (clocks, clock model,
@@ -30,7 +31,9 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
 4. **Check.** A trusted checker process, which never loads candidate code, decides each case on the
    revealed bytes. The manager records its verdict per commitment, together with the digests of
    everything the post-pass and the checker loaded.
-5. **Veto.** The task's ordinary test suite runs sandboxed and can only withhold the payout.
+5. **Veto.** The archive is written with the veto bit unset, which pays 0. Only then does the task's
+   ordinary test suite run, sandboxed, with a bare environment and its output confined to `veto.log`.
+   Its exit status sets the veto bit in the rewritten archive and can only withhold the payout.
 6. **Payout.** `verifyRun`, the function proved sound in `Verifier.lean`, evaluated in-process.
 
 Every driver stage reads its inputs from the manager on stdin and returns its results on stdout
@@ -170,6 +173,7 @@ structure RunConfig where
   python : String := "/usr/bin/python3"
   ratePpm : Nat := 1000
   granularityFloorNs : Nat := 1000
+  allowUnisolated : Bool := false
   vetoCmd : Array String := #[]
 
 /-- Runs one trusted driver stage. `request` and then the files of `inputFiles` reach it as frames on
@@ -301,53 +305,39 @@ private def parseReadingLine (s : String) : Option Nat :=
   | ["reading", _, ticks] => ticks.toNat?
   | _ => none
 
-private def formatFixed (x : Float) (decimals : Nat) : String :=
-  let scale := (10 : Float) ^ decimals.toFloat
-  toString ((x * scale).round / scale)
-
-/-- Prints a concise human-readable timing report matching Harbor's expected grep markers. Without
-isolation the score is printed as uncertified: `uncertified` is what the same archive would pay had
-the platform isolated the worker, shown for development only. -/
-def printReport (plan : EvaluationPlan) (archive : RunArchive) (note : String) : IO Unit := do
+/-- Prints the timing report. Every number is an exact integer: a bound in nanoseconds or a value of
+the proved functions. `veto` is the manager's own account of the veto tests. -/
+def printReport (plan : EvaluationPlan) (archive : RunArchive) (veto note : String) : IO Unit := do
   let reward := verifyRun plan archive
   let speedupMilli := certifiedSpeedupMilli plan archive
+  let thousandths := toString (speedupMilli % 1000)
+  let speedup := s!"{speedupMilli / 1000}.{"".pushn '0' (3 - thousandths.length)}{thousandths}x"
   IO.println "\n=== Certified Timing Report ==="
-  let mut logSum : Float := 0.0
-  let mut measured : Nat := 0
   let mut idx : Nat := 0
   for (tc, evs) in plan.cases.zip archive.trialEvents do
     let check := match archive.verdicts[idx]? with
       | some v => if v.accept then "accept" else if v.reveal == "ok" then "reject" else s!"reject (reveal {v.reveal})"
       | none => "reject"
-    let readings := evs.filterMap parseReadingLine
     let refLower := (referenceRunsLowerBound plan.clock
       (tc.referenceRuns ++ (archive.postReference[idx]?).getD [])).getD 0
-    match readings, evs.getLast? with
+    match evs.filterMap parseReadingLine, evs.getLast? with
     | [r0, r1], some "done" =>
       if refLower > 0 && r0 ≤ r1 then
-        let candUpper := plan.clock.upperBound (r1 - r0)
-        let effCand := max 1 candUpper
-        let speedup := refLower.toFloat / effCand.toFloat
-        logSum := logSum + Float.log speedup
-        measured := measured + 1
-        let refSec := refLower.toFloat / 1e9
-        let candSec := effCand.toFloat / 1e9
-        IO.println s!"  Case {idx}: reference_lower={formatFixed refSec 4}s, candidate_upper={formatFixed candSec 7}s, speedup={formatFixed speedup 1}x, check={check}"
+        IO.println s!"  Case {idx}: reference_lower_ns={refLower}, candidate_upper_ns={plan.clock.upperBound (r1 - r0)}, check={check}"
       else
         IO.println s!"  Case {idx}: no certified measurement (non-positive bound)"
     | _, last =>
       IO.println s!"  Case {idx}: no certified measurement ({last.getD "empty"})"
     idx := idx + 1
-  if measured > 0 && measured == plan.cases.length then
-    let geomean := Float.exp (logSum / measured.toFloat)
-    IO.println s!"  Geomean speedup:      {formatFixed geomean 1}x"
   let threshold :=
-    if plan.rule == "deadline" then s!"every case within {formatFixed (plan.deadlineNs.toFloat / 1e9) 4}s"
+    if plan.rule == "deadline" then s!"every case within {plan.deadlineNs} ns"
     else if plan.speedupDen == 1 then s!"{plan.speedupNum}x"
     else s!"{plan.speedupNum}/{plan.speedupDen}x"
-  let thousandths := toString (speedupMilli % 1000)
-  IO.println s!"  Certified speedup:    {speedupMilli / 1000}.{"".pushn '0' (3 - thousandths.length)}{thousandths}x"
+  -- Both labels carry the certified value: report consumers read the first.
+  IO.println s!"  Geomean speedup:      {speedup}"
+  IO.println s!"  Certified speedup:    {speedup}"
   IO.println s!"  Threshold:            {threshold}"
+  IO.println s!"  Veto:                 {veto}"
   if note != "" then
     IO.println s!"  Note:                 {note}"
   if !archive.environmentStable plan then
@@ -356,14 +346,13 @@ def printReport (plan : EvaluationPlan) (archive : RunArchive) (note : String) :
     let verdict := if reward == 1 then "PASS" else "FAIL"
     IO.println s!"  Result:               {verdict} (Lean payout {reward})"
   else
-    let uncertified := verifyRun plan { archive with isolation := "ok" }
-    IO.println s!"  Result:               UNCERTIFIED (isolation absent: {archive.isolation}; Lean payout {reward}; uncertified score {uncertified})"
+    IO.println s!"  Result:               UNCERTIFIED (isolation absent: {archive.isolation}; Lean payout {reward})"
 
 /-- Writes the archive, prints the report and returns the exit code: 0 iff the payout is 1. -/
-def finish (cfg : RunConfig) (plan : EvaluationPlan) (archive : RunArchive) (note : String := "") :
-    IO UInt32 := do
+def finish (cfg : RunConfig) (plan : EvaluationPlan) (archive : RunArchive) (veto : String)
+    (note : String := "") : IO UInt32 := do
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "run-archive.json") (toJson archive).compress
-  printReport plan archive note
+  printReport plan archive veto note
   return if verifyRun plan archive == 1 then 0 else 1
 
 /-- Stops before any trial with payout 0: writes the plan without cases and an archive without
@@ -371,7 +360,7 @@ records, which `verifyRun` pays 0. -/
 def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation reason : String) : IO UInt32 := do
   let plan := { plan with cases := [] }
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
-  finish cfg plan (note := s!"refused, {reason}") {
+  finish cfg plan (veto := "not run") (note := s!"refused, {reason}") {
     plan, isolation, referencePhase := ⟨0, 0, 0⟩, trialEvents := [], postReference := [], postInputs := []
     postManagerDigest := "", checkManagerDigest := "", checkArtifact := "", environment := []
     verdicts := [], vetoTestsPassed := false
@@ -379,22 +368,32 @@ def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation reason : String)
 
 /-- Full certified timing workflow executed directly by the compiled native Lean binary. -/
 def runWorkflow (cfg : RunConfig) : IO UInt32 := do
-  -- The interpreter is executed exactly as named: a relative name would be resolved through PATH.
-  if !(System.FilePath.mk cfg.python).isAbsolute then
-    IO.eprintln s!"certified timing verifier failed closed: --python must be an absolute path, got {cfg.python}"
-    return 2
+  -- Both programs are executed exactly as named: a relative name would be resolved through PATH.
+  for (what, program) in [("--python", cfg.python)] ++ (cfg.vetoCmd.toList.take 1).map (("the veto command", ·)) do
+    if !(System.FilePath.mk program).isAbsolute then
+      IO.eprintln s!"certified timing verifier failed closed: {what} must be an absolute path, got {program}"
+      return 2
   -- Step 0: Lock logs directory so unprivileged candidate code cannot read plans or forge archives,
-  -- then decide whether this platform can isolate the worker. Without isolation the run continues
-  -- for development, but the archive records it and `verifyRun` pays 0.
+  -- and delete the files of an earlier run, so a run that stops early leaves none behind. Then decide
+  -- whether this platform can isolate the worker.
   IO.FS.createDirAll cfg.logsDir
   let absolute (path : String) : IO String := return (← IO.FS.realPath path).toString
-  let cfg := { cfg with
-    specPath := ← absolute cfg.specPath, logsDir := ← absolute cfg.logsDir,
-    appDir := ← absolute cfg.appDir, driverPath := ← absolute cfg.driverPath }
+  let cfg := { cfg with logsDir := ← absolute cfg.logsDir }
   let logs := System.FilePath.mk cfg.logsDir
   chmod0700 cfg.logsDir
+  for entry in ← logs.readDir do
+    if ["evaluation-plan.json", "run-archive.json", "veto.log"].contains entry.fileName ||
+        ["case-", "reference-", "reveal-"].any (entry.fileName.startsWith ·) then
+      IO.FS.removeFile entry.path
+  let cfg := { cfg with
+    specPath := ← absolute cfg.specPath, appDir := ← absolute cfg.appDir,
+    driverPath := ← absolute cfg.driverPath }
   reapUid unprivilegedUid
   let isolation ← isolationCheck cfg.logsDir unprivilegedUid
+  if isolation != "ok" && !cfg.allowUnisolated then
+    IO.eprintln s!"certified timing verifier stopped: isolation absent ({isolation}), nothing was run. \
+      With --allow-unisolated the run proceeds for development and pays 0."
+    return 1
   let strict := isolation == "ok"
   let specSource ← IO.FS.readFile cfg.specPath
 
@@ -471,20 +470,20 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   let afterPostPass ← readEnv
   let (check, verdicts) ← runChecker cfg plan specSource stage.payloads pending
 
-  let vetoPassed ←
-    if cfg.vetoCmd.isEmpty then
-      pure true
-    else do
-      let rc ← runUnprivileged cfg.vetoCmd "/tmp" unprivilegedUid strict (clampUInt64 plan.vetoTimeoutMs)
-      reapUid unprivilegedUid
-      pure (rc == 0)
-
-  finish cfg plan {
+  -- The veto tests run last. While they run, the archive on disk has the veto bit unset and pays 0.
+  let archive : RunArchive := {
     plan, isolation, referencePhase, trialEvents, verdicts
     postReference := post.runs, postInputs := post.inputs, postManagerDigest := post.managerDigest
     checkManagerDigest := check.managerDigest, checkArtifact := check.artifact
     environment := [afterReference, afterTrials, afterPostPass]
-    vetoTestsPassed := vetoPassed
+    vetoTestsPassed := false
   }
+  if cfg.vetoCmd.isEmpty then
+    return ← finish cfg plan { archive with vetoTestsPassed := true } "none"
+  IO.FS.writeFile (logs / "run-archive.json") (toJson archive).compress
+  let (status, _) ← runChild cfg.vetoCmd unprivilegedUid strict "" #[] (logs / "veto.log").toString true
+    (clampUInt64 plan.vetoTimeoutMs)
+  finish cfg plan { archive with vetoTestsPassed := status == "ok" }
+    (if status == "ok" then "passed" else s!"failed ({status}), output in veto.log")
 
 end CertifiedTiming.Runner
