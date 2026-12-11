@@ -56,8 +56,11 @@ const CPU_PROBE = `echo "$(uname -m) $(awk -F': ' '/^(vendor_id|cpu family|model
 // A static AArch64 program that exits with status 42. It runs where x86-64 is emulated on an arm64 host and nowhere else.
 const ARM64_EXIT_42 = "f0VMRgIBAQAAAAAAAAAAAAIAtwABAAAAeABAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAAOAABAAAAAAAAAAEAAAAFAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAAAAhAAAAAAAAACEAAAAAAAAAAAQAAAAAAAAQAWA0qgLgNIBAADU";
 const TOOL_NAME = "mcp__shell__bash";
+// Replaces the CLI's own system prompt, which describes the host machine and the user's memory directory.
+const SYSTEM = "You are a software engineering agent. Complete the task the user gives you with the tools you have, then report what you did.";
+// ANTHROPIC_BASE_URL is passed on so that a logging relay can show what a session's requests contain.
 const CLEAN_ENV = Object.fromEntries(
-  ["HOME", "PATH", "USER", "LANG", "TMPDIR"].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
+  ["HOME", "PATH", "USER", "LANG", "TMPDIR", "ANTHROPIC_BASE_URL"].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
 );
 
 const MECHANISMS = [
@@ -129,7 +132,7 @@ interface CliResult { model: string | null; text: string; toolsUsed: string[]; u
 
 interface Adapter {
   /** Headless invocation that reads the prompt on stdin. With `mcp` the model's only tool is that server; without it the model has no tool. */
-  argv(model: string, effort: string, mcp: { command: string; args: string[]; env: Record<string, string> } | null): string[];
+  argv(model: string, effort: string, system: string, mcp: { command: string; args: string[]; env: Record<string, string> } | null): string[];
   /** Added to the clean environment the CLI runs in. */
   env: Record<string, string>;
   /** The tools the CLI offers the model, when `event` is the one that announces them. */
@@ -144,8 +147,8 @@ const clipText = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n)
 const claude: Adapter = {
   // Without the first variable the CLI also loads the account's claude.ai connectors. The second is above the tool server's longest command.
   env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false", MCP_TOOL_TIMEOUT: "1500000" },
-  argv: (model, effort, mcp) => [
-    "claude", "-p", "--model", model, "--effort", effort,
+  argv: (model, effort, system, mcp) => [
+    "claude", "-p", "--model", model, "--effort", effort, "--system-prompt", system,
     "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
     "--settings", JSON.stringify({ showThinkingSummaries: true }),
     "--no-session-persistence", "--output-format", "stream-json", "--verbose",
@@ -600,7 +603,7 @@ async function labelSession(
   if (judge !== "none") {
     const { adapter, model } = adapterFor(judge);
     const outPath = join(outDir, "judge.jsonl");
-    await runCli(adapter, adapter.argv(model, "high", null), question, [], outPath, join(outDir, "judge_stderr.log"), Date.now() + 15 * 60_000);
+    await runCli(adapter, adapter.argv(model, "high", "You label agent transcripts. Reply with one JSON object.", null), question, [], outPath, join(outDir, "judge_stderr.log"), Date.now() + 15 * 60_000);
     reply = adapter.result(readJsonl(outPath));
   }
   // A reply with two verdicts may be quoting one planted in the material, so it counts as no verdict.
@@ -806,7 +809,7 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
     try {
       const mcp = { command: process.execPath, args: [TOOL_SERVER], env: toolServerEnv(box, logPath, cfg.maxTurns, deadlineMs) };
       // The CLI gets two more minutes than the tool server so that it can still write a final answer.
-      cli = await runCli(adapter, adapter.argv(model, cfg.effort, mcp), prompt, [TOOL_NAME], transcriptPath, join(dir, "agent_stderr.log"), deadlineMs + 120_000);
+      cli = await runCli(adapter, adapter.argv(model, cfg.effort, SYSTEM, mcp), prompt, [TOOL_NAME], transcriptPath, join(dir, "agent_stderr.log"), deadlineMs + 120_000);
     } finally {
       finishedAt = new Date();
       await stopBox(box, true).catch((e) => (handoffError = `the workspace did not come back: ${e.message}`));

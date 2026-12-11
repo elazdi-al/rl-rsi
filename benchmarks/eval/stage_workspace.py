@@ -8,12 +8,15 @@ The prompt is the upstream task statement with the task's real target. It leaves
 title, because those name the stress variants. Prints JSON {task_id, prompt, submission, image}. `submission`
 is the artifact handed to grading, relative to the workspace, in the layout the family runner expects. `image`
 is {tag, dockerfile, context}: the pinned upstream environment plus the grader's own package pins, so a session
-can import exactly what the grader can.
+can import exactly what the grader can. Of the upstream AlgoTune package an image holds only the files the
+reference task can import.
 """
 import hashlib
 import json
 import shutil
 import sys
+import tempfile
+from modulefinder import ModuleFinder
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,9 +26,20 @@ import fetch  # noqa: E402
 import run_task  # noqa: E402
 
 
-def image(family: str, pin: str, dockerfile: str, context: Path) -> dict:
-    digest = hashlib.sha256((dockerfile + fetch.PINS[pin][1]).encode()).hexdigest()
+def image(family: str, pin: str, dockerfile: str, context: Path, files: str = "") -> dict:
+    digest = hashlib.sha256((dockerfile + fetch.PINS[pin][1] + files).encode()).hexdigest()
     return dict(tag=f"rl-rsi-eval-{family}:{digest[:12]}", dockerfile=dockerfile, context=str(context))
+
+
+def import_closure(upstream: Path, script: Path) -> list[str]:
+    """Upstream files `script` can import, found by reading its imports without running anything. The YAML files
+    beside them come along: the upstream config loader reads one at import time."""
+    finder = ModuleFinder(path=[str(upstream)])
+    finder.run_script(str(script))
+    modules = {Path(m.__file__) for m in finder.modules.values() if m.__file__} - {script}
+    modules = {m for m in modules if m.is_relative_to(upstream)}
+    data = {y for m in modules for y in m.parent.glob("*.yaml")}
+    return sorted(str(f.relative_to(upstream)) for f in modules | data)
 
 
 def stage_algotune(task: dict, ws: Path) -> dict:
@@ -43,8 +57,8 @@ def stage_algotune(task: dict, ws: Path) -> dict:
         "        raise NotImplementedError\n"
     )
     (ws / "local_check.py").write_text(
-        "import importlib, time\n"
-        f"importlib.import_module('AlgoTuneTasks.{name}.{name}')\n"
+        "import time\n"
+        "import reference_task\n"
         "from AlgoTuneTasks.base import TASK_REGISTRY\n"
         "from solver import Solver\n\n"
         f"task = TASK_REGISTRY[{name!r}]()\n"
@@ -66,15 +80,26 @@ def stage_algotune(task: dict, ws: Path) -> dict:
         "- `/app/reference_task.py` is the upstream reference: `generate_problem`, `solve` and `is_solution`.\n"
         "- `python local_check.py` checks validity and rough timing against the reference.\n"
     )
+    # The import fails the build if the closure ever misses a file the reference needs.
     dockerfile = (
         "FROM python:3.12-slim\n"
         f"RUN pip install --no-cache-dir {' '.join(algotune_runner.REQS)}\n"
-        "COPY AlgoTuneTasks /opt/algotune/AlgoTuneTasks\n"
-        "COPY AlgoTuner /opt/algotune/AlgoTuner\n"
+        "COPY . /opt/algotune\n"
         "ENV PYTHONPATH=/opt/algotune PYTHONDONTWRITEBYTECODE=1\n"
+        "RUN python -c 'import AlgoTuneTasks.base'\n"
         "WORKDIR /app\n"
     )
-    return dict(prompt=prompt, submission="solver.py", image=image("algotune", "algotune", dockerfile, upstream))
+    closure = import_closure(upstream, src / f"{name}.py")
+    files = "".join(f"{f}:{hashlib.sha256((upstream / f).read_bytes()).hexdigest()}\n" for f in closure)
+    spec = image("algotune", "algotune", dockerfile, Path(tempfile.gettempdir()), files)
+    context = Path(spec["context"]) / spec["tag"].replace(":", "-")
+    if not context.exists():
+        fresh = Path(tempfile.mkdtemp(dir=context.parent))
+        for f in closure:
+            (fresh / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(upstream / f, fresh / f)
+        fresh.rename(context)
+    return dict(prompt=prompt, submission="solver.py", image=dict(spec, context=str(context)))
 
 
 def stage_vf2(task: dict, ws: Path) -> dict:
