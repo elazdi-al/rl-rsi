@@ -18,7 +18,7 @@ zero. This file adds the two statements that such a verifier does not satisfy.
   true durations. `speedupRule_pays_honest` and `deadlineRule_pays_honest` turn them into a
   sufficient condition for the rule to pay. `honest_archive_tight`, `honest_speedup_archive_paid`
   and `honest_deadline_archive_paid` state the result for `verifyRun`, the payout function of the
-  binary.
+  binary, and `honest_archive_speedup_tight` for the speedup it prints.
 
 The hash function and the random oracle are not modeled: the guessing bound is about cases and
 validity only, so the hash term of the brief's binding theorem does not appear.
@@ -106,7 +106,9 @@ def Move.blindValid (valid : α → β → Bool) : Move α β → α → Bool
   | .free _, _ => true
 
 /-- An adaptive strategy maps the cases of the earlier trials, in order, to the move of the next
-trial. Whether a trial is blind, and a blind output, depend on the earlier cases only. -/
+trial. Whether a trial is blind, and a blind output, depend on the earlier cases only. A strategy
+is deterministic. A worker that also uses randomness independent of the cases is a mixture of
+strategies, and a bound that holds for each strategy holds for the mixture. -/
 abbrev Strategy (α β : Type) := List α → Move α β
 
 /-- The strategy that remains after the first trial met the case `x`. -/
@@ -405,6 +407,23 @@ example : (tuples [false, true] 3).countP
     1 ^ 2 * [false, true].length ^ (3 - 2) = 2 := by decide
 
 example := mixed_strategy_count (· == ·) [false, true] 1 demo_valid_cases 3 2 demoStrategy
+
+/-! Sub-answers. When a case is a batch of independent sub-cases, read each sub-case as one trial,
+in a fixed order. A blind sub-answer may then depend on the sub-cases before it, and the bound
+counts blind sub-answers. Take two one-bit sub-cases, each answered with the bit of the other. In
+this order the second answer is blind. The first is free, and the count does not look at what a
+free answer is. Of the 4 runs, `1 ^ 1 * 2 ^ (2 - 1) = 2` have the blind answer valid: one blind
+sub-answer costs one factor `K / N`, not two. -/
+
+private def swapStrategy : Strategy Bool Bool
+  | [] => .free id
+  | x :: _ => .blind x
+
+example : (tuples [false, true] 2).countP
+    (fun t => blindValid (· == ·) swapStrategy t && decide (1 ≤ blindCount swapStrategy t)) = 2 ∧
+    (tuples [false, true] 2).countP (fun t =>
+      blindValid (· == ·) swapStrategy t && decide (2 ≤ blindCount swapStrategy t)) = 0 := by
+  decide
 
 /-! The binomial factor of `prepared_answers_count` cannot be dropped. Take 4 cases with one valid
 output each and a worker that returns the constant `0` exactly when it is valid. Of the 16 runs of 2
@@ -827,12 +846,14 @@ private theorem trials_checked (T : Task) (π : TimingPolicy) (p : EvaluationPla
     simp [checkEachTrial, h w (List.mem_cons_self ..),
       trials_checked T π p logOf ws fun w' hw' => h w' (List.mem_cons_of_mem _ hw')]
 
-/-- On an honest archive the payout is the plan's rule on the certified bounds, the candidate bounds
-are the readings' upper bounds, and each reference bound is at least `honestLower`. -/
+/-- On an honest archive every record check passes. The payout is the plan's rule, and the printed
+speedup the continuous rule, on the certified bounds: the candidate bounds are the readings' upper
+bounds and each reference bound is at least `honestLower`. -/
 private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs : List CaseRecord}
     (h : HonestArchive p a hs) :
-    ∃ refBounds, verifyRun p a = p.score refBounds (hs.map (·.certified p)) ∧
-      Pointwise (fun w L => p.clock.honestLower w.refTrue ≤ L) hs refBounds := by
+    ∃ refBounds, Pointwise (fun w L => p.clock.honestLower w.refTrue ≤ L) hs refBounds ∧
+      verifyRun p a = p.score refBounds (hs.map (·.certified p)) ∧
+      certifiedSpeedupMilli p a = speedupMilli refBounds (hs.map (·.certified p)) := by
   have hAdm := h.admissible
   simp only [RunArchive.admissible, Bool.and_eq_true, decide_eq_true_eq] at hAdm
   obtain ⟨⟨-, -, hPlan, -, -, -, hPostNonempty⟩, -⟩ := hAdm
@@ -858,13 +879,14 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     rw [(h.honest w hw).transcript, runProtocol_compliantReplies _ _ _ _ _ hFrame]
     simp [checkTrial, compliantEvents, CaseRecord.binding, CaseRecord.certified, hOrdered, hFrame,
       hRate, (hFacts w hw).1, (hFacts w hw).2.1]
-  refine ⟨refBounds, ?_, hLe⟩
   have hSpecs : (p.toManifest a.postReference).cases = hs.map fun w =>
       (⟨ascii w.case.nonce, .measured (w.case.referenceRuns ++ w.postRuns)
         (replyFrame w.case.referenceDigest)⟩ : CaseSpec) := by
     simp only [EvaluationPlan.toManifest, h.cases, h.postReference, caseSpecs_map]
-  have hEval : evaluate (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p) =
-      some (p.score refBounds (hs.map (·.certified p))) := by
+  have hEval : ∀ score : ScoringRule Nat,
+      evaluate { p.toEvaluator a.verdicts with score := fun _ => score }
+        (p.toManifest a.postReference) (a.toBundle p) =
+          some (score refBounds (hs.map (·.certified p))) := by
     have hManifest : (a.toBundle p).manifest = p.toManifest a.postReference := by
       simp [RunArchive.toBundle, hPlan]
     have hTask : (p.toManifest a.postReference).policy.taskId =
@@ -899,9 +921,15 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
       rw [hBindings, hLogs]
       simp only [checkAllTrials, hNodup, ↓reduceIte]
       exact hTrials
+    intro score
     simp [evaluate, guard, hManifest, hTask, hChecker, hRuleId, hMode, hAll, hNe, hRef', hCand]
-    rfl
-  simp [verifyRun, withVeto, h.admissible, RunArchive.timingPayout, payout, hEval]
+  refine ⟨refBounds, hLe, ?_, ?_⟩
+  · have := hEval p.score
+    simp only [verifyRun, withVeto, h.admissible, RunArchive.timingPayout, payout, ↓reduceIte]
+    exact congrArg (·.getD 0) this
+  · have := hEval speedupMilli
+    simp only [certifiedSpeedupMilli, withVeto, h.admissible, payout, ↓reduceIte]
+    exact congrArg (·.getD 0) this
 
 /-- The certified candidate bound of an honest case is at most `honestUpper` of its true
 interval. -/
@@ -911,18 +939,34 @@ private theorem certified_within {p : EvaluationPlan} {a : RunArchive} {hs : Lis
   obtain ⟨-, t₀, t₁, hHolds, hd⟩ := (h.honest w hw).candidate
   exact ClockModel.upperBound_le_honestUpper hHolds hd
 
+/-- The candidate result of an honest case with its duration degraded to `honestUpper` of the true
+interval between its readings. -/
+def CaseRecord.degraded (p : EvaluationPlan) (w : CaseRecord) : CandidateResult :=
+  { w.certified p with duration := p.clock.honestUpper w.candTrue }
+
 /-- **Tightness of the payout (the brief's tightness theorem).** On an archive of an honest
 execution, `verifyRun` pays at least the plan's rule evaluated on the degraded durations: the
 reference charged `honestLower` of its true duration and the candidate `honestUpper` of its true
 interval. With `verifyRun_sound` this encloses the payout from both sides. -/
 theorem honest_archive_tight {p : EvaluationPlan} {a : RunArchive} {hs : List CaseRecord}
     (h : HonestArchive p a hs) :
-    p.score (hs.map fun w => p.clock.honestLower w.refTrue)
-        (hs.map fun w => ⟨ascii w.case.input, replyFrame w.verdict.commitment, true,
-          p.clock.honestUpper w.candTrue⟩) ≤ verifyRun p a := by
-  obtain ⟨refBounds, hEq, hLe⟩ := honest_archive_score h
+    p.score (hs.map fun w => p.clock.honestLower w.refTrue) (hs.map (·.degraded p)) ≤
+      verifyRun p a := by
+  obtain ⟨refBounds, hLe, hEq, -⟩ := honest_archive_score h
   rw [hEq]
   exact p.score_monotone (pointwise_map_left _ hLe)
+    (pointwise_map_left _ (pointwise_map _ hs fun w hw => ⟨rfl, rfl, rfl, certified_within h hw⟩))
+
+/-- **Tightness of the printed speedup.** On an archive of an honest execution, the certified
+geometric-mean speedup is at least the same quantity on the degraded durations. With
+`certifiedSpeedupMilli_sound` this encloses it from both sides. -/
+theorem honest_archive_speedup_tight {p : EvaluationPlan} {a : RunArchive} {hs : List CaseRecord}
+    (h : HonestArchive p a hs) :
+    speedupMilli (hs.map fun w => p.clock.honestLower w.refTrue) (hs.map (·.degraded p)) ≤
+      certifiedSpeedupMilli p a := by
+  obtain ⟨refBounds, hLe, -, hEq⟩ := honest_archive_score h
+  rw [hEq]
+  exact speedupMilli_monotone (pointwise_map_left _ hLe)
     (pointwise_map_left _ (pointwise_map _ hs fun w hw => ⟨rfl, rfl, rfl, certified_within h hw⟩))
 
 /-- **Honest fast submissions are paid, speedup rule.** If the archive records an honest execution
@@ -932,7 +976,7 @@ theorem honest_speedup_archive_paid {p : EvaluationPlan} {a : RunArchive} {hs : 
     (hFast : ∀ w ∈ hs, p.speedupNum * max 1 (p.clock.honestUpper w.candTrue) ≤
       p.speedupDen * p.clock.honestLower w.refTrue) :
     verifyRun p a = 1 := by
-  obtain ⟨refBounds, hEq, hLe⟩ := honest_archive_score h
+  obtain ⟨refBounds, hLe, hEq, -⟩ := honest_archive_score h
   have hScore : p.score = speedupRule p.speedupNum p.speedupDen := by
     simp [EvaluationPlan.score, hRule]
   rw [hEq, hScore]
@@ -946,7 +990,7 @@ theorem honest_deadline_archive_paid {p : EvaluationPlan} {a : RunArchive} {hs :
     (h : HonestArchive p a hs) (hRule : p.rule = "deadline")
     (hInTime : ∀ w ∈ hs, p.clock.honestUpper w.candTrue ≤ p.deadlineNs) :
     verifyRun p a = 1 := by
-  obtain ⟨refBounds, hEq, -⟩ := honest_archive_score h
+  obtain ⟨refBounds, -, hEq, -⟩ := honest_archive_score h
   have hScore : p.score = deadlineRule p.deadlineNs := by simp [EvaluationPlan.score, hRule]
   rw [hEq, hScore]
   exact deadlineRule_pays_honest p.clock (·.candTrue) refBounds h.nonempty
@@ -1094,6 +1138,7 @@ end Verifier
 #print axioms Verifier.isCompleteReply_replyFrame
 #print axioms Verifier.runProtocol_compliantReplies
 #print axioms Verifier.honest_archive_tight
+#print axioms Verifier.honest_archive_speedup_tight
 #print axioms Verifier.honest_speedup_archive_paid
 #print axioms Verifier.honest_deadline_archive_paid
 #print axioms Verifier.verifyArchiveJson_eq_verifyRun
