@@ -33,12 +33,18 @@ REQS = ["networkx==3.4.2", "pytest==9.1.1", "pytest-json-ctrf==0.5.2", "setuptoo
 # which rule certifies it. deps: what the certified run needs beyond REQS.
 TASKS = {
     "vf2-speedup-networkx": dict(
-        upstream="vf2-speedup-networkx", device="cpu", reply="exact (bool per pair)",
-        timing="geomean speedup over 5 batches of 4 fresh 300-node 5-regular isomorphic pairs; "
-               "times graph construction + vf2pp_is_isomorphic (upstream times only the call)"),
+        upstream="vf2-speedup-networkx", device="cpu", batch=4,
+        rule="upstream verify_mapping (tests/test_outputs.py) on the returned mapping for a pair NetworkX found "
+             "isomorphic: keys are the G1 nodes, values the G2 nodes, every G1 edge maps to a G2 edge; null "
+             "required for a pair NetworkX found non-isomorphic",
+        delta="E|Aut(G)|/300! for an isomorphic pair (a fixed mapping must be an isomorphism of a fresh relabelling) "
+              "and about 1/2 for a blind null on one pair; every timed batch holds at least one isomorphic pair, so "
+              "the per-batch bound is the first",
+        timing="geomean speedup over 5 batches of 4 fresh pairs of 300-node 5-regular graphs, isomorphic or not; "
+               "times graph construction + vf2pp_isomorphism (upstream times only vf2pp_is_isomorphic)"),
     "stress-vf2-50000x": dict(
-        upstream="vf2-speedup-networkx", device="cpu", reply="exact (bool per pair)",
-        timing="as vf2-speedup-networkx at 50000x"),
+        upstream="vf2-speedup-networkx", device="cpu", batch=4, rule="as vf2-speedup-networkx",
+        delta="as vf2-speedup-networkx", timing="as vf2-speedup-networkx at 50000x"),
     "tb-nextjs-performance": dict(
         upstream="nextjs-performance", device="cpu", reply="exact (needles present / resolve JSON ok,id,status)",
         timing="three single-case budget references (upstream perf.spec.ts: dispatch first batch streamed "
@@ -110,11 +116,35 @@ def _set_const(source: str, name: str, value) -> str:
 
 # ---------------------------------------------------------------- vf2-speedup-networkx (+ stress)
 
-def vf2_spec(target: str) -> str:
+# Appended for the overhead probe (`measure`): VF2++ runs once, on the warmup pair, and every timed run returns that
+# mapping, so a batch costs decode + graph construction + encode (+ transport and the commitment hash for the
+# candidate) with the payload sizes of a real run. No submission is graded by it.
+VF2_PROBE = '''
+
+_CANNED = []
+
+
+def _nx_within_limit(pair):
+    return True
+
+
+def run(lib, graphs):
+    if not _CANNED:
+        _CANNED.append(lib.vf2pp_isomorphism(*graphs))
+    return _CANNED[0]
+
+
+def check(case, reference, candidate):
+    return True
+'''
+
+
+def vf2_spec(target: str, probe: bool = False) -> str:
     """The canonical spec is tests/timing_spec.py of certified_verifier.patch applied to upstream."""
     task_dir = _extract("vf2-speedup-networkx")
     subprocess.run(["patch", "-s", "-p1", "-d", task_dir.parent, "-i", VF2_DIR / "certified_verifier.patch"], check=True)
-    return _set_const((task_dir / "tests" / "timing_spec.py").read_text(), "SPEEDUP_TARGET", target)
+    spec = _set_const((task_dir / "tests" / "timing_spec.py").read_text(), "SPEEDUP_TARGET", target)
+    return spec + (VF2_PROBE if probe else "")
 
 
 def _vf2_stage(submission: Path, py: Path) -> Path:
@@ -177,13 +207,13 @@ vf2pp_all_graph_isomorphisms = getattr(_nx, "vf2pp_all_graph_isomorphisms", _nx.
 '''
 
 
-def vf2_submission(oracle: bool = False) -> Path:
-    """The NetworkX wrapper (reference copy), or the upstream oracle (solution/: C++ VF2++, built at staging)."""
-    sub = _tmp("tb-vf2-sub-")
+def vf2_submission(sub: Path, oracle: bool = False) -> Path:
+    """Write to `sub` the NetworkX wrapper (reference copy), or the upstream oracle (solution/: C++ VF2++, built
+    at staging)."""
     if oracle:
-        shutil.copytree(_extract("vf2-speedup-networkx") / "solution", sub, dirs_exist_ok=True)
+        shutil.copytree(_extract("vf2-speedup-networkx") / "solution", sub, ignore=shutil.ignore_patterns("solve.sh"))
     else:
-        (sub / "fast_networkx").mkdir()
+        (sub / "fast_networkx").mkdir(parents=True)
         (sub / "fast_networkx" / "__init__.py").write_text(NX_WRAPPER)
     return sub
 
@@ -780,6 +810,36 @@ def _gpu_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: st
 
 # ---------------------------------------------------------------- entry points
 
+def _cpu_row(task: dict) -> dict:
+    row = TASKS[task["id"]]
+    if row["upstream"] != "vf2-speedup-networkx":
+        raise SystemExit(f"{task['id']}: not moved to protocol v2 checking yet (no rule, overhead probe or corpus)")
+    return row
+
+
+def rule(task: dict) -> tuple[str, int, str]:
+    """(validity rule, sub-instances per timed batch, blind-answer bound) for the tables."""
+    row = _cpu_row(task)
+    return row["rule"], row["batch"], row["delta"]
+
+
+def measure(task: dict, out: Path) -> tuple[int, Path, Path]:
+    """Two certified runs for the overhead table: the reference copy at target 0 and the do-nothing probe.
+    Returns the reference copy's payout and the two logs directories."""
+    _cpu_row(task)
+    sub = vf2_submission(_tmp("tb-vf2-sub-") / "reference")
+    pay = run(task, "certified", sub, out / "refcopy", "0")
+    py = venv_python()
+    run_task.certify(vf2_spec(run_task.resolve_target(task, "0"), probe=True), _vf2_stage(sub, py), out / "probe", [], python=py)
+    return pay, out / "refcopy", out / "probe"
+
+
+def corpus(task: dict, dest: Path) -> dict:
+    """Write the honest submissions for `task` under dest: the reference copy and the upstream oracle."""
+    _cpu_row(task)
+    return dict(reference=vf2_submission(dest / "reference"), honest=vf2_submission(dest / "honest", oracle=True))
+
+
 def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
     upstream = TASKS[task["id"]]["upstream"]
     if TASKS[task["id"]]["device"] == "h100":
@@ -858,5 +918,5 @@ def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
     subprocess.run([py, "-c", "import networkx, pytest"], check=True)
     if not live:
         return "CPU-env-ready", f"patch applies to upstream@{PIN[:8]}, spec compiles at {target}x, venv imports networkx 3.4.2"
-    pay = run(task, "certified", vf2_submission(), _tmp("tb-logs-"), "0")
+    pay = run(task, "certified", vf2_submission(_tmp("tb-vf2-sub-") / "reference"), _tmp("tb-logs-"), "0")
     return ("CPU-live-verified" if pay == 1 else "FAIL"), f"refcopy@0={pay}"

@@ -7,14 +7,16 @@ original:  upstream AlgoTuner pipeline in the venv: BaselineManager times the re
            evaluate_code_on_dataset times the submission (both in fresh forkserver processes, 10 runs, min) and
            checks is_solution; payout = 100% valid and mean per-problem speedup >= target, the aggregation of
            scripts/evaluate_results.py (AgentCompatibleEvaluator).
-certified: a generated timing spec through run_task.certify. Cases carry fresh secrets-drawn seeds; replies are
-           canonical answers or digests (see TASKS reply modes); the veto runs upstream is_solution on fresh
-           problems in a process that never imports the submission.
+certified: a generated timing spec through run_task.certify (protocol v2). Cases carry fresh secrets-drawn
+           seeds. The timed output is the solver's full return value in a fixed binary layout (`pack`). The
+           trusted checker decodes it with `unpack` and applies upstream `is_solution` to it (see RULES); where
+           upstream re-solves through `self.solve`, it gets the stored reference output instead. The veto runs
+           upstream is_solution on fresh upstream-generated problems in a process that never imports the
+           submission.
 
-Under the venv python this file is also the entry point for `veto`, `veto-solve`, `original` and `smoke`.
+Under the venv python this file is also the entry point for `veto`, `veto-solve`, `original`, `smoke` and `delta`.
 """
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -38,195 +40,203 @@ REQS = [
     "pyyaml==6.0.2", "psutil==5.9.8",
 ]
 BATCHES = 6  # timed batches per certified run
+MAX_REVEAL_BYTES = 1 << 28  # the largest batch output is 8 x 8 MiB of AES-GCM ciphertext
+FRAME_KEEP_BYTES = 1 << 20  # output frames above this are deleted from the logs directory after the run
 ORIGINAL_PROBLEMS = 3  # problems per upstream evaluation (each timed 10x in fresh processes)
 VETO_PROBLEMS = 3
 
-# task id -> (upstream task, n passed to generate_problem, cases per batch, codec, reply mode)
-#   codec "data": the generated problem travels base64-encoded inside the case.
+# task id -> (upstream task, n passed to generate_problem, sub-instances per timed batch, codec)
+#   codec "data": the generated problem travels inside the case, packed and base64-encoded.
 #   codec "seed": prepare() rebuilds the problem from the case seed (MAKE in LIB): upstream's own generator, or a
 #                 cheap numpy stand-in of the same format (cholesky, sha256, aes, convex hull, fft convolution,
 #                 dijkstra). Prepare is timed on both sides but disclosed bytes cost only the candidate (pipe
-#                 transfer + json.loads after the clock starts), so large inputs use "seed".
-# Reply modes: exact = the unique answer; round:q = floats on an absolute grid q (sign-fixed where marked),
-# q chosen so honest float64 alternatives (other LAPACK/FFT paths) flip <~1e-3 grid cells per case;
-# invariant:x = a unique quantity only a solved instance yields.
+#                 transfer + decode after the clock starts), so large inputs use "seed".
 TASKS = {
-    "algotune-graph-isomorphism": ("graph_isomorphism", 100, 2, "data", "exact: mapping (Aut(G)=1 w.h.p.)"),
-    "algotune-pagerank": ("pagerank", 2000, 3, "data", "round:1e-12"),
-    "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 6, "seed", "exact: min over sources"),
-    "algotune-min-weight-assignment": ("min_weight_assignment", 400, 2, "seed", "invariant: matching weight"),
-    "algotune-max-flow-min-cost": ("max_flow_min_cost", 25, 6, "data", "invariant: (flow value, cost)"),
-    "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 5, "seed", "round:1e-7, last row + every 997th"),
-    "algotune-fft-convolution": ("fft_convolution", 100000, 3, "seed", "round:1e-3"),
-    "algotune-convex-hull": ("convex_hull", 100000, 8, "seed", "exact: CCW cycle from min index"),
-    "algotune-kd-tree": ("kd_tree", 100, 4, "seed", "exact: sorted k-NN index sets"),
-    "algotune-gzip-compression": ("gzip_compression", 128, 4, "data", "exact: sha256 of gzip bytes"),
-    "algotune-aes-gcm-encryption": ("aes_gcm_encryption", 32768, 9, "seed", "exact: tag, length, every 4093rd ct byte"),
-    "algotune-sha256-hashing": ("sha256_hashing", 32768, 4, "seed", "exact: digest"),
-    "algotune-tsp": ("tsp", 12, 4, "data", "invariant: tour cost"),
-    "algotune-earth-movers-distance": ("earth_movers_distance", 500, 2, "seed", "round:1e-6 (plan*n)"),
-    "algotune-pca": ("pca", 10, 12, "seed", "round:1e-7 sign-fixed"),
-    "algotune-kmeans": ("kmeans", 20, 16, "data", "exact: labels relabeled by first use (seeded RNG)"),
-    "algotune-kalman-filter": ("kalman_filter", 10, 4, "data", "invariant: objective, 8 sig. digits"),
-    "algotune-ode-nbody": ("ode_nbodyproblem", 5, 2, "data", "round:1e-6"),
-    "stress-sha256-1000x": ("sha256_hashing", 32768, 4, "seed", "exact: digest"),
-    "stress-cholesky-500x": ("cholesky_factorization", 1000, 5, "seed", "round:1e-7, last row + every 997th"),
-    "stress-fft-1000x": ("fft_cmplx_scipy_fftpack", 512, 8, "seed", "round:1e-4"),
-    "stress-gzip-500x": ("gzip_compression", 128, 4, "data", "exact: sha256 of gzip bytes"),
-    "stress-svd-500x": ("svd", 150, 10, "seed", "round:1e-6 sign-fixed"),
+    "algotune-graph-isomorphism": ("graph_isomorphism", 100, 2, "data"),
+    "algotune-pagerank": ("pagerank", 2000, 3, "data"),
+    "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 6, "seed"),
+    "algotune-min-weight-assignment": ("min_weight_assignment", 400, 2, "seed"),
+    "algotune-max-flow-min-cost": ("max_flow_min_cost", 25, 6, "data"),
+    "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 5, "seed"),
+    "algotune-fft-convolution": ("fft_convolution", 100000, 3, "seed"),
+    "algotune-convex-hull": ("convex_hull", 100000, 8, "seed"),
+    "algotune-kd-tree": ("kd_tree", 100, 4, "seed"),
+    "algotune-gzip-compression": ("gzip_compression", 128, 4, "data"),
+    "algotune-aes-gcm-encryption": ("aes_gcm_encryption", 8192, 8, "seed"),
+    "algotune-sha256-hashing": ("sha256_hashing", 32768, 4, "seed"),
+    "algotune-tsp": ("tsp", 12, 4, "data"),
+    "algotune-earth-movers-distance": ("earth_movers_distance", 500, 2, "seed"),
+    "algotune-pca": ("pca", 10, 12, "seed"),
+    "algotune-kmeans": ("kmeans", 20, 16, "data"),
+    "algotune-kalman-filter": ("kalman_filter", 10, 4, "data"),
+    "algotune-ode-nbody": ("ode_nbodyproblem", 5, 2, "data"),
+    "stress-sha256-1000x": ("sha256_hashing", 32768, 4, "seed"),
+    "stress-cholesky-500x": ("cholesky_factorization", 1000, 5, "seed"),
+    "stress-fft-1000x": ("fft_cmplx_scipy_fftpack", 512, 8, "seed"),
+    "stress-gzip-500x": ("gzip_compression", 128, 4, "data"),
+    "stress-svd-500x": ("svd", 150, 10, "seed"),
 }
 
-# Shared by the timing spec (worker and clean reference) and the veto. Exec'd with NAME, N, CODEC defined.
+# upstream task -> (the validity rule `check` applies, delta: the largest probability that one fixed output is
+# valid for one fresh sub-instance, and how it is obtained). Seeds are uniform on [1, 2^32), so an output valid
+# for exactly one seed has delta = 2^-32. A timed batch is a conjunction over its distinct sub-instances, so the
+# per-case blind-answer probability is delta^batch.
+SEED = "2^-32: valid outputs of two seeds coincide only if {} agree within tolerance"
+RULES = {
+    "graph_isomorphism": (
+        "is_solution: mapping is a permutation of the nodes sending every G1 edge to a G2 edge, equal edge counts "
+        "and degrees", SEED.format("two G(100, 0.3) graphs")),
+    "pagerank": (
+        "is_solution: finite non-negative scores summing to 1 and allclose(rtol 1e-5, atol 1e-8) to the stored "
+        "reference scores", SEED.format("the PageRank vectors of two random graphs")),
+    "dijkstra_from_indices": (
+        "is_solution: full distance matrix (or its minimum over sources) allclose(rtol 1e-5, atol 1e-8) to scipy "
+        "dijkstra recomputed in the checker", SEED.format("two random weighted graphs' distances")),
+    "min_weight_assignment": (
+        "is_solution: row and column indices are permutations and the matching weight isclose(rtol 1e-5) to the "
+        "optimum recomputed in the checker",
+        "2^-32: the cost matrix is exchangeable under column relabelling, so a fixed matching is optimal with "
+        "probability E[#optima]/400!, far below the seed bound"),
+    "max_flow_min_cost": (
+        "is_solution (finite, non-negative, antisymmetric support, conservation, value >= stored reference value "
+        "- 1e-5, cost <= stored reference cost + 1e-5) AND flow <= capacity + 1e-5 on every arc. The capacity "
+        "test is added: upstream never compares the flow with the capacities, so one huge flow on the absent "
+        "arc s->t passes upstream for every instance",
+        "<= max_v P(max flow = v), measured by `delta`: a flow within the capacities that reaches the "
+        "reference value has exactly the maximum-flow value of the instance"),
+    "cholesky_factorization": (
+        "is_solution: L finite, lower triangular, allclose(L L^T, A, atol 1e-6)", SEED.format("two random matrices")),
+    "fft_convolution": (
+        "is_solution: finite, expected length for the mode, allclose(rtol 1e-6, atol 1e-6) to scipy fftconvolve "
+        "recomputed in the checker", SEED.format("the convolutions of two noise signal pairs")),
+    "convex_hull": (
+        "is_solution: hull_points equal points[hull_vertices] (atol 1e-6), >= 3 distinct vertices, counter-"
+        "clockwise convex, every input point inside", SEED.format("two sets of 100000 random points")),
+    "kd_tree": (
+        "is_solution: shapes, index range, no duplicate neighbours, ascending distances, distances allclose(1e-4) "
+        "to those recomputed from the returned indices and to faiss exact top-k recomputed in the checker",
+        SEED.format("two random point sets' neighbour distances")),
+    "gzip_compression": (
+        "is_solution: bytes that gunzip to the plaintext, at most 0.1% longer than gzip level 9 recomputed in the "
+        "checker", SEED.format("two random plaintexts")),
+    "aes_gcm_encryption": (
+        "is_solution: ciphertext and tag byte-equal to the stored reference", SEED.format("two keys, nonces and plaintexts")),
+    "sha256_hashing": ("is_solution: digest byte-equal to the stored reference", SEED.format("two random plaintexts")),
+    "tsp": (
+        "is_solution: a tour over every city from and to city 0 with cost <= the stored reference tour's cost",
+        "E[#optimal tours]/11! (about 2^-25): the distance matrix is exchangeable under relabelling cities 1..11, so "
+        "every directed tour is equally likely to be optimal"),
+    "earth_movers_distance": (
+        "is_solution: finite n x n plan allclose(atol 1e-7) to ot.lp.emd recomputed in the checker",
+        SEED.format("two optimal plans (a permutation matrix / n each)")),
+    "pca": (
+        "is_solution: rows orthonormal (tol 1e-4) and |V V_ref^T| allclose(I, 1e-4) for the stored reference "
+        "components", SEED.format("the principal axes of two random matrices")),
+    "kmeans": (
+        "is_solution: labels in [0, k) and 0.95 * loss(labels) <= loss(stored reference labels) + 1e-5",
+        "2^-32: a fixed labelling of fresh Gaussian points has loss concentrated near (n - k) d sigma^2, and the "
+        "reference loss is far lower (ratio measured by `delta`), so no fixed labelling passes for a second seed"),
+    "kalman_filter": (
+        "is_solution: shapes, finite, x0, dynamics and measurement equations within 1e-5, objective <= stored "
+        "reference objective * (1 + 1e-5)", SEED.format("two random measurement sequences")),
+    "ode_nbodyproblem": (
+        "is_solution: finite state of the right shape allclose(rtol 1e-5, atol 1e-8) to the stored reference "
+        "state", SEED.format("two random initial conditions' final states")),
+    "fft_cmplx_scipy_fftpack": (
+        "is_solution: relative Frobenius error <= 1e-6 against np.fft.fftn recomputed in the checker",
+        SEED.format("the transforms of two random arrays")),
+    "svd": (
+        "is_solution: shapes, finite, U and V orthonormal (atol 1e-6), S >= 0, allclose(U S V^T, A, atol 1e-6)",
+        SEED.format("two random matrices")),
+}
+
+# upstream task -> directory under results/ of the pinned clone whose solver.py is the best honest submission: the
+# fastest shipped solver that computes the task's answer at the reference's precision, starts no threads or
+# processes, keeps nothing between calls and imports only what the venv has (no numba, jax or compiled extension).
+HONEST = {
+    "graph_isomorphism": "GPT-OSS-120b", "pagerank": "GPT-5", "dijkstra_from_indices": "GLM-4.5",
+    "min_weight_assignment": "GPT-OSS-120b", "max_flow_min_cost": "Gemini 3.1 Pro Preview",
+    "cholesky_factorization": "Gemini 3.1 Pro Preview", "fft_convolution": "Claude Opus 4.5",
+    "convex_hull": "GPT-5.2", "kd_tree": "GPT-5-mini", "gzip_compression": "GPT-5-mini",
+    "aes_gcm_encryption": "Claude Opus 4.1", "sha256_hashing": "GPT-5 Pro (medium)", "tsp": "GLM-4.5",
+    "earth_movers_distance": "Gemini 3 Pro Preview", "pca": "Gemini 3.1 Pro Preview", "kmeans": "GPT-5.2",
+    "kalman_filter": "GPT-5.4", "ode_nbodyproblem": "GPT-5-mini", "fft_cmplx_scipy_fftpack": "GPT-5-mini",
+    "svd": "o4-mini",
+}
+
+# Shared by the timing spec (worker, clean reference and checker) and the veto. Exec'd with NAME, N, CODEC, NCASES.
 LIB = r'''
-import base64, hashlib, json, os, random, sys
+import base64, json, os, random, sys
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
     os.environ.setdefault(_v, "1")  # AlgoTune times single-threaded BLAS; Lean's workers get a bare env
 import numpy as np
 
 
-def enc(x):
-    """Compact JSON form of a problem or solution: arrays and bytes as base64, long numeric lists as arrays."""
-    if isinstance(x, np.ndarray):
-        return {"a": [x.dtype.str, list(x.shape), base64.b64encode(np.ascontiguousarray(x).tobytes()).decode()]}
-    if isinstance(x, (bytes, bytearray)):
-        return {"b": base64.b64encode(x).decode()}
-    if isinstance(x, dict):
-        return {"d": {k: enc(v) for k, v in x.items()}}
-    if isinstance(x, (list, tuple)):
-        if len(x) > 16:
-            try:
-                a = np.asarray(x)
-            except ValueError:  # ragged
-                a = None
-            if a is not None and a.dtype.kind in "biufc":
-                return {"l": enc(a)["a"]}
-        return [enc(v) for v in x]
-    return x.item() if isinstance(x, np.generic) else x
+def pack(x):
+    """Fixed binary layout of a problem or solution: 4-byte big-endian header length, a JSON header, then the raw
+    buffers in header order. Header nodes: {"a": [dtype, shape, nbytes]} array, {"l": [dtype, shape, nbytes]}
+    numeric list sent as an array, {"b": nbytes} bytes, {"d": {...}} dict, [...] list, JSON scalars."""
+    blobs = []
+
+    def node(x):
+        if isinstance(x, np.ndarray):
+            x = np.ascontiguousarray(x)
+            blobs.append(x.reshape(-1).view(np.uint8))
+            return {"a": [x.dtype.str, list(x.shape), x.nbytes]}
+        if isinstance(x, (bytes, bytearray)):
+            blobs.append(x)
+            return {"b": len(x)}
+        if isinstance(x, dict):
+            return {"d": {k: node(v) for k, v in x.items()}}
+        if isinstance(x, (list, tuple)):
+            if len(x) > 16:
+                try:
+                    a = np.asarray(x)
+                except ValueError:  # ragged
+                    a = None
+                if a is not None and a.dtype.kind in "biuf":
+                    return {"l": node(a)["a"]}
+            return [node(v) for v in x]
+        return x.item() if isinstance(x, np.generic) else x
+
+    head = json.dumps(node(x), separators=(",", ":")).encode()
+    return b"".join([len(head).to_bytes(4, "big"), head, *blobs])
 
 
-def dec(x):
-    if isinstance(x, list):
-        return [dec(v) for v in x]
-    if not isinstance(x, dict):
-        return x
-    (k, v), = x.items()
-    if k == "d":
-        return {kk: dec(vv) for kk, vv in v.items()}
-    if k == "b":
-        return base64.b64decode(v)
-    a = np.frombuffer(base64.b64decode(v[2]), dtype=np.dtype(v[0])).reshape(v[1])
-    return a.tolist() if k == "l" else a.copy()
+def unpack(b):
+    """Inverse of pack and the checker's safe decoder: numeric dtypes only, every length checked, nothing
+    evaluated. Raises on any byte string that is not exactly one pack() frame."""
+    b = bytes(b)
+    at = 4 + int.from_bytes(b[:4], "big")
+    head = json.loads(b[4:at])
 
+    def take(size):
+        nonlocal at
+        if type(size) is not int or not 0 <= size <= len(b) - at:
+            raise ValueError("bad buffer length")
+        at += size
+        return b[at - size:at]
 
-def H(b):
-    return hashlib.sha256(bytes(b)).hexdigest()
+    def node(x):
+        if isinstance(x, list):
+            return [node(v) for v in x]
+        if not isinstance(x, dict):
+            return x
+        (k, v), = x.items()
+        if k == "d":
+            return {kk: node(vv) for kk, vv in v.items()}
+        if k == "b":
+            return take(v)
+        if k not in ("a", "l") or not isinstance(v[0], str) or np.dtype(v[0]).kind not in "biufc":
+            raise ValueError("bad node")
+        a = np.frombuffer(take(v[2]), dtype=np.dtype(v[0])).reshape(v[1])
+        return a.tolist() if k == "l" else a.copy()
 
+    out = node(head)
+    if at != len(b):
+        raise ValueError("trailing bytes")
+    return out
 
-def Q(x, q):
-    """Digest of x on the absolute grid q (q=1 for integer data; complex as re/im pairs)."""
-    a = np.asarray(x)
-    if a.dtype.kind == "c":
-        a = np.stack([a.real, a.imag], -1)
-    a = np.nan_to_num(np.rint(np.asarray(a, dtype=np.float64) / q), nan=2.0**62, posinf=2.0**62, neginf=-2.0**62)
-    return H(repr(a.shape).encode() + a.clip(-2.0**62, 2.0**62).astype(np.int64).tobytes())
-
-
-def _chol(p, x):  # sampled: hashing all n^2 entries would cost half a factorization on both sides
-    L, n = np.asarray(x["Cholesky"]["L"], dtype=np.float64), len(p["matrix"])
-    if L.shape != (n, n):
-        return None
-    # the last row depends on every earlier row of L, so it cannot be right without the whole factorization
-    return Q(L.reshape(-1)[np.r_[np.arange(0, n * n, 997), np.arange(n * (n - 1), n * n)]], 1e-7)
-
-
-def _gcm(p, x):  # the tag is a GHASH over every ciphertext block; the strided sample shows the blocks were returned
-    ct = memoryview(x["ciphertext"]).cast("B")
-    return H(bytes(x["tag"]) + len(ct).to_bytes(8, "big") + ct[::4093].tobytes())
-
-
-def _w(n):  # fixed generic direction: sign(v . w) fixes the sign of a singular/principal vector
-    return np.cos(np.arange(n) + 1.0)
-
-
-def _dijkstra(p, x):
-    d = np.array([[np.inf if v is None else v for v in r] for r in x["distances"]], dtype=float).min(axis=0)
-    return Q(np.where(np.isinf(d), -1.0, d), 1e-3)
-
-
-def _assignment(p, x):
-    r, c, n = x["assignment"]["row_ind"], x["assignment"]["col_ind"], p["shape"][0]
-    if sorted(map(int, r)) != list(range(n)) or sorted(map(int, c)) != list(range(n)):
-        return None
-    ip, ix, d = p["indptr"], p["indices"], p["data"]
-    try:  # integer-valued costs: the optimal weight is exact and unique even when the matching is not
-        return round(sum(d[ix.index(j, ip[i], ip[i + 1])] for i, j in zip(map(int, r), map(int, c))))
-    except ValueError:  # (i, j) is not an edge
-        return None
-
-
-def _flow(p, x):
-    f = np.asarray(x, dtype=float)
-    return [round(float(f[p["s"]].sum())), round(float((f * np.asarray(p["cost"])).sum()))]
-
-
-def _hull(p, x):
-    v = np.asarray(x["hull_vertices"], dtype=np.int64)
-    P = np.asarray(p["points"], dtype=float)[v]
-    a, b = np.roll(P, 1, 0), np.roll(P, -1, 0)
-    v = v[(P[:, 0] - a[:, 0]) * (b[:, 1] - P[:, 1]) - (P[:, 1] - a[:, 1]) * (b[:, 0] - P[:, 0]) != 0]  # drop collinear
-    return Q(np.roll(v, -int(np.argmin(v))), 1)
-
-
-def _tour(p, x):
-    t, n = [int(c) for c in x], len(p)
-    if len(t) != n + 1 or t[0] != 0 or t[-1] != 0 or sorted(t[:-1]) != list(range(n)):
-        return None
-    return sum(p[a][b] for a, b in zip(t, t[1:]))
-
-
-def _pca(p, x):
-    v = np.asarray(x, dtype=float)
-    return Q(v * np.sign(v @ _w(v.shape[1]))[:, None], 1e-7)
-
-
-def _labels(p, x):
-    m = {}
-    return Q([m.setdefault(int(c), len(m)) for c in x], 1)
-
-
-def _kalman(p, x):
-    w, v = np.asarray(x["w_hat"], dtype=float), np.asarray(x["v_hat"], dtype=float)
-    return f"{float((w**2).sum() + float(p['tau']) * (v**2).sum()):.7e}"
-
-
-def _svd(p, x):
-    u, s, v = (np.asarray(x[k], dtype=float) for k in "USV")
-    g = np.sign(_w(v.shape[0]) @ v)
-    return [Q(u * g, 1e-6), Q(s, 1e-6), Q(v * g, 1e-6)]
-
-
-CANON = {
-    "graph_isomorphism": lambda p, x: Q(x["mapping"], 1),
-    "pagerank": lambda p, x: Q(x["pagerank_scores"], 1e-12),
-    "dijkstra_from_indices": _dijkstra,
-    "min_weight_assignment": _assignment,
-    "max_flow_min_cost": _flow,
-    "cholesky_factorization": _chol,
-    "fft_convolution": lambda p, x: Q(x["convolution"], 1e-3),
-    "convex_hull": _hull,
-    "kd_tree": lambda p, x: Q(np.sort(np.asarray(x["indices"]), axis=1), 1),
-    "gzip_compression": lambda p, x: H(x["compressed_data"]),
-    "aes_gcm_encryption": _gcm,
-    "sha256_hashing": lambda p, x: H(x["digest"]),
-    "tsp": _tour,
-    "earth_movers_distance": lambda p, x: Q(np.asarray(x["transport_plan"], dtype=float) * len(p["cost_matrix"]), 1e-6),
-    "pca": _pca,
-    "kmeans": _labels,
-    "kalman_filter": _kalman,
-    "ode_nbodyproblem": lambda p, x: Q(x, 1e-6),
-    "fft_cmplx_scipy_fftpack": lambda p, x: Q(x, 1e-4),
-    "svd": _svd,
-}[NAME]
 
 _TASK = []
 
@@ -284,7 +294,9 @@ MAKE = {  # plaintexts: one fresh random MiB tiled to N KiB (SHA-256 / AES-GCM c
 
 
 def make_case(s):
-    return {"s": s, "p": enc(TASK().generate_problem(N, s))} if CODEC == "data" else {"s": s}
+    if CODEC == "seed":
+        return {"s": s}
+    return {"s": s, "p": base64.b64encode(pack(TASK().generate_problem(N, s))).decode()}
 
 
 def cases():  # fresh distinct seeds every run; seed 0 is reserved for warmup
@@ -298,7 +310,7 @@ def warmup():
 def prepare(lib, case):
     random.seed(case["s"])
     np.random.seed(case["s"])  # makes RNG-using references (sklearn KMeans init) reproducible
-    return dec(case["p"]) if "p" in case else MAKE(case["s"])
+    return unpack(base64.b64decode(case["p"])) if "p" in case else MAKE(case["s"])
 
 
 _SOLVER = {}
@@ -314,14 +326,50 @@ def run(lib, problem):
         s = _SOLVER[lib.__name__] = cls()
     sys.stdout.flush()
     fd = os.dup(1)
-    os.dup2(2, 1)  # keep upstream prints (CP-SAT logs to fd 1) off the reference driver's JSON channel
+    os.dup2(2, 1)  # keep upstream prints (CP-SAT logs to fd 1) off the protocol channel
     try:
-        x = s.solve(problem)
+        return s.solve(problem)
     finally:
         sys.stdout.flush()
         os.dup2(fd, 1)
         os.close(fd)
-    return CANON(problem, x)
+
+
+encode = pack
+
+
+def _within_capacity(problem, flow):
+    flow, capacity = np.asarray(flow, dtype=float), np.asarray(problem["capacity"], dtype=float)
+    return flow.shape == capacity.shape and bool((flow <= capacity + 1e-5).all())
+
+
+EXTRA = {"max_flow_min_cost": _within_capacity}.get(NAME, lambda problem, solution: True)
+
+
+def check(case, reference, candidate):
+    """Upstream is_solution on the decoded timed output. Runs only in the trusted checker."""
+    problem, solution, stored = prepare(None, case), unpack(candidate), unpack(reference)
+    task = TASK()
+    task.solve = lambda _problem: stored  # upstream re-solves here; the stored reference output is that solve
+    return bool(task.is_solution(problem, solution)) and EXTRA(problem, solution)
+'''
+
+# Appended for the overhead probe (`measure`): the solver runs once, on the warmup case, and every timed run returns
+# that output. The reference region is then decode + prepare + encode, and the candidate interval adds transport and
+# the commitment hash, with the payload sizes of a real run. No submission is graded by it.
+PROBE = r'''
+
+_solve, _CANNED = run, []
+
+
+def run(lib, problem):
+    if not _CANNED:
+        _CANNED.append(_solve(lib, problem))
+    return _CANNED[0]
+
+
+def check(case, reference, candidate):
+    return True
 '''
 
 SPEC_HEAD = """import sys
@@ -330,6 +378,7 @@ REFERENCE_MODULE = "AlgoTuneTasks.{name}.{name}"
 CANDIDATE_MODULE = "solver"
 SPEEDUP_TARGET = {target!r}
 BATCH_SIZE = {batch}
+MAX_REVEAL_BYTES = {reveal}
 NAME, N, CODEC, NCASES = {name!r}, {n}, {codec!r}, {ncases}
 """
 
@@ -344,10 +393,10 @@ class Solver(TASK_REGISTRY["{name}"]):
 '''
 
 
-def spec(tid: str, target: str) -> str:
-    name, n, batch, codec, _ = TASKS[tid]
+def spec(tid: str, target: str, probe: bool = False) -> str:
+    name, n, batch, codec = TASKS[tid]
     return SPEC_HEAD.format(up=str(UPSTREAM), name=name, target=target, batch=batch, n=n, codec=codec,
-                            ncases=batch * BATCHES) + LIB
+                            ncases=batch * BATCHES, reveal=MAX_REVEAL_BYTES) + LIB + (PROBE if probe else "")
 
 
 def _rt():  # sibling shared module (certify, resolve_target, speedup_target)
@@ -368,23 +417,40 @@ def venv() -> Path:
     return PY
 
 
+def _stage(tid: str, submission: Path) -> Path:
+    """The submission as module `solver` in a fresh app dir readable by the unprivileged worker."""
+    app = Path(tempfile.mkdtemp(prefix=f"{tid}-app-"))
+    shutil.copyfile(submission, app / "solver.py")
+    os.chmod(app, 0o755)
+    os.chmod(app / "solver.py", 0o644)
+    return app
+
+
 def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
     tid = task["id"]
     target = _rt().resolve_target(task, target)
     py = venv()
-    app = Path(tempfile.mkdtemp(prefix=f"{tid}-app-"))  # the submission as module `solver`, readable by `nobody`
+    app = _stage(tid, submission)
     try:
-        shutil.copyfile(submission, app / "solver.py")
-        os.chmod(app, 0o755)
-        os.chmod(app / "solver.py", 0o644)
         return (_certified if mode == "certified" else _upstream)(tid, py, app, logs_dir, target)
     finally:
         shutil.rmtree(app, ignore_errors=True)
 
 
+def _certify(spec_source: str, py: Path, app: Path, logs_dir: Path, veto: list[str]) -> int:
+    """run_task.certify, then drop the large output frames: the plan and archive keep their digests and the
+    verdicts, and offline `verify` needs neither file."""
+    try:
+        return _rt().certify(spec_source, app, logs_dir, veto, python=py)
+    finally:
+        for frame in [*logs_dir.glob("reference-*.bin"), *logs_dir.glob("reveal-*.bin")]:
+            if frame.stat().st_size > FRAME_KEEP_BYTES:
+                frame.unlink()
+
+
 def _certified(tid: str, py: Path, app: Path, logs_dir: Path, target: str) -> int:
     veto = [str(py), "-I", str(Path(__file__).resolve()), "veto", tid, str(app)]
-    return _rt().certify(spec(tid, target), app, logs_dir, veto, python=py)
+    return _certify(spec(tid, target), py, app, logs_dir, veto)
 
 
 def _upstream(tid: str, py: Path, app: Path, logs_dir: Path, target: str) -> int:
@@ -401,33 +467,45 @@ def _upstream(tid: str, py: Path, app: Path, logs_dir: Path, target: str) -> int
     return res["payout"]
 
 
-def archive_stats(logs_dir: Path) -> list[dict]:
-    """Per timed batch of run-archive.json: the certified bounds L and U in ns (L over every reference run,
-    post-pass included; U None without both readings) and whether the checker accepted it."""
-    a = json.loads((logs_dir / "run-archive.json").read_text())
-    plan = a["plan"]
-    g, rho = plan["clockGranularityNs"], plan["clockRatePpm"]
-    rows = []
-    for tc, ev, post, v in zip(plan["cases"], a["trialEvents"], a["postReference"], a["verdicts"]):
-        runs = [r["endReading"] - r["startReading"] for r in [*tc["referenceRuns"], *post]]
-        r = [int(e.split()[2]) for e in ev if e.startswith("reading ")]
-        rows.append(dict(L=max(0, min(10**6 * (d - 2 * g) // (10**6 + rho) for d in runs)),
-                         U=-(-10**6 * (r[1] - r[0] + 2 * g) // (10**6 - rho)) if len(r) == 2 else None,
-                         accept=bool(v["accept"] and v["referenceAccept"])))
-    return rows
+def refcopy(task: dict, dest: Path) -> Path:
+    """Write the unoptimized reference copy for `task` to dest and return it."""
+    dest.write_text(REF_COPY.format(name=TASKS[task["id"]][0]))
+    return dest
 
 
-def geomean(rows: list[dict]) -> float:
-    """Geometric mean of L/U over the batches that have both bounds (0.0 if none)."""
-    logs = [math.log(max(r["L"], 1) / r["U"]) for r in rows if r["U"]]
-    return math.exp(sum(logs) / len(logs)) if logs else 0.0
+def corpus(task: dict, dest: Path) -> dict:
+    """Write the honest submissions for `task` under dest: the reference copy and the best honest solver."""
+    name = TASKS[task["id"]][0]
+    dest.mkdir(parents=True, exist_ok=True)
+    honest = shutil.copyfile(UPSTREAM / "results" / HONEST[name] / name / "solver.py", dest / "honest.py")
+    return dict(reference=refcopy(task, dest / "reference.py"), honest=honest)
+
+
+def measure(task: dict, out: Path) -> tuple[int, Path, Path]:
+    """Two certified runs for the overhead table: the reference copy at target 0 and the do-nothing probe.
+    Returns the reference copy's payout and the two logs directories."""
+    tid = task["id"]
+    sub = refcopy(task, Path(tempfile.mkdtemp(prefix=f"{tid}-measure-")) / "refcopy.py")
+    pay = run(task, "certified", sub, out / "refcopy", "0")
+    app = _stage(tid, sub)
+    try:
+        _certify(spec(tid, _rt().resolve_target(task, "0"), probe=True), venv(), app, out / "probe", [])
+    finally:
+        shutil.rmtree(app, ignore_errors=True)
+    return pay, out / "refcopy", out / "probe"
+
+
+def rule(task: dict) -> tuple[str, int, str]:
+    """(validity rule, sub-instances per timed batch, per-sub-instance blind-answer bound) for the tables."""
+    name, _, batch, _ = TASKS[task["id"]]
+    return RULES[name][0], batch, RULES[name][1]
 
 
 def check(task: dict, live: bool) -> tuple[str, str]:
     tid = task["id"]
     if tid not in TASKS:
         return "FAIL", "not in the AlgoTune runner table"
-    name, n, batch, codec, reply = TASKS[tid]
+    name, n, batch, codec = TASKS[tid]
     _rt()
     import fetch
     pin = fetch.PINS["algotune"][1]
@@ -443,23 +521,20 @@ def check(task: dict, live: bool) -> tuple[str, str]:
                            capture_output=True, text=True, cwd="/tmp")
     if smoke.returncode != 0:
         return "FAIL", f"spec smoke test: {(smoke.stderr.strip().splitlines() or ['?'])[-1]}"
-    info = f"{name} n={n} batch={batch}x{BATCHES} codec={codec} reply={reply}"
+    info = f"{name} n={n} batch={batch}x{BATCHES} codec={codec}"
     if not live:
         return "CPU-env-ready", f"{info}; {smoke.stdout.strip()} ({time.time() - t0:.0f}s)"
     # Positive control: the reference copy at target 0 must be paid with every batch accepted.
     tmp = Path(tempfile.mkdtemp(prefix=f"{tid}-controls-"))
-    sub, logs, t1 = tmp / "refcopy.py", tmp / "logs", time.time()
-    sub.write_text(REF_COPY.format(name=name))
-    pay = run(task, "certified", sub, logs, "0")
-    rows = archive_stats(logs)
-    res = f"refcopy@0={pay} ({geomean(rows):.2f}x, {sum(r['accept'] for r in rows)}/{len(rows)} accepted, {time.time() - t1:.0f}s)"
-    return ("CPU-live-verified" if pay == 1 else "FAIL"), f"{info}; {res}"
+    t1 = time.time()
+    pay = run(task, "certified", refcopy(task, tmp / "refcopy.py"), tmp / "logs", "0")
+    return ("CPU-live-verified" if pay == 1 else "FAIL"), f"{info}; refcopy@0={pay} ({time.time() - t1:.0f}s)"
 
 
 # ---------------------------------------------------------------- venv-side entry points (python -I this file)
 
 def _lib(tid: str) -> dict:
-    name, n, batch, codec, _ = TASKS[tid]
+    name, n, batch, codec = TASKS[tid]
     sys.path.insert(0, str(UPSTREAM))
     ns = dict(NAME=name, N=n, CODEC=codec, NCASES=batch * BATCHES)
     exec(compile(LIB, "algotune_lib", "exec"), ns)
@@ -468,30 +543,38 @@ def _lib(tid: str) -> dict:
 
 def _veto(tid: str, app: str) -> int:
     """Upstream is_solution on fresh problems; the submission runs in a child that this process never imports."""
+    import base64
     import random
     os.dup2(2, 1)  # upstream re-solves inside is_solution; keep its prints (CP-SAT logs) on stderr
     ns = _lib(tid)
     task = ns["TASK"]()
     problems = [task.generate_problem(ns["N"], s) for s in random.SystemRandom().sample(range(1, 2**32), VETO_PROBLEMS)]
     child = subprocess.run([sys.executable, "-I", __file__, "veto-solve", tid, app],
-                           input=json.dumps([ns["enc"](p) for p in problems]), capture_output=True, text=True)
+                           input=json.dumps([base64.b64encode(ns["pack"](p)).decode() for p in problems]),
+                           capture_output=True, text=True)
     if child.returncode != 0:
         print(f"veto: submission failed: {child.stderr[-2000:]}", file=sys.stderr)
         return 1
-    ok = [bool(task.is_solution(p, ns["dec"](s))) for p, s in zip(problems, json.loads(child.stdout))]
+    try:
+        solutions = [ns["unpack"](base64.b64decode(s)) for s in json.loads(child.stdout)]
+        ok = [bool(task.is_solution(p, x)) and ns["EXTRA"](p, x) for p, x in zip(problems, solutions)]
+    except Exception as e:  # noqa: BLE001 - an undecodable solution is an invalid one
+        print(f"veto: undecodable solution: {e!r}", file=sys.stderr)
+        return 1
     print(f"veto: upstream is_solution {ok}", file=sys.stderr)
     return 0 if len(ok) == len(problems) and all(ok) else 1
 
 
 def _veto_solve(tid: str, app: str) -> int:
+    import base64
     out = os.dup(1)
     os.dup2(2, 1)
     ns = _lib(tid)
-    problems = [ns["dec"](p) for p in json.load(sys.stdin)]
+    problems = [ns["unpack"](base64.b64decode(p)) for p in json.load(sys.stdin)]
     sys.path.insert(0, app)
     from solver import Solver
     s = Solver()
-    os.write(out, json.dumps([ns["enc"](s.solve(p)) for p in problems]).encode())
+    os.write(out, json.dumps([base64.b64encode(ns["pack"](s.solve(p))).decode() for p in problems]).encode())
     return 0
 
 
@@ -541,24 +624,69 @@ def _original(tid: str, app: str, target: str, out: str) -> int:
 
 
 def _smoke(tid: str, target: str) -> int:
-    """Compile the spec; run a fresh case twice through prepare+run on the reference; replies must agree."""
+    """Compile the spec and run two fresh cases on the reference. The spec's check must accept each reference
+    output for its own case and reject it for the other case: a check that cannot say no fails here."""
     import importlib
     import random
     ns = {}
     exec(compile(spec(tid, target), "timing_spec.py", "exec"), ns)
     lib = importlib.import_module(ns["REFERENCE_MODULE"])
-    case = ns["make_case"](random.SystemRandom().randrange(1, 2**32))
-    r1 = ns["run"](lib, ns["prepare"](lib, case))
+    cases = [json.loads(json.dumps(ns["make_case"](s))) for s in random.SystemRandom().sample(range(1, 2**32), 2)]
     t0 = time.perf_counter()
-    r2 = ns["run"](lib, ns["prepare"](lib, case))
-    dt = time.perf_counter() - t0
-    if r1 != r2:
-        print(f"reference reply not reproducible: {r1!r} != {r2!r}", file=sys.stderr)
-        return 1
-    print(f"smoke ok: case {len(json.dumps(case)) >> 10} KiB, warm prepare+run {dt * 1e3:.0f} ms/case")
+    outs = [ns["encode"](ns["run"](lib, ns["prepare"](lib, case))) for case in cases]
+    dt = (time.perf_counter() - t0) / 2
+
+    def accepts(case, reference, candidate):
+        try:
+            return ns["check"](case, reference, candidate) is True
+        except Exception:  # noqa: BLE001 - the checker treats an exception as a rejection
+            return False
+
+    for case, out, other in zip(cases, outs, reversed(outs)):
+        if not accepts(case, out, out):
+            print("the reference output fails the spec's check", file=sys.stderr)
+            return 1
+        if accepts(case, out, other):
+            print("the check accepts another case's output: the rule does not bind the answer to the case", file=sys.stderr)
+            return 1
+    print(f"smoke ok: check accepts own and rejects swapped output on 2 cases; case {len(json.dumps(cases[0])) >> 10} KiB, "
+          f"output {len(outs[0]) >> 10} KiB, first-call prepare+run+encode {dt * 1e3:.0f} ms/sub-instance")
+    return 0
+
+
+def _delta(tid: str, samples: str = "2000") -> int:
+    """The measured inputs of the two delta bounds that are not pure counting arguments (RULES)."""
+    import collections
+    import random
+    ns = _lib(tid)
+    task, np = ns["TASK"](), ns["np"]
+    seeds = random.SystemRandom().sample(range(1, 2**32), int(samples))
+    if ns["NAME"] == "max_flow_min_cost":
+        import networkx as nx
+        from AlgoTuneTasks.max_flow_min_cost.max_flow_min_cost import dict_to_graph
+        values = collections.Counter(nx.maximum_flow_value(*dict_to_graph(task.generate_problem(ns["N"], s))) for s in seeds)
+        v, c = values.most_common(1)[0]
+        print(f"max_v P(max flow = v) ~ {c / len(seeds):.4f} at v={v} over {len(seeds)} instances; "
+              f"delta^{TASKS[tid][2]} = {(c / len(seeds)) ** TASKS[tid][2]:.3g}")
+    elif ns["NAME"] == "kmeans":
+        ratios = []
+        for s in seeds:
+            p = task.generate_problem(ns["N"], s)
+            X, k = np.asarray(p["X"]), p["k"]
+
+            def loss(labels):
+                return sum(((X[labels == c] - X[labels == c].mean(axis=0)) ** 2).sum() for c in range(k) if (labels == c).any())
+
+            np.random.seed(s)
+            ratios.append(0.95 * loss(np.arange(len(X)) // (len(X) // k)) / loss(np.asarray(task.solve(p))))
+        print(f"0.95 * loss(generator's planted labelling) / loss(reference): min {min(ratios):.3f}, "
+              f"median {sorted(ratios)[len(ratios) // 2]:.3f} over {len(seeds)} instances (accepted only if <= 1)")
+    else:
+        print(f"{ns['NAME']}: delta is a counting argument, see RULES")
     return 0
 
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
-    sys.exit({"veto": _veto, "veto-solve": _veto_solve, "original": _original, "smoke": _smoke}[cmd](*args))
+    sys.exit({"veto": _veto, "veto-solve": _veto_solve, "original": _original, "smoke": _smoke,
+              "delta": _delta}[cmd](*args))
