@@ -8,16 +8,17 @@ zero. This file adds the two statements that such a verifier does not satisfy.
 
 * **Guessing does not pay.** The case distribution is a finite list of equally weighted cases and
   validity is a decidable relation between a case and an output. If no output is valid for more than
-  `K` of the `N` cases, then among the `N ^ n` runs of `n` trials, at most `K ^ m * N ^ (n - m)` have
+  `K` of the `N` cases, then at most `K ^ m * N ^ (n - m)` of the `N ^ n` runs of `n` trials have
   every blind answer valid and at least `m` blind answers (`blind_answers_count`), whatever the
   worker does in its other trials and however it chooses, from the earlier cases, which trials to
   answer blindly. `prepared_answers_count` is the bound with the factor `choose n m` for answers
   prepared in advance that the worker falls back to after seeing its case.
 * **Honest fast submissions are paid.** `ClockModel.upperBound_le_honestUpper` and
-  `ClockModel.honestLower_le_lowerBound` bound the certified bounds by explicit functions of the true
-  durations. `speedupRule_pays_honest` and `deadlineRule_pays_honest` turn them into a sufficient
-  condition for the rule to pay, and `honest_speedup_archive_paid` and `honest_deadline_archive_paid`
-  state it for `verifyRun`, the payout function of the binary.
+  `ClockModel.honestLower_le_lowerBound` bound the certified bounds by explicit functions of the
+  true durations. `speedupRule_pays_honest` and `deadlineRule_pays_honest` turn them into a
+  sufficient condition for the rule to pay. `honest_archive_tight`, `honest_speedup_archive_paid`
+  and `honest_deadline_archive_paid` state the result for `verifyRun`, the payout function of the
+  binary.
 
 The hash function and the random oracle are not modeled: the guessing bound is about cases and
 validity only, so the hash term of the brief's binding theorem does not appear.
@@ -38,6 +39,8 @@ def tuples (cases : List α) : Nat → List (List α)
   | 0 => [[]]
   | n + 1 => cases.flatMap fun x => (tuples cases n).map (x :: ·)
 
+/-- Counting runs by the case of their first trial: cases that satisfy `q` contribute at most `A`
+each, the others at most `B` each. `W` is a common weight. -/
 private theorem countP_flatMap_le {γ : Type} (cases : List α) (f : α → List γ) (p : γ → Bool)
     (q : α → Bool) (W A B : Nat)
     (hA : ∀ x ∈ cases, q x = true → (f x).countP p * W ≤ A)
@@ -71,6 +74,7 @@ theorem length_tuples (cases : List α) (n : Nat) : (tuples cases n).length = ca
       | cons x xs ihx => simp [List.flatMap_cons, ihx, ih, Nat.add_mul, Nat.add_comm]
     rw [tuples, h, Nat.pow_succ, Nat.mul_comm]
 
+/-- A run of `n` trials has `n` cases. -/
 private theorem length_of_mem_tuples {cases : List α} {n : Nat} {t : List α}
     (h : t ∈ tuples cases n) : t.length = n := by
   induction n generalizing t with
@@ -91,6 +95,7 @@ def Move.output : Move α β → α → β
   | .blind y, _ => y
   | .free g, x => g x
 
+/-- Whether the answer was fixed before the case was disclosed. -/
 def Move.isBlind : Move α β → Bool
   | .blind _ => true
   | .free _ => false
@@ -122,6 +127,7 @@ def allValid (valid : α → β → Bool) : Strategy α β → List α → Bool
   | _, [] => true
   | σ, x :: t => valid x ((σ []).output x) && allValid valid (σ.after x) t
 
+/-- A run in which every answer is valid has every blind answer valid. -/
 private theorem blindValid_of_allValid (valid : α → β → Bool) (σ : Strategy α β) (t : List α)
     (h : allValid valid σ t = true) : blindValid valid σ t = true := by
   induction t generalizing σ with
@@ -132,6 +138,7 @@ private theorem blindValid_of_allValid (valid : α → β → Bool) (σ : Strate
     refine ⟨?_, ih _ h.2⟩
     cases hσ : σ [] <;> simp_all [Move.blindValid, Move.output]
 
+/-- Turns a bound on a fraction of the runs into a bound on their number. -/
 private theorem pow_bound {c F N n m : Nat} (hN : 0 < N) (h : c * N ^ m ≤ F * N ^ n) :
     c ≤ F * N ^ (n - m) := by
   by_cases hmn : m ≤ n
@@ -146,8 +153,8 @@ private theorem pow_bound {c F N n m : Nat} (hN : 0 < N) (h : c * N ^ m ≤ F * 
 
 /-- **Guessing bound, probability form (the brief's binding theorem without the hash term).** Let no
 output be valid for more than `K` of the `N` cases, so a blind answer is valid with probability at
-most `K / N`. Then the fraction of the `N ^ n` runs in which every blind answer is valid and at least
-`m` answers are blind is at most `(K / N) ^ m`, for every adaptive strategy. -/
+most `K / N`. Then the fraction of the `N ^ n` runs in which every blind answer is valid and at
+least `m` answers are blind is at most `(K / N) ^ m`, for every adaptive strategy. -/
 theorem blind_answers_prob (valid : α → β → Bool) (cases : List α) (K : Nat)
     (hK : ∀ y, cases.countP (valid · y) ≤ K) (n m : Nat) (σ : Strategy α β) :
     (tuples cases n).countP (fun t => blindValid valid σ t && decide (m ≤ blindCount σ t)) *
@@ -155,31 +162,18 @@ theorem blind_answers_prob (valid : α → β → Bool) (cases : List α) (K : N
   induction n generalizing m σ with
   | zero => cases m <;> simp [tuples, blindValid, blindCount]
   | succ n ih =>
-    rw [tuples]
-    cases hσ : σ [] with
-    | blind y =>
-      cases m with
-      | zero =>
-        have h := countP_flatMap_le cases (fun x => (tuples cases n).map (x :: ·))
-          (fun t => blindValid valid σ t && decide (0 ≤ blindCount σ t)) (valid · y) 1
-          (cases.length ^ n) 0
-          (fun x _ _ => by
-            rw [List.countP_map, Nat.mul_one]
-            exact Nat.le_trans List.countP_le_length (Nat.le_of_eq (length_tuples cases n)))
-          (fun x _ hx => by
-            rw [List.countP_map]
-            simp [Function.comp_def, blindValid, hσ, Move.blindValid, hx])
-        have hk : cases.countP (valid · y) ≤ cases.length := List.countP_le_length
-        calc _ ≤ cases.countP (valid · y) * cases.length ^ n := by simpa using h
-          _ ≤ cases.length * cases.length ^ n := Nat.mul_le_mul_right _ hk
-          _ = K ^ 0 * cases.length ^ (n + 1) := by rw [Nat.pow_succ, Nat.pow_zero]; ac_rfl
-      | succ m =>
+    cases m with
+    | zero =>
+      simp only [Nat.pow_zero, Nat.mul_one, Nat.one_mul]
+      exact Nat.le_trans List.countP_le_length (Nat.le_of_eq (length_tuples cases (n + 1)))
+    | succ m =>
+      rw [tuples]
+      cases hσ : σ [] with
+      | blind y =>
         have h := countP_flatMap_le cases (fun x => (tuples cases n).map (x :: ·))
           (fun t => blindValid valid σ t && decide (m + 1 ≤ blindCount σ t)) (valid · y)
           (cases.length ^ m) (K ^ m * cases.length ^ n) 0
           (fun x _ hx => by
-            rw [List.countP_map]
-            have := ih m (σ.after x)
             have heq : ((fun t => blindValid valid σ t && decide (m + 1 ≤ blindCount σ t)) ∘
                 (x :: ·)) = fun t => blindValid valid (σ.after x) t &&
                   decide (m ≤ blindCount (σ.after x) t) := by
@@ -187,37 +181,35 @@ theorem blind_answers_prob (valid : α → β → Bool) (cases : List α) (K : N
               have hd : decide (m + 1 ≤ 1 + blindCount (σ.after x) t) =
                   decide (m ≤ blindCount (σ.after x) t) := decide_eq_decide.2 (by omega)
               simp [blindValid, blindCount, hσ, Move.blindValid, Move.isBlind, hx, hd]
-            rw [heq]
-            exact this)
+            rw [List.countP_map, heq]
+            exact ih m (σ.after x))
           (fun x _ hx => by
             rw [List.countP_map]
             simp [Function.comp_def, blindValid, hσ, Move.blindValid, hx])
-        have hk := hK y
         calc _ = (cases.flatMap fun x => (tuples cases n).map (x :: ·)).countP
               (fun t => blindValid valid σ t && decide (m + 1 ≤ blindCount σ t)) *
               cases.length ^ m * cases.length := by rw [Nat.pow_succ, Nat.mul_assoc]
           _ ≤ cases.countP (valid · y) * (K ^ m * cases.length ^ n) * cases.length :=
             Nat.mul_le_mul_right _ (by simpa using h)
           _ ≤ K * (K ^ m * cases.length ^ n) * cases.length :=
-            Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hk)
+            Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (hK y))
           _ = K ^ (m + 1) * cases.length ^ (n + 1) := by rw [Nat.pow_succ, Nat.pow_succ]; ac_rfl
-    | free g =>
-      have h := countP_flatMap_le cases (fun x => (tuples cases n).map (x :: ·))
-        (fun t => blindValid valid σ t && decide (m ≤ blindCount σ t)) (fun _ => false)
-        (cases.length ^ m) 0 (K ^ m * cases.length ^ n)
-        (fun x _ hx => by cases hx)
-        (fun x _ _ => by
-          rw [List.countP_map]
-          have := ih m (σ.after x)
-          have heq : ((fun t => blindValid valid σ t && decide (m ≤ blindCount σ t)) ∘
-              (x :: ·)) = fun t => blindValid valid (σ.after x) t &&
-                decide (m ≤ blindCount (σ.after x) t) := by
-            funext t
-            simp [blindValid, blindCount, hσ, Move.blindValid, Move.isBlind]
-          rw [heq]
-          exact this)
-      calc _ ≤ cases.length * (K ^ m * cases.length ^ n) := by simpa using h
-        _ = K ^ m * cases.length ^ (n + 1) := by rw [Nat.pow_succ]; ac_rfl
+      | free g =>
+        have h := countP_flatMap_le cases (fun x => (tuples cases n).map (x :: ·))
+          (fun t => blindValid valid σ t && decide (m + 1 ≤ blindCount σ t)) (fun _ => false)
+          (cases.length ^ (m + 1)) 0 (K ^ (m + 1) * cases.length ^ n)
+          (fun x _ hx => by cases hx)
+          (fun x _ _ => by
+            have heq : ((fun t => blindValid valid σ t && decide (m + 1 ≤ blindCount σ t)) ∘
+                (x :: ·)) = fun t => blindValid valid (σ.after x) t &&
+                  decide (m + 1 ≤ blindCount (σ.after x) t) := by
+              funext t
+              simp [blindValid, blindCount, hσ, Move.blindValid, Move.isBlind]
+            rw [List.countP_map, heq]
+            exact ih (m + 1) (σ.after x))
+        calc _ ≤ cases.length * (K ^ (m + 1) * cases.length ^ n) := by simpa using h
+          _ = K ^ (m + 1) * cases.length ^ (n + 1) := by
+            rw [Nat.pow_succ (n := cases.length)]; ac_rfl
 
 /-- **Guessing bound, counting form.** If no output is valid for more than `K` of the `N` cases,
 at most `K ^ m * N ^ (n - m)` of the `N ^ n` runs have every blind answer valid and at least `m`
@@ -405,6 +397,7 @@ private def demoStrategy : Strategy Bool Bool
   | [x] => if x then .free id else .blind false
   | x :: _ => if x then .blind true else .free id
 
+/-- In the toy distribution each output is valid for one case. -/
 private theorem demo_valid_cases : ∀ y, [false, true].countP (· == y) ≤ 1 := by decide
 
 example : (tuples [false, true] 3).countP
@@ -419,20 +412,22 @@ trials, 7 return the constant at least once, more than `1 ^ 1 * 4 ^ (2 - 1) = 4`
 `choose 2 1 * 1 ^ 1 * 4 ^ (2 - 1) = 8`. -/
 
 example : (tuples [0, 1, 2, 3] 2).countP (fun t => decide (1 ≤
-      preparedHits (fun (x : Fin 4) (y : Fin 4) => x == y) (fun _ => 0) (fun _ x => x == 0) t)) = 7 ∧
+      preparedHits (fun (x y : Fin 4) => x == y) (fun _ => 0) (fun _ x => x == 0) t)) = 7 ∧
     choose 2 1 * 1 ^ 1 * [(0 : Fin 4), 1, 2, 3].length ^ (2 - 1) = 8 := by decide
 
 end Guessing
 
 /-! ## Honest Acceptance, as Arithmetic -/
 
-/-- The largest certified upper bound that two readings at most `d` true ticks apart can produce:
-`⌈((1 + ρ)·d + 4g) / (1 - ρ)⌉`. -/
+/-- No certified upper bound of two readings taken at most `d` true ticks apart exceeds
+`⌈((1 + ρ)·d + 4g) / (1 - ρ)⌉`. With `d = t_cand + λ` this is the brief's degraded candidate
+duration. -/
 def ClockModel.honestUpper (c : ClockModel) (d : Nat) : Nat :=
   ((ppm + c.ratePpm) * d + ppm * (4 * c.granularity) + (ppm - c.ratePpm - 1)) / (ppm - c.ratePpm)
 
-/-- The smallest certified lower bound that two readings at least `r` true ticks apart can produce:
-`max(0, ⌊((1 - ρ)·r - 4g) / (1 + ρ)⌋)`. -/
+/-- No certified lower bound of two readings taken at least `r` true ticks apart is below
+`max(0, ⌊((1 - ρ)·r - 4g) / (1 + ρ)⌋)`. With `r = t† - 2μ` this is the brief's degraded reference
+duration. -/
 def ClockModel.honestLower (c : ClockModel) (r : Nat) : Nat :=
   ((ppm - c.ratePpm) * r - ppm * (4 * c.granularity)) / (ppm + c.ratePpm)
 
@@ -458,6 +453,17 @@ theorem ClockModel.honestLower_le_lowerBound {c : ClockModel} {t₀ r₀ t₁ r�
   simp only [ppm, Nat.mul_sub] at *
   omega
 
+/-- **When the clock model alone orders two readings.** Readings taken more than `2g / (1 - ρ)`
+true ticks apart are strictly ordered. For shorter intervals the model allows a reversed pair, which
+the verifier rejects, so honest acceptance of a short interval needs a monotone clock. -/
+theorem ClockModel.readings_ordered {c : ClockModel} {t₀ r₀ t₁ r₁ : Nat} (h : c.Holds t₀ r₀ t₁ r₁)
+    (hLong : ppm * (2 * c.granularity) < (ppm - c.ratePpm) * (t₁ - t₀)) : r₀ < r₁ := by
+  have h₂ := h.2
+  rcases Nat.lt_or_ge r₀ r₁ with hlt | hge
+  · exact hlt
+  · rw [Nat.sub_eq_zero_of_le hge] at h₂
+    omega
+
 /-- The readings `r₀ ≤ r₁` come from a clock that obeys `c` and were taken at most `d` true ticks
 apart. -/
 def ClockModel.SpansAtMost (c : ClockModel) (r₀ r₁ d : Nat) : Prop :=
@@ -468,6 +474,7 @@ apart. -/
 def ClockModel.SpansAtLeast (c : ClockModel) (r₀ r₁ r : Nat) : Prop :=
   r₀ ≤ r₁ ∧ ∃ t₀ t₁, c.Holds t₀ r₀ t₁ r₁ ∧ r ≤ t₁ - t₀
 
+/-- A number below every element of a list is below their minimum. -/
 private theorem le_foldl_min {a : Nat} (xs : List Nat) (init : Nat) (hInit : a ≤ init)
     (hAll : ∀ x ∈ xs, a ≤ x) : a ≤ xs.foldl min init := by
   induction xs generalizing init with
@@ -496,6 +503,8 @@ theorem honestLower_le_referenceRunsLowerBound {c : ClockModel} {runs : List Ref
       obtain ⟨run', hrun', rfl⟩ := List.mem_map.1 hx
       exact hBound run' (List.mem_cons_of_mem _ hrun')
 
+/-- If every case clears the target on its own, the product inequality of the speedup rule and its
+side conditions hold. -/
 private theorem speedup_facts {target batchSize : Nat} {refBounds : List Nat}
     {results : List CandidateResult} (htarget : 0 < target)
     (h : Pointwise (fun L (res : CandidateResult) =>
@@ -512,7 +521,8 @@ private theorem speedup_facts {target batchSize : Nat} {refBounds : List Nat}
     have hL : 0 < L := by
       rcases Nat.eq_zero_or_pos L with h0 | h0
       · subst h0
-        have := Nat.mul_pos htarget (Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_left 1 res.duration))
+        have := Nat.mul_pos htarget
+          (Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_left 1 res.duration))
         omega
       · exact h0
     refine ⟨by simp [hlen], by simp [hL, hpos], by simp [hc, hcor], ?_⟩
@@ -525,10 +535,11 @@ private theorem speedup_facts {target batchSize : Nat} {refBounds : List Nat}
           simp only [List.length_cons, Nat.pow_succ, List.foldr_cons]; ac_rfl
 
 /-- **Honest fast submissions pass the speedup rule (the brief's corollary, part (i)).** `cases`
-lists the cases, `refTrue i` is a lower bound on the true duration of every reference run of case
-`i` and `candTrue i` an upper bound on the true time between its candidate readings. If every
-certified bound is within the clock model of these, and every case clears the target on the
-degraded durations `honestLower` and `honestUpper`, the rule on the certified bounds pays. -/
+lists the cases. `refTrue i` is a lower bound on the true time between the two readings of every
+reference run of case `i`, and `candTrue i` an upper bound on the true time between its candidate
+readings. If every certified bound is within the clock model of these, and every case clears the
+target on the degraded durations `honestLower` and `honestUpper`, the rule on the certified bounds
+pays. -/
 theorem speedupRule_pays_honest {ι : Type} (c : ClockModel) {target batchSize : Nat}
     (refTrue candTrue : ι → Nat) {cases : List ι} {refBounds : List Nat}
     {results : List CandidateResult} (hne : cases ≠ []) (htarget : 0 < target)
@@ -560,7 +571,8 @@ theorem speedupRule_pays_honest {ι : Type} (c : ClockModel) {target batchSize :
 
 /-- **Honest submissions in time pass the deadline rule (the brief's corollary, part (ii)).** If
 every certified candidate bound is within the clock model of the true time `candTrue i` between its
-readings, and every degraded duration `honestUpper (candTrue i)` meets the deadline, the rule pays. -/
+readings, and every degraded duration `honestUpper (candTrue i)` meets the deadline, the rule
+pays. -/
 theorem deadlineRule_pays_honest {ι : Type} (c : ClockModel) {budget : Nat} (candTrue : ι → Nat)
     {cases : List ι} (refBounds : List Nat) {results : List CandidateResult} (hne : cases ≠ [])
     (hcand : Pointwise (fun i (res : CandidateResult) =>
@@ -581,6 +593,8 @@ theorem deadlineRule_pays_honest {ι : Type} (c : ClockModel) {budget : Nat} (ca
     | cons _ _ => simp
   simp [deadlineRule, hresults, hall]
 
+/-- The arithmetic behind `ClockModel.speedup_margin`, with `A = 1 + ρ`, `B = 1 - ρ` and `G = 4g`
+scaled by `ppm`. -/
 private theorem margin_arith {P Q A B G d r : Nat} (hA : 0 < A) (hB : 0 < B)
     (h : P * A * (A * d + G + B) ≤ Q * B * (B * r - G - A)) :
     P * max 1 ((A * d + G + (B - 1)) / B) ≤ Q * ((B * r - G) / A) := by
@@ -650,22 +664,33 @@ structure CaseRecord where
   refTrue : Nat
   candTrue : Nat
 
+/-- The trial binding the verifier expects for the case. -/
 def CaseRecord.binding (p : EvaluationPlan) (w : CaseRecord) : TrialBinding :=
   ⟨ascii w.case.nonce, ascii p.candidateArtifact, ascii p.candidateClock⟩
 
+/-- The platform replies of a trial in which nothing fails: nonce, artifact, ready signal, start
+reading, disclosure, timed reply `y`, stop reading, seal. -/
+def compliantReplies (b : TrialBinding) (y : Bytes) (r₀ r₁ : Nat) : List PlatformReply :=
+  [.value b.nonce, .value b.candidateArtifact, .done, .reading b.clockId r₀, .done, .reply y,
+    .reading b.clockId r₁, .done]
+
+/-- The protocol state machine turns the replies of a trial in which nothing fails into the complete
+event log that `checkTrial` accepts. -/
+theorem runProtocol_compliantReplies (T : Task) (b : TrialBinding) (y : Bytes) (r₀ r₁ : Nat)
+    (hy : isCompleteReply y = true) :
+    runProtocol T [] (compliantReplies b y r₀ r₁) = compliantEvents T b y r₀ r₁ := by
+  simp [compliantReplies, runProtocol, nextCommand, recordReply, compliantEvents, hy]
+
 /-- The case went as in an honest execution: the checker accepted the commitment and the reference
-output, the recorded transcript replays to a complete trial with readings `start` and `stop` and the
-commitment as its timed reply, and the readings obey the clock model on the stated true durations. -/
-structure CaseRecord.Honest (p : EvaluationPlan) (verdicts : List Verdict) (w : CaseRecord) :
-    Prop where
+output, the recorded transcript parses to the replies of a trial in which nothing failed, with
+readings `start` and `stop` and the commitment as its timed reply, and the readings obey the clock
+model on the stated true durations. -/
+structure CaseRecord.Honest (p : EvaluationPlan) (w : CaseRecord) : Prop where
   accepted : w.verdict.accept = true ∧ w.verdict.reveal = "ok" ∧ w.verdict.referenceAccept = true
   commitment : w.verdict.commitment.length ≤ 255
   referenceDigest : w.case.referenceDigest.length ≤ 255
-  transcript :
-    runProtocol (p.toTask verdicts) []
-        (w.transcript.map fun s => PlatformReply.parse ((ascii s).splitOn 32)) =
-      compliantEvents (p.toTask verdicts) (w.binding p) (replyFrame w.verdict.commitment)
-        w.start w.stop
+  transcript : (w.transcript.map fun s => PlatformReply.parse ((ascii s).splitOn 32)) =
+    compliantReplies (w.binding p) (replyFrame w.verdict.commitment) w.start w.stop
   candidate : p.clock.SpansAtMost w.start w.stop w.candTrue
   reference : ∀ run ∈ w.case.referenceRuns ++ w.postRuns,
     p.clock.SpansAtLeast run.startReading run.endReading w.refTrue
@@ -677,18 +702,23 @@ structure HonestArchive (p : EvaluationPlan) (a : RunArchive) (hs : List CaseRec
   admissible : a.admissible p = true
   schema : p.schema = "certified-timing/2"
   rate : p.clockRatePpm < ppm
-  nonces : (p.cases.map fun c => ascii c.nonce).Nodup
+  nonces : (p.cases.map TestCase.nonce).Nodup
   cases : p.cases = hs.map (·.case)
   verdicts : a.verdicts = hs.map (·.verdict)
   postReference : a.postReference = hs.map (·.postRuns)
   trialEvents : a.trialEvents = hs.map (·.transcript)
   nonempty : hs ≠ []
-  honest : ∀ w ∈ hs, w.Honest p a.verdicts
+  honest : ∀ w ∈ hs, w.Honest p
 
 /-- The candidate result the verifier certifies for an honest case. -/
 def CaseRecord.certified (p : EvaluationPlan) (w : CaseRecord) : CandidateResult :=
   ⟨ascii w.case.input, replyFrame w.verdict.commitment, true, p.clock.upperBound (w.stop - w.start)⟩
 
+/-- Distinct strings have distinct byte encodings. -/
+private theorem ascii_injective {s t : String} (h : ascii s = ascii t) : s = t :=
+  String.toList_injective ((List.map_inj_right fun _ _ => Char.toNat_inj.1).1 h)
+
+/-- In a list with distinct keys, a lookup by the key of a member returns that member. -/
 private theorem find_of_nodup {γ : Type} (key : γ → Bytes) :
     ∀ (l : List γ) (c : γ), (l.map key).Nodup → c ∈ l →
       l.find? (fun c' => key c' == key c) = some c
@@ -707,6 +737,7 @@ private theorem find_of_nodup {γ : Type} (key : γ → Bytes) :
         · exact hmem
       simp [hk, find_of_nodup key l c hnd.2 hmem]
 
+/-- A record of the list appears in the zip of two of its projections. -/
 private theorem mem_zip_map {γ δ ε : Type} (f : γ → δ) (g : γ → ε) {l : List γ} {x : γ}
     (h : x ∈ l) : (f x, g x) ∈ (l.map f).zip (l.map g) := by
   induction l with
@@ -716,18 +747,22 @@ private theorem mem_zip_map {γ δ ε : Type} (f : γ → δ) (g : γ → ε) {l
     · simp
     · simp [ih h]
 
+/-- A pointwise relation through a map on the left list. -/
 private theorem pointwise_map_left {γ δ ε : Type} {R : δ → ε → Prop} (f : γ → δ) {l : List γ}
     {l' : List ε} (h : Pointwise (fun x y => R (f x) y) l l') : Pointwise R (l.map f) l' := by
   induction h with
   | nil => exact .nil
   | cons hHead _ ih => exact .cons hHead ih
 
+/-- A list is pointwise related to its image under `f` when each element is related to its own. -/
 private theorem pointwise_map {γ δ : Type} {R : γ → δ → Prop} (f : γ → δ) :
     ∀ (l : List γ), (∀ x ∈ l, R x (f x)) → Pointwise R l (l.map f)
   | [], _ => .nil
   | x :: l, h => .cons (h x (List.mem_cons_self ..))
       (pointwise_map f l fun y hy => h y (List.mem_cons_of_mem _ hy))
 
+/-- What the archive's task says about an accepted case of the plan: its nonce generates its input,
+its commitment is correct for that input, and its reference digest is valid for it. -/
 private theorem task_facts {p : EvaluationPlan} {verdicts : List Verdict} {hs : List CaseRecord}
     (hNonces : (p.cases.map fun c => ascii c.nonce).Nodup)
     (hCases : p.cases = hs.map (·.case)) (hVerdicts : verdicts = hs.map (·.verdict))
@@ -748,6 +783,7 @@ private theorem task_facts {p : EvaluationPlan} {verdicts : List Verdict} {hs : 
   · exact List.any_eq_true.2 ⟨_, hzip, by simp [hAccepted.1, hAccepted.2.1]⟩
   · exact List.any_eq_true.2 ⟨_, hzip, by simp [hAccepted.2.2]⟩
 
+/-- The manifest cases of a plan and post-pass given record by record. -/
 private theorem caseSpecs_map (ws : List CaseRecord) :
     caseSpecs (ws.map (·.case)) (ws.map (·.postRuns)) = ws.map fun w =>
       ⟨ascii w.case.nonce,
@@ -756,6 +792,8 @@ private theorem caseSpecs_map (ws : List CaseRecord) :
   | nil => rfl
   | cons w ws ih => simp [caseSpecs, ih]
 
+/-- Every case of an honest archive certifies a reference bound of at least `honestLower` of its
+true reference duration. -/
 private theorem reference_bounds (T : Task) (clock : ClockModel) :
     ∀ (ws : List CaseRecord),
       (∀ w ∈ ws, isCompleteReply (replyFrame w.case.referenceDigest) = true ∧
@@ -765,7 +803,8 @@ private theorem reference_bounds (T : Task) (clock : ClockModel) :
         ∀ run ∈ w.case.referenceRuns ++ w.postRuns,
           clock.SpansAtLeast run.startReading run.endReading w.refTrue) →
       ∃ bounds, (ws.map fun w => (⟨ascii w.case.nonce, .measured
-          (w.case.referenceRuns ++ w.postRuns) (replyFrame w.case.referenceDigest)⟩ : CaseSpec)).mapM
+          (w.case.referenceRuns ++ w.postRuns)
+          (replyFrame w.case.referenceDigest)⟩ : CaseSpec)).mapM
             (CaseSpec.referenceLowerBound T clock) = some bounds ∧
         Pointwise (fun w L => clock.honestLower w.refTrue ≤ L) ws bounds
   | [], _ => ⟨[], rfl, .nil⟩
@@ -777,6 +816,7 @@ private theorem reference_bounds (T : Task) (clock : ClockModel) :
     refine ⟨bound :: bounds, ?_, .cons hLe hLes⟩
     simp [List.mapM_cons, CaseSpec.referenceLowerBound, hFrame, hValid, hBound, hBounds]
 
+/-- If each trial log passes `checkTrial` with its certified result, the logs pass together. -/
 private theorem trials_checked (T : Task) (π : TimingPolicy) (p : EvaluationPlan)
     (logOf : CaseRecord → List Event) :
     ∀ (ws : List CaseRecord),
@@ -787,6 +827,8 @@ private theorem trials_checked (T : Task) (π : TimingPolicy) (p : EvaluationPla
     simp [checkEachTrial, h w (List.mem_cons_self ..),
       trials_checked T π p logOf ws fun w' hw' => h w' (List.mem_cons_of_mem _ hw')]
 
+/-- On an honest archive the payout is the plan's rule on the certified bounds, the candidate bounds
+are the readings' upper bounds, and each reference bound is at least `honestLower`. -/
 private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs : List CaseRecord}
     (h : HonestArchive p a hs) :
     ∃ refBounds, verifyRun p a = p.score refBounds (hs.map (·.certified p)) ∧
@@ -794,8 +836,12 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
   have hAdm := h.admissible
   simp only [RunArchive.admissible, Bool.and_eq_true, decide_eq_true_eq] at hAdm
   obtain ⟨⟨-, -, hPlan, -, -, -, hPostNonempty⟩, -⟩ := hAdm
+  have hNonces : (p.cases.map fun c => ascii c.nonce).Nodup := by
+    have : ((p.cases.map TestCase.nonce).map ascii).Nodup :=
+      List.Pairwise.map ascii (fun _ _ hne heq => hne (ascii_injective heq)) h.nonces
+    rwa [List.map_map] at this
   have hFacts := fun w hw =>
-    task_facts h.nonces h.cases h.verdicts hw (h.honest w hw).accepted
+    task_facts hNonces h.cases h.verdicts hw (h.honest w hw).accepted
   obtain ⟨refBounds, hRef, hLe⟩ := reference_bounds (p.toTask a.verdicts) p.clock hs fun w hw =>
     ⟨isCompleteReply_replyFrame (h.honest w hw).referenceDigest,
       by rw [(hFacts w hw).1]; exact (hFacts w hw).2.2,
@@ -809,7 +855,7 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     obtain ⟨hOrdered, -⟩ := (h.honest w hw).candidate
     have hFrame := isCompleteReply_replyFrame (h.honest w hw).commitment
     have hRate : p.clock.ratePpm < ppm := h.rate
-    rw [(h.honest w hw).transcript]
+    rw [(h.honest w hw).transcript, runProtocol_compliantReplies _ _ _ _ _ hFrame]
     simp [checkTrial, compliantEvents, CaseRecord.binding, CaseRecord.certified, hOrdered, hFrame,
       hRate, (hFacts w hw).1, (hFacts w hw).2.1]
   refine ⟨refBounds, ?_, hLe⟩
@@ -845,9 +891,8 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
           (w.transcript.map fun s => PlatformReply.parse ((ascii s).splitOn 32)) := by
       simp only [RunArchive.toBundle, h.trialEvents, List.map_map]; rfl
     have hNodup : ((hs.map (·.binding p)).map (·.nonce)).Nodup := by
-      have := h.nonces
-      rw [h.cases, List.map_map] at this
-      simpa [List.map_map, CaseRecord.binding, Function.comp_def] using this
+      rw [h.cases, List.map_map] at hNonces
+      simpa [List.map_map, CaseRecord.binding, Function.comp_def] using hNonces
     have hCand : checkAllTrials (p.toEvaluator a.verdicts).task
         (p.toManifest a.postReference).policy (p.toManifest a.postReference).trialBindings
         (a.toBundle p).trialLogs = some (hs.map (·.certified p)) := by
@@ -858,6 +903,8 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     rfl
   simp [verifyRun, withVeto, h.admissible, RunArchive.timingPayout, payout, hEval]
 
+/-- The certified candidate bound of an honest case is at most `honestUpper` of its true
+interval. -/
 private theorem certified_within {p : EvaluationPlan} {a : RunArchive} {hs : List CaseRecord}
     (h : HonestArchive p a hs) {w : CaseRecord} (hw : w ∈ hs) :
     (w.certified p).duration ≤ p.clock.honestUpper w.candTrue := by
@@ -893,7 +940,8 @@ theorem honest_speedup_archive_paid {p : EvaluationPlan} {a : RunArchive} {hs : 
     (pointwise_map _ hs fun w hw => ⟨rfl, certified_within h hw⟩) hFast
 
 /-- **Honest submissions in time are paid, deadline rule.** If the archive records an honest
-execution and every degraded candidate duration meets the deadline, the payout of the binary is 1. -/
+execution and every degraded candidate duration meets the deadline, the payout of the binary
+is 1. -/
 theorem honest_deadline_archive_paid {p : EvaluationPlan} {a : RunArchive} {hs : List CaseRecord}
     (h : HonestArchive p a hs) (hRule : p.rule = "deadline")
     (hInTime : ∀ w ∈ hs, p.clock.honestUpper w.candTrue ≤ p.deadlineNs) :
@@ -933,13 +981,16 @@ example : demoClock.honestUpper 5000000 ≤ 5010000 :=
   ClockModel.deadline_margin (by decide) (by decide)
 
 example : speedupRule 10 1 [demoClock.lowerBound 50000300, demoClock.lowerBound 80000100]
-    [⟨[], [], true, demoClock.upperBound 4000000⟩, ⟨[], [], true, demoClock.upperBound 5000000⟩] = 1 :=
-  speedupRule_pays_honest demoClock Prod.fst Prod.snd (cases := [(50000000, 4000000), (80000000, 5000000)])
-    (by simp) (by decide) (.cons (by decide) (.cons (by decide) .nil))
-    (.cons (by decide) (.cons (by decide) .nil)) (by decide)
+    [⟨[], [], true, demoClock.upperBound 4000000⟩,
+      ⟨[], [], true, demoClock.upperBound 5000000⟩] = 1 :=
+  speedupRule_pays_honest demoClock Prod.fst Prod.snd
+    (cases := [(50000000, 4000000), (80000000, 5000000)]) (by simp) (by decide)
+    (.cons (by decide) (.cons (by decide) .nil)) (.cons (by decide) (.cons (by decide) .nil))
+    (by decide)
 
-/-! The same two cases as a plan and an archive of the binary. The archive satisfies `HonestArchive`,
-so the theorems give a payout of 1 under either rule, and evaluating `verifyRun` agrees. -/
+/-! The same two cases as a plan and an archive of the binary. The archive satisfies
+`HonestArchive`, so the theorems give a payout of 1 under either rule, and evaluating `verifyRun`
+agrees. -/
 
 private def demoPlan (rule : String) : EvaluationPlan where
   schema := "certified-timing/2"
@@ -982,9 +1033,11 @@ private def demoArchive (rule : String) : RunArchive where
   verdicts := demoRecords.map (·.verdict)
   vetoTestsPassed := true
 
+/-- A clock that reads true time obeys the demo clock model. -/
 private theorem demo_exact_clock (r₀ r₁ : Nat) : demoClock.Holds r₀ r₀ r₁ r₁ := by
   simp only [ClockModel.Holds, demoClock, ppm]; omega
 
+/-- The demo archive records an honest execution under either rule. -/
 private theorem demo_honest (rule : String) (hRule : rule = "speedup" ∨ rule = "deadline") :
     HonestArchive (demoPlan rule) (demoArchive rule) demoRecords := by
   rcases hRule with rfl | rfl <;> exact {
@@ -1008,7 +1061,8 @@ private theorem demo_honest (rule : String) (hRule : rule = "speedup" ∨ rule =
         reference := fun run hrun => by
           simp only [List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
             or_false] at hrun
-          rcases hrun with rfl | rfl | rfl <;> exact ⟨by decide, _, _, demo_exact_clock _ _, by decide⟩ } }
+          rcases hrun with rfl | rfl | rfl <;>
+            exact ⟨by decide, _, _, demo_exact_clock _ _, by decide⟩ } }
 
 example : verifyRun (demoPlan "speedup") (demoArchive "speedup") = 1 :=
   honest_speedup_archive_paid (demo_honest _ (.inl rfl)) rfl (by decide) (by decide)
@@ -1031,12 +1085,14 @@ end Verifier
 #print axioms prepared_answers_count
 #print axioms ClockModel.upperBound_le_honestUpper
 #print axioms ClockModel.honestLower_le_lowerBound
+#print axioms ClockModel.readings_ordered
 #print axioms honestLower_le_referenceRunsLowerBound
 #print axioms speedupRule_pays_honest
 #print axioms deadlineRule_pays_honest
 #print axioms ClockModel.speedup_margin
 #print axioms ClockModel.deadline_margin
 #print axioms Verifier.isCompleteReply_replyFrame
+#print axioms Verifier.runProtocol_compliantReplies
 #print axioms Verifier.honest_archive_tight
 #print axioms Verifier.honest_speedup_archive_paid
 #print axioms Verifier.honest_deadline_archive_paid
