@@ -18,7 +18,7 @@ Modes:
       output bytes out) on batches of distinct cases with a clock that does not count suspend, stores
       `case-<i>.json` and `reference-<i>.bin` in the root-only log directory, and emits `{plan, workerInit}`.
       `workerInit` holds no case payload. `manager_fields_json` holds the plan fields the manager decides
-      (clock identities and clock model).
+      (clock identities, clock model, resource envelope).
 
   --worker <app_dir>
       Runs unprivileged and sandboxed. Imports the candidate, warms up, writes `ready\\n`, waits for the

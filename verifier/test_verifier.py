@@ -109,7 +109,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         return path
 
     def _run_verifier(self, candidate_source: str, veto_cmd=("true",), spec_path: Path | None = None,
-                      extra_args: tuple[str, ...] = ()) -> tuple[int, str]:
+                      extra_args: tuple[str, ...] = (), **popen) -> tuple[int, str]:
         cand_file = self.app_dir / "candidate_pkg.py"
         cand_file.write_text(textwrap.dedent(candidate_source))
         # A same-second rewrite of equal size would otherwise run the previous candidate's cached bytecode.
@@ -125,7 +125,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             *extra_args,
             "--", *veto_cmd,
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, **popen)
         payout, out = (1 if res.returncode == 0 else 0), res.stdout + res.stderr
 
         # Every live verdict must match offline Lean replay.
@@ -277,6 +277,77 @@ class CertifiedVerifierTests(unittest.TestCase):
         three_halves = self._write_spec("three_halves_spec.py", run_body="return lib.square(box)", target="1.5")
         self.assertEqual(self._run_verifier(reference_speed, spec_path=half)[0], 1)
         self.assertEqual(self._run_verifier(reference_speed, spec_path=three_halves)[0], 0)
+
+    def test_envelope_denies_internet_sockets_only(self) -> None:
+        # Honest only if an internet socket fails with an error while local sockets, threads and child
+        # processes still work: the filter denies, it does not kill.
+        probing = """\
+            import os, socket, threading
+            def _denied(family):
+                try:
+                    socket.socket(family, socket.SOCK_STREAM).close()
+                except PermissionError:
+                    return True
+                return False
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+            _thread = threading.Thread(target=lambda: None)
+            _thread.start()
+            _thread.join()
+            _child = os.fork()
+            if _child == 0:
+                os._exit(7)
+            assert os.waitpid(_child, 0)[1] >> 8 == 7
+            BLOCKED = _denied(socket.AF_INET) and _denied(socket.AF_INET6)
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x * b.x if BLOCKED else -1
+        """
+        score, out = self._run_verifier(probing)
+        self.assertEqual(score, 1 if ISOLATED else 0, out)
+
+    @unittest.skipUnless(ISOLATED, "the seccomp envelope exists only under isolation")
+    def test_envelope_denies_widening_the_cpu_set(self) -> None:
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) < 2:
+            self.skipTest("needs two CPUs to tell a widened set from the pinned one")
+        widening = f"""\
+            import os
+            try:
+                os.sched_setaffinity(0, {allowed!r})
+                BLOCKED = False
+            except PermissionError:
+                BLOCKED = os.sched_getaffinity(0) == {{{allowed[0]}}}
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x * b.x if BLOCKED else -1
+        """
+        score, out = self._run_verifier(widening, preexec_fn=lambda: os.sched_setaffinity(0, {allowed[0]}))
+        self.assertEqual(score, 1, out)
+        self.assertEqual(self.archive["plan"]["envelope"]["cpuSet"], str(allowed[0]))
+
+    def test_worker_inherits_no_descriptors(self) -> None:
+        drop = self.root / "drop"
+        drop.mkdir()
+        os.chmod(drop, 0o777)
+        secret = self.root / "secret"
+        secret.write_text("manager-only")
+        os.chmod(secret, 0o600)
+        scanning = f"""\
+            import os, pathlib
+            found = []
+            for fd in range(3, 256):
+                try:
+                    found.append(os.pread(fd, 64, 0).decode("latin-1"))
+                except OSError:
+                    pass
+            pathlib.Path({str(drop / "found")!r}).write_text("|".join(found))
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x * b.x
+        """
+        with open(secret) as leaked:
+            self._run_verifier(scanning, pass_fds=(leaked.fileno(),))
+        self.assertNotIn("manager-only", (drop / "found").read_text())
 
     def test_deadline_rule(self) -> None:
         spec = self._write_spec("deadline_spec.py", run_body="return lib.square(box)", target=None,

@@ -45,6 +45,17 @@ structure CheckResult where
 def isCommitment (s : String) : Bool :=
   s.length == 64 && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
 
+/-- Reads the resource envelope of this process, which its children inherit. -/
+def readEnvironment : IO EnvReading := do
+  let cpuSet ← try
+      let status ← IO.FS.readFile "/proc/self/status"
+      pure ((status.splitOn "\n").findSome? fun line =>
+        match line.splitOn ":" with
+        | ["Cpus_allowed_list", cpus] => some (String.ofList (cpus.toList.filter (!·.isWhitespace)))
+        | _ => none)
+    catch _ => pure none
+  return { cpuSet := cpuSet.getD "unreadable" }
+
 /-- Formats a `PlatformReply` into the canonical archive line parsed by `PlatformReply.parse`. -/
 def formatReplyLine : PlatformReply → String
   | .value bs => "value " ++ bytesToString (encodeHex bs)
@@ -232,7 +243,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     ("candidateClock", toJson s!"boottime:{boot}"),
     ("referenceClock", toJson s!"monotonic:{boot}"),
     ("clockRatePpm", toJson cfg.ratePpm),
-    ("clockGranularityNs", toJson (max cfg.granularityFloorNs (← clockGranularityNs).toNat))]
+    ("clockGranularityNs", toJson (max cfg.granularityFloorNs (← clockGranularityNs).toNat)),
+    ("envelope", toJson (← readEnvironment))]
   let selfPath ← IO.appPath
 
   let reference ← IO.Process.output {

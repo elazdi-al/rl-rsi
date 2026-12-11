@@ -2,8 +2,10 @@
  * Provides:
  *   - candidate clock readings (CLOCK_BOOTTIME, which counts suspend) and the measured granularity of
  *     the candidate and reference clocks
- *   - the isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
- *   - sandboxed subprocess execution (setsid + setgroups([]) + setgid + setuid, verified)
+ *   - the isolation precondition check (Linux, root, root-only log directory, verified privilege drop,
+ *     effective seccomp filter)
+ *   - sandboxed subprocess execution (no inherited descriptors, setsid + setgroups([]) + setgid + setuid,
+ *     no-new-privileges, seccomp envelope)
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
  *   - directory permission locking (chmod 0700)
  *   - non-blocking pipe I/O with deadlines, bounded newline framing, and a bounded reveal to a file
@@ -25,6 +27,93 @@
 #include <time.h>
 #include <unistd.h>
 #include <lean/lean.h>
+
+#ifdef __linux__
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sched.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+
+#if defined(__x86_64__)
+#define SECCOMP_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define SECCOMP_ARCH AUDIT_ARCH_AARCH64
+#else
+#error "the seccomp envelope is written for x86_64 and aarch64"
+#endif
+
+#define FAIL_WITH(err) BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (err))
+#define ALLOW BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+/* With the syscall number in the accumulator: fail the call with `err` if it is `nr`. */
+#define DENY(nr, err) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (nr), 0, 1), FAIL_WITH(err)
+#define LOAD_ARG0 BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]))
+#define NAMESPACE_FLAGS \
+    (CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET)
+
+/* The worker envelope. Every denied call fails with an error; nothing kills the process. Denied:
+ * sockets outside the local family, CPU-affinity changes, clock setting, namespace changes, ptrace,
+ * cross-process memory access, perf events. clone3 and io_uring take their arguments through memory a
+ * filter cannot read (clone3 could carry namespace flags, io_uring can create sockets), so they report
+ * ENOSYS and libc falls back to clone and to ordinary syscalls. */
+static int install_seccomp_filter(void) {
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_ARCH, 1, 0),
+        FAIL_WITH(EPERM),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+#if defined(__x86_64__)
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1), /* x32 ABI numbers */
+        FAIL_WITH(EPERM),
+#endif
+        DENY(__NR_sched_setaffinity, EPERM),
+        DENY(__NR_clock_settime, EPERM),
+        DENY(__NR_settimeofday, EPERM),
+        DENY(__NR_adjtimex, EPERM),
+        DENY(__NR_clock_adjtime, EPERM),
+        DENY(__NR_unshare, EPERM),
+        DENY(__NR_setns, EPERM),
+        DENY(__NR_ptrace, EPERM),
+        DENY(__NR_process_vm_readv, EPERM),
+        DENY(__NR_process_vm_writev, EPERM),
+        DENY(__NR_perf_event_open, EPERM),
+        DENY(__NR_clone3, ENOSYS),
+        DENY(__NR_io_uring_setup, ENOSYS),
+        DENY(__NR_io_uring_enter, ENOSYS),
+        DENY(__NR_io_uring_register, ENOSYS),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4),
+        LOAD_ARG0,
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, NAMESPACE_FLAGS, 0, 1),
+        FAIL_WITH(EPERM),
+        ALLOW,
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socketpair, 0, 3),
+        LOAD_ARG0,
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 1, 0),
+        FAIL_WITH(EPERM),
+        ALLOW,
+    };
+    struct sock_fprog prog = { .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])), .filter = filter };
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return -1;
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0);
+}
+
+/* 0 iff the installed filter denies an internet socket and an affinity change with EPERM and still
+ * allows a local socket. */
+static int seccomp_filter_effective(void) {
+    cpu_set_t cpus;
+    if (sched_getaffinity(0, sizeof(cpus), &cpus) != 0) return -1;
+    if (sched_setaffinity(0, sizeof(cpus), &cpus) != -1 || errno != EPERM) return -1;
+    if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EPERM) return -1;
+    int local = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (local < 0) return -1;
+    close(local);
+    return 0;
+}
+#endif
 
 /* The candidate interval is timed with a clock that counts suspend, so a suspended host can only
  * lengthen it. The reference interval is timed (by the Python driver) with one that does not, so a
@@ -69,11 +158,25 @@ LEAN_EXPORT lean_obj_res ct_clock_granularity_ns(lean_obj_arg world) {
 }
 
 #define EXIT_DROP_FAILED 126
+#define EXIT_SECCOMP_REFUSED 125
+
+/* A child keeps stdin, stdout and stderr only, so no descriptor of the manager (or of whatever launched
+ * the manager) reaches untrusted code. */
+static void close_inherited_fds(void) {
+#if defined(__linux__) && defined(__NR_close_range)
+    if (syscall(__NR_close_range, 3U, ~0U, 0U) == 0) return;
+#endif
+    long max = sysconf(_SC_OPEN_MAX);
+    if (max <= 0 || max > 65536) max = 65536;
+    for (int fd = 3; fd < max; fd++) close(fd);
+}
 
 /* Runs in a forked child before exec. With `strict` every step must succeed and the drop is verified
  * (the uid is `uid` and root cannot be regained); otherwise the child exits. Without `strict` (isolation
- * already recorded as absent) the steps are best effort so development runs still execute. */
+ * already recorded as absent) the steps are best effort so development runs still execute. The CPU set
+ * is inherited from the manager, and the filter denies changing it. */
 static void enter_sandbox(uid_t uid, int strict) {
+    close_inherited_fds();
     setsid();
     if (geteuid() == 0 && uid != 0) {
         if (setgroups(0, NULL) != 0 || setgid((gid_t)uid) != 0 || setuid(uid) != 0) _exit(EXIT_DROP_FAILED);
@@ -82,6 +185,9 @@ static void enter_sandbox(uid_t uid, int strict) {
                    getegid() != (gid_t)uid || setuid(0) == 0)) {
         _exit(EXIT_DROP_FAILED);
     }
+#ifdef __linux__
+    if (install_seccomp_filter() != 0 && strict) _exit(EXIT_SECCOMP_REFUSED);
+#endif
 }
 
 static void reap_uid(uid_t uid) {
@@ -99,8 +205,8 @@ static void reap_uid(uid_t uid) {
 
 /* ct_isolation_check : String -> UInt32 -> IO String
  * "ok" iff this platform can isolate the worker: Linux, root, `logs_dir` owned by root with mode 0700,
- * and a probe child that enters the same sandbox as the worker ends up unprivileged and locked out of
- * `logs_dir`. Any other result names the missing precondition. */
+ * and a probe child that enters the same sandbox as the worker ends up unprivileged, locked out of
+ * `logs_dir`, and under an effective seccomp filter. Any other result names the missing precondition. */
 LEAN_EXPORT lean_obj_res ct_isolation_check(b_lean_obj_arg logs_dir, uint32_t uid, lean_obj_arg world) {
     const char *reason = "ok";
 #ifndef __linux__
@@ -116,12 +222,15 @@ LEAN_EXPORT lean_obj_res ct_isolation_check(b_lean_obj_arg logs_dir, uint32_t ui
         pid_t pid = fork();
         if (pid == 0) {
             enter_sandbox((uid_t)uid, 1);
-            _exit(access(dir, R_OK) == 0 || access(dir, X_OK) == 0 ? 1 : 0);
+            if (access(dir, R_OK) == 0 || access(dir, X_OK) == 0) _exit(1);
+            _exit(seccomp_filter_effective() == 0 ? 0 : 2);
         }
         int status = 0;
         if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) reason = "probe-failed";
         else if (WEXITSTATUS(status) == EXIT_DROP_FAILED) reason = "privilege-drop-failed";
-        else if (WEXITSTATUS(status) != 0) reason = "logs-dir-readable";
+        else if (WEXITSTATUS(status) == EXIT_SECCOMP_REFUSED) reason = "seccomp-refused";
+        else if (WEXITSTATUS(status) == 1) reason = "logs-dir-readable";
+        else if (WEXITSTATUS(status) != 0) reason = "seccomp-ineffective";
     }
 #endif
     return lean_io_result_mk_ok(lean_mk_string(reason));

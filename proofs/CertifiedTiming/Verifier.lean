@@ -33,13 +33,21 @@ structure TestCase where
   referenceEndNs : Nat
   deriving FromJson, ToJson, DecidableEq
 
+/-- Readings of the resource envelope that need no privilege. A field that cannot be read holds
+`"unreadable"`. `cpuSet` is the list of CPUs the manager may run on; the reference process and every
+worker inherit it, and the worker's seccomp filter denies changing it. -/
+structure EnvReading where
+  cpuSet : String
+  deriving FromJson, ToJson, DecidableEq
+
 /-- Full evaluation plan committed in `evaluation-plan.json`.
 * `clockRatePpm` and `clockGranularityNs` are the interval clock model assumed for both clocks: the
   candidate clock (`CLOCK_BOOTTIME`, counts suspend) and the reference clock (`CLOCK_MONOTONIC`,
   does not).
 * `rule` is `"speedup"` (geometric-mean speedup at least `speedupNum / speedupDen`) or `"deadline"`
   (every case within `deadlineNs`).
-* The three timeouts and `maxRevealBytes` bound the worker's ready signal, timed reply and reveal. -/
+* The three timeouts and `maxRevealBytes` bound the worker's ready signal, timed reply and reveal.
+* `envelope` is the resource envelope read before the reference phase. -/
 structure EvaluationPlan where
   schema : String
   runId : String
@@ -60,6 +68,7 @@ structure EvaluationPlan where
   replyTimeoutMs : Nat
   revealTimeoutMs : Nat
   maxRevealBytes : Nat
+  envelope : EnvReading
   cases : List TestCase
   deriving FromJson, ToJson, DecidableEq
 

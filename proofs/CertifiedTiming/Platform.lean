@@ -5,8 +5,12 @@ Minimal trusted OS bindings statically linked into the compiled `timing-verifier
 * Candidate clock readings (`CLOCK_BOOTTIME`, which counts suspend) and the measured granularity of
   the candidate and reference clocks
 * Directory locking (`chmod 0700`) so `/logs/verifier` is inaccessible to `nobody`
-* The isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
-* Sandboxed process execution (`setsid` + `setgroups([])` + `setgid`/`setuid`, verified when `strict`)
+* The isolation precondition check (Linux, root, root-only log directory, verified privilege drop,
+  effective seccomp filter)
+* Sandboxed process execution: no inherited descriptors, `setsid` + `setgroups([])` +
+  `setgid`/`setuid` (verified when `strict`), no-new-privileges, and a seccomp filter that fails,
+  without killing, sockets outside the local family, CPU-affinity changes, clock setting, namespace
+  changes, ptrace, cross-process memory access and perf events
 * Unprivileged process reaping (`kill(-1, SIGKILL)` as `nobody`)
 * Non-blocking pipe I/O with deadlines, bounded newline reply framing, and a bounded reveal to a file
 -/
