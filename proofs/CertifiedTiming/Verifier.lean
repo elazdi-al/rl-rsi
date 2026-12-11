@@ -10,7 +10,8 @@ the compiled native `timing-verifier run` task manager:
 * `evaluation-plan.json` (`EvaluationPlan`) — committed before candidate timing.
 * `run-archive.json` (`RunArchive`) — records the plan, the isolation precondition result, per-case
   protocol transcripts, the reference runs timed after the trials, the trusted checker's verdict per
-  case, and the boolean veto verdict from the unprivileged correctness test suite.
+  case, the resource envelope read at every phase boundary, and the boolean veto verdict from the
+  unprivileged correctness test suite.
 * `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
 * `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
@@ -36,11 +37,27 @@ structure TestCase where
   deriving FromJson, ToJson, DecidableEq
 
 /-- Readings of the resource envelope that need no privilege. A field that cannot be read holds
-`"unreadable"`. `cpuSet` is the list of CPUs the manager may run on; the reference process and every
-worker inherit it, and the worker's seccomp filter denies changing it. -/
+`"unreadable"`.
+* `cpuSet` is the list of CPUs the manager may run on. The reference process and every worker
+  inherit it, and the worker's seccomp filter denies changing it.
+* `cgroupCpuMax` and `cgroupMemoryMax` are the cgroup CPU quota and memory limit.
+* `cpuFrequency` is the governor and frequency limits of every cpufreq policy, and the boost switch.
+* `gpu` is the power limit and maximum clocks of every NVIDIA GPU. -/
 structure EnvReading where
   cpuSet : String
+  cgroupCpuMax : String
+  cgroupMemoryMax : String
+  cpuFrequency : String
+  gpu : String
   deriving FromJson, ToJson, DecidableEq
+
+def EnvReading.fields (e : EnvReading) : List String :=
+  [e.cpuSet, e.cgroupCpuMax, e.cgroupMemoryMax, e.cpuFrequency, e.gpu]
+
+/-- Two readings agree iff every field readable in both holds the same value. An unreadable field
+carries no information and does not veto. -/
+def EnvReading.agrees (a b : EnvReading) : Bool :=
+  (a.fields.zip b.fields).all fun (x, y) => x == y || x == "unreadable" || y == "unreadable"
 
 /-- Full evaluation plan committed in `evaluation-plan.json`.
 * `clockRatePpm` and `clockGranularityNs` are the interval clock model assumed for both clocks: the
@@ -89,12 +106,16 @@ structure Verdict where
 
 /-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
 platform met the isolation preconditions; any other value names the missing one. `postReference`
-holds, per case in plan order, the reference runs timed after the candidate trials. -/
+holds, per case in plan order, the reference runs timed after the candidate trials. `environment`
+holds the envelope read after the reference phase, after the candidate trials and after the
+post-pass; with `plan.envelope`, read before the reference phase, that is one reading before and
+one after each phase. -/
 structure RunArchive where
   plan : EvaluationPlan
   isolation : String
   trialEvents : List (List String)
   postReference : List (List ReferenceRun)
+  environment : List EnvReading
   verdicts : List Verdict
   vetoTestsPassed : Bool
   deriving FromJson, ToJson
@@ -160,13 +181,20 @@ def RunArchive.toBundle (a : RunArchive) (p : EvaluationPlan) : EvaluationBundle
 def RunArchive.timingPayout (a : RunArchive) (p : EvaluationPlan) : Nat :=
   payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p)
 
+/-- The hardware-constraint check: the archive holds its three envelope readings and they agree
+pairwise with each other and with the plan's. -/
+def RunArchive.environmentStable (a : RunArchive) (p : EvaluationPlan) : Bool :=
+  let readings := p.envelope :: a.environment
+  a.environment.length == 3 && readings.all fun x => readings.all x.agrees
+
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
 platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
-rule, case inputs are distinct, and every case has a reference run timed after the trials. -/
+rule, case inputs are distinct, every case has a reference run timed after the trials, and the
+resource envelope did not change. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
     (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
-    a.postReference.length = p.cases.length ∧ [] ∉ a.postReference)
+    a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) && a.environmentStable p
 
 /-- Decides the final reward (`0` or `1`): the plan's certified rule, vetoed unless the archive is
 `admissible`. -/
@@ -186,11 +214,17 @@ theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
       withVeto 0 (payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p))
         (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
           (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
-          a.postReference.length = p.cases.length ∧ [] ∉ a.postReference)) := rfl
+          a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) &&
+          a.environmentStable p) := rfl
 
 /-- **Fail closed:** an archive recorded without isolation pays 0, whatever else it contains. -/
 theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolation ≠ "ok") :
     verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, h]
+
+/-- A recorded change of the resource envelope pays 0, whatever else the archive contains. -/
+theorem changed_environment_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (h : a.environmentStable p = false) : verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
 
 /-- If the timing check earns 0, passing correctness tests can never raise the final payout. -/
@@ -234,6 +268,24 @@ theorem verifyRun_sound (p : EvaluationPlan) (a : RunArchive)
   · exact timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs
   · exact Nat.zero_le _
 
+/-- **Soundness inside the recorded envelope.** The environment record enters the payout through the
+hardware-constraint veto (`withHardwareConstraint_sound`): if agreement of the recorded readings
+implies the envelope really was `unchanged`, `verifyRun` pays at most the reward earned in an
+unchanged envelope, and 0 otherwise. -/
+theorem verifyRun_sound_in_envelope (p : EvaluationPlan) (a : RunArchive)
+    (states : List ExecutionState) (refs : List ReferenceExecution) (unchanged : Bool)
+    (hEnv : a.environmentStable p = true → unchanged = true)
+    (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+      (p.toManifest a.postReference).cases refs)
+    (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) (p.toManifest a.postReference)
+      (a.toBundle p) states) :
+    verifyRun p a ≤
+      withVeto 0 (earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states)
+        unchanged :=
+  withHardwareConstraint_sound (a.admissible p) unchanged
+    (fun h => hEnv (Bool.and_eq_true_iff.1 h).2)
+    (timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs)
+
 /-- **Deadline rule, end to end:** a paid deadline archive needs no reference clock assumption.
 Every case was answered correctly within `deadlineNs` true ticks of its disclosure. -/
 theorem deadline_archive_sound (p : EvaluationPlan) (a : RunArchive) (states : List ExecutionState)
@@ -274,7 +326,9 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 
 #print axioms verifyRun_uses_veto
 #print axioms unisolated_pays_zero
+#print axioms changed_environment_pays_zero
 #print axioms failed_timing_pays_zero
+#print axioms verifyRun_sound_in_envelope
 #print axioms post_pass_only_lowers
 #print axioms verifyRun_sound
 #print axioms deadline_archive_sound

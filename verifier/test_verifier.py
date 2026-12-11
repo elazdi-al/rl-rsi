@@ -218,6 +218,13 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(self._run_verifier(noisy.format(noise="1e-3"), spec_path=tolerant)[0], 0)
         self.assertEqual(self._run_verifier(noisy.format(noise="1e-9"))[0], 0)
 
+    def _replay(self, **edits) -> int:
+        """The offline verdict on the last archive with the given fields replaced."""
+        edited = self.root / "edited-archive.json"
+        edited.write_text(json.dumps({**self.archive, **edits}))
+        return int(subprocess.check_output(
+            [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)], text=True))
+
     def _verdicts(self) -> list[tuple[str, bool]]:
         return [(v["reveal"], v["accept"]) for v in self.archive["verdicts"]]
 
@@ -426,16 +433,44 @@ class CertifiedVerifierTests(unittest.TestCase):
         for pre, post in zip(before, after):
             self.assertGreater(min(map(span, pre)), 3 * span(post[0]))
 
-        def replay(post_reference: list) -> int:
-            edited = self.root / "edited-archive.json"
-            edited.write_text(json.dumps({**self.archive, "postReference": post_reference}))
-            return int(subprocess.check_output(
-                [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)], text=True))
-
         # Without the faster runs after the trials the same archive would have paid.
-        self.assertEqual(replay([runs[:1] for runs in before]), 1 if ISOLATED else 0)
-        self.assertEqual(replay([]), 0)
-        self.assertEqual(replay([[], []]), 0)
+        self.assertEqual(self._replay(postReference=[runs[:1] for runs in before]), 1 if ISOLATED else 0)
+        self.assertEqual(self._replay(postReference=[]), 0)
+        self.assertEqual(self._replay(postReference=[[], []]), 0)
+
+    def test_environment_recorded_and_change_withholds_payout(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE)
+        self.assertEqual(score, 1, out)
+        envelope = self.archive["plan"]["envelope"]
+        self.assertEqual(sorted(envelope), ["cgroupCpuMax", "cgroupMemoryMax", "cpuFrequency", "cpuSet", "gpu"])
+        self.assertEqual(self.archive["environment"], [envelope] * 3, out)
+        if sys.platform == "linux":
+            self.assertNotEqual(envelope["cpuSet"], "unreadable")
+
+        paid = 1 if ISOLATED else 0
+        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "changed"}, envelope]), 0)
+        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "unreadable"}, envelope]), paid)
+        self.assertEqual(self._replay(environment=[envelope] * 2), 0)
+
+    @unittest.skipUnless(ISOLATED, "changing another process's CPU set needs Linux and root")
+    def test_cpu_set_change_during_trials_withholds_payout(self) -> None:
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) < 2:
+            self.skipTest("needs two CPUs to change the set")
+        pid_file = self.root / "manager.pid"
+        narrowing = subprocess.Popen([sys.executable, "-c", (
+            "import os, time; time.sleep(1.2); "
+            f"os.sched_setaffinity(int(open({str(pid_file)!r}).read()), {{{allowed[0]}}})"
+        )])
+        score, out = self._run_verifier("import time; time.sleep(1.0)\n" + HONEST_CANDIDATE,
+                                        preexec_fn=lambda: pid_file.write_text(str(os.getpid())))
+        self.assertEqual(narrowing.wait(), 0)
+        self.assertEqual(score, 0, out)
+        self.assertIn("Environment:          changed during the run", out)
+        self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
+        envelope = self.archive["plan"]["envelope"]
+        self.assertNotEqual(self.archive["environment"][-1]["cpuSet"], envelope["cpuSet"])
+        self.assertEqual(self._replay(environment=[envelope] * 3), 1)
 
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))

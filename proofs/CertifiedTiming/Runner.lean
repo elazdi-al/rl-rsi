@@ -8,7 +8,8 @@ import Lean.Data.Json
 Executes the certified timing workflow directly from compiled Lean -> C -> native machine code:
 
 1. **Preconditions.** Lock the log directory and decide whether the platform isolates the worker.
-   Without isolation the run continues for development and the archive pays 0.
+   Without isolation the run continues for development and the archive pays 0. The resource
+   envelope is read here and again after every phase; a recorded change withholds the payout.
 2. **Reference phase.** The trusted driver times the reference before any candidate code is
    imported and stores each case payload and reference output in the root-only log directory.
    After the candidate phase it times the reference once more per case. The certified reference
@@ -47,16 +48,68 @@ structure CheckResult where
 def isCommitment (s : String) : Bool :=
   s.length == 64 && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
 
-/-- Reads the resource envelope of this process, which its children inherit. -/
+private def words (s : String) : List String :=
+  ((String.ofList (s.toList.map fun c => if c.isWhitespace then ' ' else c)).splitOn " ").filter (· ≠ "")
+
+private def readWords (path : System.FilePath) : IO (Option (List String)) := do
+  try return some (words (← IO.FS.readFile path)) catch _ => return none
+
+/-- The contents of the first group of files that is readable in full. -/
+private def firstReadable (groups : List (List String)) : IO String := do
+  for group in groups do
+    let values ← group.mapM fun path => readWords (System.FilePath.mk path)
+    if values.all Option.isSome then
+      return " ".intercalate (values.filterMap id).flatten
+  return "unreadable"
+
+private def readCpuFrequency : IO String := do
+  let root : System.FilePath := "/sys/devices/system/cpu"
+  let mut parts : Array String := #[]
+  let policies ← try (root / "cpufreq").readDir catch _ => pure #[]
+  for policy in policies.qsort (·.fileName < ·.fileName) do
+    if policy.fileName.startsWith "policy" then
+      let limits ← ["scaling_governor", "scaling_min_freq", "scaling_max_freq"].mapM fun (file : String) =>
+        return " ".intercalate ((← readWords (policy.path / file)).getD ["unreadable"])
+      parts := parts.push s!"{policy.fileName}={"/".intercalate limits}"
+  for (name, path) in [("boost", root / "cpufreq" / "boost"), ("no_turbo", root / "intel_pstate" / "no_turbo")] do
+    if let some value ← readWords path then
+      parts := parts.push s!"{name}={" ".intercalate value}"
+  return if parts.isEmpty then "unreadable" else " ".intercalate parts.toList
+
+private def readGpu : IO String := do
+  try
+    let out ← IO.Process.output {
+      cmd := "/usr/bin/nvidia-smi"
+      args := #["--query-gpu=index,power.limit,enforced.power.limit,clocks.max.graphics,clocks.max.memory",
+        "--format=csv,noheader"]
+    }
+    return if out.exitCode == 0 && !(words out.stdout).isEmpty then " ".intercalate (words out.stdout)
+      else "unreadable"
+  catch _ => return "unreadable"
+
+/-- Reads the resource envelope of this process, which its children inherit. Every source is
+readable without extra privilege where the platform exposes it. -/
 def readEnvironment : IO EnvReading := do
-  let cpuSet ← try
-      let status ← IO.FS.readFile "/proc/self/status"
-      pure ((status.splitOn "\n").findSome? fun line =>
-        match line.splitOn ":" with
-        | ["Cpus_allowed_list", cpus] => some (String.ofList (cpus.toList.filter (!·.isWhitespace)))
-        | _ => none)
-    catch _ => pure none
-  return { cpuSet := cpuSet.getD "unreadable" }
+  let status := (← readWords "/proc/self/status").getD []
+  let cpuSet := match status.dropWhile (· ≠ "Cpus_allowed_list:") with
+    | _ :: cpus :: _ => cpus
+    | _ => "unreadable"
+  -- cgroup v2 at this process's own cgroup, then at the mount root, then cgroup v1.
+  let own := ((← readWords "/proc/self/cgroup").getD []).findSome? fun line =>
+    match line.splitOn "::" with
+    | ["0", path] => some path
+    | _ => none
+  let v2 (file : String) := (own.toList.map fun path => [s!"/sys/fs/cgroup{path}/{file}"]) ++
+    [[s!"/sys/fs/cgroup/{file}"]]
+  return {
+    cpuSet
+    cgroupCpuMax := ← firstReadable (v2 "cpu.max" ++
+      [["/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"]])
+    cgroupMemoryMax := ← firstReadable (v2 "memory.max" ++
+      [["/sys/fs/cgroup/memory/memory.limit_in_bytes"]])
+    cpuFrequency := ← readCpuFrequency
+    gpu := ← readGpu
+  }
 
 /-- Formats a `PlatformReply` into the canonical archive line parsed by `PlatformReply.parse`. -/
 def formatReplyLine : PlatformReply → String
@@ -194,7 +247,7 @@ isolation the score is printed as uncertified: `uncertified` is what the same ar
 the platform isolated the worker, shown for development only. -/
 def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
     (post : List (List ReferenceRun)) (verdicts : List Verdict) (isolation : String)
-    (reward uncertified : Nat) : IO Unit := do
+    (environmentStable : Bool) (reward uncertified : Nat) : IO Unit := do
   IO.println "\n=== Certified Timing Report ==="
   let mut logSum : Float := 0.0
   let mut measured : Nat := 0
@@ -229,6 +282,8 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
     else if plan.speedupDen == 1 then s!"{plan.speedupNum}x"
     else s!"{plan.speedupNum}/{plan.speedupDen}x"
   IO.println s!"  Threshold:            {threshold}"
+  if !environmentStable then
+    IO.println "  Environment:          changed during the run (payout withheld)"
   if isolation == "ok" then
     let verdict := if reward == 1 then "PASS" else "FAIL"
     IO.println s!"  Result:               {verdict} (Lean payout {reward})"
@@ -276,6 +331,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     return 1
   let plan := stage.plan
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
+  let afterReference ← readEnvironment
 
   let mut trialEvents : List (List String) := []
   let mut pending : List Verdict := []
@@ -286,7 +342,9 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     pending := pending ++ [verdict]
     index := index + 1
 
+  let afterTrials ← readEnvironment
   let postReference ← runPostPass cfg plan
+  let afterPostPass ← readEnvironment
   let verdicts ← runChecker cfg pending
 
   let vetoPassed ←
@@ -299,12 +357,13 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
 
   let archive : RunArchive := {
     plan, isolation, trialEvents, postReference, verdicts
+    environment := [afterReference, afterTrials, afterPostPass]
     vetoTestsPassed := vetoPassed
   }
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "run-archive.json") (toJson archive).compress
 
   let reward := verifyRun plan archive
-  printReport plan trialEvents postReference verdicts isolation reward (verifyRun plan { archive with isolation := "ok" })
+  printReport plan trialEvents postReference verdicts isolation (archive.environmentStable plan) reward (verifyRun plan { archive with isolation := "ok" })
   return if reward == 1 then 0 else 1
 
 end CertifiedTiming.Runner
