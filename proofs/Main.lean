@@ -12,6 +12,9 @@ private def parseRunArgs (args : List String) (cfg : RunConfig) : Option RunConf
   | "--logs-dir" :: v :: rest => parseRunArgs rest { cfg with logsDir := v }
   | "--app-dir" :: v :: rest => parseRunArgs rest { cfg with appDir := v }
   | "--driver" :: v :: rest => parseRunArgs rest { cfg with driverPath := v }
+  | "--rate-ppm" :: v :: rest => v.toNat?.bind fun n => parseRunArgs rest { cfg with ratePpm := n }
+  | "--granularity-floor-ns" :: v :: rest =>
+    v.toNat?.bind fun n => parseRunArgs rest { cfg with granularityFloorNs := n }
   | other => some { cfg with vetoCmd := other.toArray }
 
 /-- CLI entry point for the compiled native Lean timing verifier.

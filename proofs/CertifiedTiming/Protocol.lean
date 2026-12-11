@@ -11,10 +11,12 @@ single test case (Section 3, Workflow condition 3 of the paper).
   arbitrary diagnostics (such as self-reported timings), without affecting the manager's log.
 * `actualResult` reads the true candidate duration
   `t_cand = τ(complete reply received) - τ(case disclosed)` from the execution state.
-* `checkTrial` reads only the manager's recorded events and charges the upper bound
-  `U = (r₁ - r₀) + 2ε_cand`.
+* `ClockModel` is the interval clock model (assumption A2): a rate bound `ρ` in parts per million
+  and a granularity `g`. A measured difference `Δ̂` of two readings certifies the true duration
+  between `L = ⌊(Δ̂ - 2g) / (1 + ρ)⌋` and `U = ⌈(Δ̂ + 2g) / (1 - ρ)⌉`.
+* `checkTrial` reads only the manager's recorded events and charges the upper bound `U`.
 * `candidate_upper_bound_sound` proves that for any reachable execution satisfying
-  `ClockErrorBounded`, an accepted trial matches the true input, reply, and correctness and
+  `ClockIntervalBounded`, an accepted trial matches the true input, reply, and correctness and
   satisfies `t_cand ≤ U`.
 -/
 
@@ -35,12 +37,69 @@ structure Task where
   isCorrect : Bytes → Bytes → Bool
   referenceValid : Bytes → Bytes → Bool
 
-/-- Evaluation policy fixed by the task manager. Times are in clock ticks;
-`clockErrorBound` is the maximum per-reading clock error `ε`. -/
+/-! ## Clock Model (Assumption A2) -/
+
+/-- Parts per million: the denominator of the clock rate bound. -/
+def ppm : Nat := 1000000
+
+/-- Interval clock model. `ratePpm` bounds the relative rate error `ρ` in parts per million and
+`granularity` is the granularity `g` of one reading, in clock ticks. -/
+structure ClockModel where
+  ratePpm : Nat
+  granularity : Nat
+  deriving DecidableEq, Repr
+
+/-- **Assumption A2** for two readings `r₀`, `r₁` of one clock taken at true instants `t₀`, `t₁`:
+`|(r₁ - r₀) - (t₁ - t₀)| ≤ ρ·(t₁ - t₀) + 2g`, with both sides scaled by `ppm` to stay in `Nat`. -/
+def ClockModel.Holds (c : ClockModel) (t₀ r₀ t₁ r₁ : Nat) : Prop :=
+  ppm * (r₁ - r₀) ≤ (ppm + c.ratePpm) * (t₁ - t₀) + ppm * (2 * c.granularity) ∧
+  (ppm - c.ratePpm) * (t₁ - t₀) ≤ ppm * (r₁ - r₀) + ppm * (2 * c.granularity)
+
+/-- Certified upper bound on a true duration from a measured difference of two readings:
+`U = ⌈(Δ̂ + 2g) / (1 - ρ)⌉`. Meaningful only when `ratePpm < ppm`, which `checkTrial` enforces. -/
+def ClockModel.upperBound (c : ClockModel) (measured : Nat) : Nat :=
+  (ppm * (measured + 2 * c.granularity) + (ppm - c.ratePpm - 1)) / (ppm - c.ratePpm)
+
+/-- Certified lower bound on a true duration from a measured difference of two readings:
+`L = max(0, ⌊(Δ̂ - 2g) / (1 + ρ)⌋)`. -/
+def ClockModel.lowerBound (c : ClockModel) (measured : Nat) : Nat :=
+  ppm * (measured - 2 * c.granularity) / (ppm + c.ratePpm)
+
+theorem ClockModel.upperBound_sound {c : ClockModel} {t₀ r₀ t₁ r₁ : Nat}
+    (hRate : c.ratePpm < ppm) (h : c.Holds t₀ r₀ t₁ r₁) : t₁ - t₀ ≤ c.upperBound (r₁ - r₀) := by
+  have h₂ := h.2
+  unfold ClockModel.upperBound
+  rw [Nat.le_div_iff_mul_le (by omega), Nat.mul_add, Nat.mul_comm]
+  omega
+
+theorem ClockModel.lowerBound_sound {c : ClockModel} {t₀ r₀ t₁ r₁ : Nat}
+    (h : c.Holds t₀ r₀ t₁ r₁) : c.lowerBound (r₁ - r₀) ≤ t₁ - t₀ := by
+  have h₁ := h.1
+  apply Nat.div_le_of_le_mul
+  rw [Nat.mul_sub]
+  omega
+
+/-- The per-reading error model (each reading within `ε` of its true instant) is the instance
+`ρ = 0`, `g = ε` of the interval model. -/
+theorem ClockModel.holds_of_reading_errors {ε t₀ r₀ t₁ r₁ : Nat}
+    (h₀ : r₀ ≤ t₀ + ε ∧ t₀ ≤ r₀ + ε) (h₁ : r₁ ≤ t₁ + ε ∧ t₁ ≤ r₁ + ε) :
+    (ClockModel.mk 0 ε).Holds t₀ r₀ t₁ r₁ := by
+  simp only [ClockModel.Holds, ppm]
+  omega
+
+/-- With `ρ = 0` the bounds are the per-reading ones: `U = Δ̂ + 2ε` and `L = Δ̂ - 2ε`. -/
+theorem ClockModel.bounds_at_zero_rate (ε measured : Nat) :
+    (ClockModel.mk 0 ε).upperBound measured = measured + 2 * ε ∧
+    (ClockModel.mk 0 ε).lowerBound measured = measured - 2 * ε := by
+  simp only [ClockModel.upperBound, ClockModel.lowerBound, ppm]
+  omega
+
+/-- Evaluation policy fixed by the task manager. Times are in clock ticks; `clock` is the model
+assumed for the candidate clock. -/
 structure TimingPolicy where
   taskId : Bytes
   deadline : Nat
-  clockErrorBound : Nat
+  clock : ClockModel
   deriving DecidableEq, Repr
 
 /-- Per-case binding committed after the candidate submission is fixed. -/
@@ -182,11 +241,22 @@ inductive Reachable (T : Task) : ExecutionState → Prop
   | init (t₀ : Nat) : Reachable T { now := t₀ }
   | step {s s' : ExecutionState} : Reachable T s → Transition T s s' → Reachable T s'
 
-/-- Clock accuracy assumption: every start or stop reading recorded on `clockId` lies within
+/-- Per-reading clock accuracy: every start or stop reading recorded on `clockId` lies within
 `ε` ticks of the true instant at which it was taken (`|r - t| ≤ ε`). -/
 def ClockErrorBounded (clockId : Bytes) (ε : Nat) (s : ExecutionState) : Prop :=
   ∀ t r, (t, Event.startClock clockId r) ∈ s.timedLog ∨ (t, Event.stopClock clockId r) ∈ s.timedLog →
     r ≤ t + ε ∧ t ≤ r + ε
+
+/-- **Clock assumption A2 on a trial:** every start reading and stop reading recorded on `clockId`
+satisfy the interval model `c`. -/
+def ClockIntervalBounded (clockId : Bytes) (c : ClockModel) (s : ExecutionState) : Prop :=
+  ∀ t₀ r₀ t₁ r₁, (t₀, Event.startClock clockId r₀) ∈ s.timedLog →
+    (t₁, Event.stopClock clockId r₁) ∈ s.timedLog → c.Holds t₀ r₀ t₁ r₁
+
+/-- The interval hypothesis generalizes the per-reading one. -/
+theorem ClockErrorBounded.interval {clockId : Bytes} {ε : Nat} {s : ExecutionState}
+    (h : ClockErrorBounded clockId ε s) : ClockIntervalBounded clockId ⟨0, ε⟩ s :=
+  fun t₀ r₀ t₁ r₁ h₀ h₁ => ClockModel.holds_of_reading_errors (h t₀ r₀ (.inl h₀)) (h t₁ r₁ (.inr h₁))
 
 theorem performCommand_timedLog (T : Task) (s : ExecutionState) (r : PlatformReply) :
     (s.performCommand T r).timedLog = s.timedLog ++ [(s.now, recordReply T s.events r)] := by
@@ -233,7 +303,7 @@ theorem runProtocol_reachable (T : Task) (t₀ : Nat) (rs : List PlatformReply) 
 /-! ## Single-Trial Checker and Candidate Upper Bound (`U_i`) -/
 
 /-- Outcome of one candidate case: disclosed input, delivered reply, correctness, and duration.
-For a checked trial, `duration` is the certified upper bound `U_i = (r₁ - r₀) + 2ε`.
+For a checked trial, `duration` is the certified upper bound `U_i = ⌈(r₁ - r₀ + 2g) / (1 - ρ)⌉`.
 For an ideal execution, `duration` is the actual duration `t_cand(i) = τ(reply) - τ(disclose)`. -/
 structure CandidateResult where
   input : Bytes
@@ -243,15 +313,15 @@ structure CandidateResult where
   deriving DecidableEq, Repr
 
 /-- Checks a single trial's recorded events against its policy and binding.
-Returns the certified upper bound `U_i = (r₁ - r₀) + 2ε`, rejecting reversed readings before
-subtraction. -/
+Returns the certified upper bound `U_i = ⌈(r₁ - r₀ + 2g) / (1 - ρ)⌉`, rejecting reversed readings
+before subtraction and a rate bound of 100% or more. -/
 def checkTrial (T : Task) (π : TimingPolicy) (b : TrialBinding) :
     List Event → Option CandidateResult
   | [.issue n, .bind artifact, .ready, .startClock clk₀ r₀, .disclose x,
       .receive y, .stopClock clk₁ r₁, .seal true] =>
     if n = b.nonce ∧ artifact = b.candidateArtifact ∧ clk₀ = b.clockId ∧ clk₁ = b.clockId ∧
-        x = T.generateInput n ∧ r₀ ≤ r₁ ∧ isCompleteReply y then
-      some ⟨x, y, T.isCorrect x y, r₁ - r₀ + 2 * π.clockErrorBound⟩
+        x = T.generateInput n ∧ r₀ ≤ r₁ ∧ isCompleteReply y ∧ π.clock.ratePpm < ppm then
+      some ⟨x, y, T.isCorrect x y, π.clock.upperBound (r₁ - r₀)⟩
     else none
   | _ => none
 
@@ -404,7 +474,7 @@ theorem accepted_trial_matches_execution {T : Task} {π : TimingPolicy} {b : Tri
       isCompleteReply res.reply = true ∧
       t₃ ≤ t₄ ∧ t₅ ≤ t₆ ∧ res.input = T.generateInput b.nonce ∧
       res.correct = T.isCorrect res.input res.reply ∧
-      r₀ ≤ r₁ ∧ res.duration = r₁ - r₀ + 2 * π.clockErrorBound := by
+      r₀ ≤ r₁ ∧ res.duration = π.clock.upperBound (r₁ - r₀) ∧ π.clock.ratePpm < ppm := by
   have hi := reachable_inv hr
   unfold ExecutionState.events at hc
   match hl : s.timedLog, hc with
@@ -413,29 +483,28 @@ theorem accepted_trial_matches_execution {T : Task} {π : TimingPolicy} {b : Tri
     simp only [List.map_cons, List.map_nil, checkTrial] at hc
     split at hc
     · rename_i h
-      obtain ⟨rfl, rfl, rfl, rfl, rfl, h, hf⟩ := h
+      obtain ⟨rfl, rfl, rfl, rfl, rfl, h, hf, hrate⟩ := h
       cases hc
       have hs := hi.timestampsMonotone
       simp only [hl, List.map_cons, List.map_nil, List.pairwise_cons, List.mem_cons,
         List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hs
       exact ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, t₇, r₀, r₁, rfl,
         hi.disclosedMatches t₄ _ (by simp [hl]), hi.deliveredMatches t₅ _ (by simp [hl]),
-        hf, hs.2.2.2.1.1, hs.2.2.2.2.2.1.1, rfl, rfl, h, rfl⟩
+        hf, hs.2.2.2.1.1, hs.2.2.2.2.2.1.1, rfl, rfl, h, rfl, hrate⟩
     · cases hc
 
 /-- **Candidate upper bound (Paper Section 3, Theorem):**
-For an accepted trial under `ClockErrorBounded`, the certified duration
-`U_i = (r₁ - r₀) + 2ε_cand` upper-bounds the actual duration `t_cand(i) = t_delivered - t_disclosed`,
-with identical input, reply, and correctness. -/
+For an accepted trial under the interval clock model (`ClockIntervalBounded`), the certified
+duration `U_i = ⌈(r₁ - r₀ + 2g) / (1 - ρ)⌉` upper-bounds the actual duration
+`t_cand(i) = t_delivered - t_disclosed`, with identical input, reply, and correctness. -/
 theorem candidate_upper_bound_sound {T : Task} {π : TimingPolicy} {b : TrialBinding}
     {s : ExecutionState} {certified : CandidateResult}
     (hr : Reachable T s) (hc : checkTrial T π b s.events = some certified)
-    (hclock : ClockErrorBounded b.clockId π.clockErrorBound s) :
+    (hclock : ClockIntervalBounded b.clockId π.clock s) :
     ∃ actual, actualResult T s = some actual ∧ certified.UpperBounds actual := by
-  obtain ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, t₇, r₀, r₁, hl, hd, hv, -, h34, h56, -, hcor, hr01, hdur⟩ :=
+  obtain ⟨t₀, t₁, t₂, t₃, t₄, t₅, t₆, t₇, r₀, r₁, hl, hd, hv, -, h34, h56, -, hcor, -, hdur, hrate⟩ :=
     accepted_trial_matches_execution hr hc
-  have c₀ := hclock t₃ r₀ (.inl (by simp [hl]))
-  have c₁ := hclock t₆ r₁ (.inr (by simp [hl]))
+  have hU := ClockModel.upperBound_sound hrate (hclock t₃ r₀ t₆ r₁ (by simp [hl]) (by simp [hl]))
   refine ⟨⟨certified.input, certified.reply, T.isCorrect certified.input certified.reply, t₅ - t₄⟩,
     by simp [actualResult, hd, hv], rfl, rfl, hcor, ?_⟩
   simp only [hdur]
@@ -468,7 +537,7 @@ theorem checkEachTrial_upper_bounds {T : Task} {π : TimingPolicy} :
     ∀ {bs : List TrialBinding} {ss : List ExecutionState} {certified : List CandidateResult},
       (∀ s ∈ ss, Reachable T s) →
       checkEachTrial T π bs (ss.map ExecutionState.events) = some certified →
-      Pointwise (fun b s => ClockErrorBounded b.clockId π.clockErrorBound s) bs ss →
+      Pointwise (fun b s => ClockIntervalBounded b.clockId π.clock s) bs ss →
       ∃ actuals, ss.mapM (actualResult T) = some actuals ∧
         Pointwise CandidateResult.UpperBounds certified actuals
   | [], [], certified, _, hc, _ => by cases hc; exact ⟨[], rfl, .nil⟩
@@ -606,6 +675,11 @@ def driveProtocolIO (T : Task) : IO ProtocolTranscript := do
     replies := replies ++ [PlatformReply.parse (stripped.splitOn 32)]
   return ⟨replies⟩
 
+#print axioms ClockModel.upperBound_sound
+#print axioms ClockModel.lowerBound_sound
+#print axioms ClockModel.holds_of_reading_errors
+#print axioms ClockModel.bounds_at_zero_rate
+#print axioms ClockErrorBounded.interval
 #print axioms recordReply_requires_completion
 #print axioms runProtocol_reachable
 #print axioms workerAction_preserves_manager_record

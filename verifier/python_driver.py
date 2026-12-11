@@ -11,10 +11,12 @@ two optional correctness hooks:
 candidate bytes with a safe decoder (no pickle, no eval).
 
 Modes:
-  --reference <spec.py> <app_dir> <logs_dir> <clock_id> <verifier_bin>
+  --reference <spec.py> <app_dir> <logs_dir> <verifier_bin> <manager_fields_json>
       Runs before any candidate code is imported. Times the reference region (payload bytes in, encoded
-      output bytes out) on batches of distinct cases, stores `case-<i>.json` and `reference-<i>.bin` in the
-      root-only log directory, and emits `{plan, workerInit}`. `workerInit` holds no case payload.
+      output bytes out) on batches of distinct cases with a clock that does not count suspend, stores
+      `case-<i>.json` and `reference-<i>.bin` in the root-only log directory, and emits `{plan, workerInit}`.
+      `workerInit` holds no case payload. `manager_fields_json` holds the plan fields the manager decides
+      (clock identities and clock model).
 
   --worker <app_dir>
       Runs unprivileged and sandboxed. Imports the candidate, warms up, writes `ready\\n`, waits for the
@@ -39,12 +41,7 @@ import types
 from fractions import Fraction
 from pathlib import Path
 
-CLOCK_ERROR_BOUND_NS = 1000
-
-
-def read_clock_ns() -> int:
-    clk = getattr(time, "CLOCK_BOOTTIME", getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC))
-    return time.clock_gettime_ns(clk)
+REFERENCE_CLOCK = getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC)  # neither counts suspend
 
 
 def sha256_hex(data: bytes) -> str:
@@ -100,7 +97,7 @@ def hash_candidate_artifact(app_dir: Path, module_name: str) -> str:
     return h.hexdigest()
 
 
-def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, clock_id: str, verifier_bin: str) -> None:
+def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, verifier_bin: str, manager_fields: str) -> None:
     out = claim_stdout()
     os.umask(0o077)
     app_dir, logs_dir = Path(app_dir_str), Path(logs_dir_str)
@@ -134,9 +131,9 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, clock_id:
             gc.collect()
             gc.disable()
             try:
-                t0 = read_clock_ns()
+                t0 = time.clock_gettime_ns(REFERENCE_CLOCK)
                 frame = run_region(spec, ref_lib, payload)
-                t1 = read_clock_ns()
+                t1 = time.clock_gettime_ns(REFERENCE_CLOCK)
             finally:
                 gc.enable()
             if t1 - t0 < end_ns - start_ns:
@@ -163,11 +160,9 @@ def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, clock_id:
         consumer="harbor-verifier",
         candidateArtifact=artifact,
         referenceVersion=f"{spec.REFERENCE_MODULE} {getattr(ref_lib, '__version__', '')}".strip(),
-        candidateClock=clock_id,
-        referenceClock=clock_id,
+        **json.loads(manager_fields),
         managerDigest=sha256_hex(Path(__file__).read_bytes() + spec_source.encode()),
         verifierDigest=sha256_hex(Path(verifier_bin).read_bytes()),
-        clockErrorBound=CLOCK_ERROR_BOUND_NS,
         speedupTarget=target.numerator,
         batchSize=target.denominator,
         revealTimeoutMs=int(getattr(spec, "REVEAL_TIMEOUT_MS", 60_000)),

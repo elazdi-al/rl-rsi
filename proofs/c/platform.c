@@ -1,6 +1,7 @@
 /* Minimal POSIX platform shim statically linked into the Lean `timing-verifier` native binary.
  * Provides:
- *   - monotonic boot-time clock readings (CLOCK_BOOTTIME on Linux, CLOCK_UPTIME_RAW on macOS)
+ *   - candidate clock readings (CLOCK_BOOTTIME, which counts suspend) and the measured granularity of
+ *     the candidate and reference clocks
  *   - the isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
  *   - sandboxed subprocess execution (setsid + setgroups([]) + setgid + setuid, verified)
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
@@ -25,16 +26,46 @@
 #include <unistd.h>
 #include <lean/lean.h>
 
-static uint64_t monotonic_ns(void) {
-    struct timespec ts;
+/* The candidate interval is timed with a clock that counts suspend, so a suspended host can only
+ * lengthen it. The reference interval is timed (by the Python driver) with one that does not, so a
+ * suspended host cannot lengthen it. macOS has no CLOCK_BOOTTIME; there the roles fall on
+ * CLOCK_MONOTONIC (counts sleep) and CLOCK_UPTIME_RAW (does not). */
 #if defined(CLOCK_BOOTTIME)
-    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) return 0;
-#elif defined(CLOCK_UPTIME_RAW)
-    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0) return 0;
+#define CANDIDATE_CLOCK CLOCK_BOOTTIME
 #else
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+#define CANDIDATE_CLOCK CLOCK_MONOTONIC
 #endif
+#if defined(CLOCK_UPTIME_RAW)
+#define REFERENCE_CLOCK CLOCK_UPTIME_RAW
+#else
+#define REFERENCE_CLOCK CLOCK_MONOTONIC
+#endif
+
+static uint64_t clock_ns(clockid_t id) {
+    struct timespec ts;
+    if (clock_gettime(id, &ts) != 0) return 0;
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t monotonic_ns(void) {
+    return clock_ns(CANDIDATE_CLOCK);
+}
+
+static uint64_t smallest_step_ns(clockid_t id) {
+    uint64_t best = UINT64_MAX, prev = clock_ns(id);
+    for (int i = 0; i < 100000; i++) {
+        uint64_t now = clock_ns(id);
+        if (now > prev && now - prev < best) best = now - prev;
+        prev = now;
+    }
+    return best;
+}
+
+/* ct_clock_granularity_ns : IO UInt64
+ * The larger of the smallest positive steps seen on the candidate and reference clocks. */
+LEAN_EXPORT lean_obj_res ct_clock_granularity_ns(lean_obj_arg world) {
+    uint64_t candidate = smallest_step_ns(CANDIDATE_CLOCK), reference = smallest_step_ns(REFERENCE_CLOCK);
+    return lean_io_result_mk_ok(lean_box_uint64(candidate > reference ? candidate : reference));
 }
 
 #define EXIT_DROP_FAILED 126
@@ -101,20 +132,15 @@ LEAN_EXPORT lean_obj_res ct_clock_boottime_ns(lean_obj_arg world) {
     return lean_io_result_mk_ok(lean_box_uint64(monotonic_ns()));
 }
 
-/* ct_clock_id : IO String */
-LEAN_EXPORT lean_obj_res ct_clock_id(lean_obj_arg world) {
-    char buf[128] = "boottime:host";
+/* ct_boot_id : IO String */
+LEAN_EXPORT lean_obj_res ct_boot_id(lean_obj_arg world) {
+    char id[96] = "host";
     FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
     if (f) {
-        char id[96] = {0};
-        if (fgets(id, sizeof(id), f)) {
-            size_t len = strcspn(id, "\r\n");
-            id[len] = '\0';
-            snprintf(buf, sizeof(buf), "boottime:%s", id);
-        }
+        if (fgets(id, sizeof(id), f)) id[strcspn(id, "\r\n")] = '\0';
         fclose(f);
     }
-    return lean_io_result_mk_ok(lean_mk_string(buf));
+    return lean_io_result_mk_ok(lean_mk_string(id));
 }
 
 /* ct_chmod_0700 : String -> IO Unit */

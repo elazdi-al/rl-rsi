@@ -59,12 +59,14 @@ structure RunConfig where
   logsDir : String := "/logs/verifier"
   appDir : String := "/app"
   driverPath : String := "/verifier/python_driver.py"
+  ratePpm : Nat := 1000
+  granularityFloorNs : Nat := 1000
   vetoCmd : Array String := #[]
 
 /-- Runs one candidate trial under the proved Lean protocol (`nextCommand` / `runProtocol`), with
 native C `CLOCK_BOOTTIME` readings, then collects the reveal into `reveal-<index>.bin`. Returns the
 transcript and the verdict record with the checker's fields still unset. -/
-def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (clockId workerInit : String)
+def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : String)
     (strict : Bool) (index : Nat) (tc : TestCase) : IO (List String × Verdict) := do
   let task := plan.toTask []
   let logs := System.FilePath.mk cfg.logsDir
@@ -97,7 +99,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (clockId workerIn
           | none => pure (PlatformReply.failed (ascii "no-worker"))
         | .startClock =>
           let t ← clockBoottimeNs
-          pure (PlatformReply.reading (ascii clockId) t.toNat)
+          pure (PlatformReply.reading (ascii plan.candidateClock) t.toNat)
         | .disclose _ =>
           match workerOpt with
           | some w =>
@@ -116,7 +118,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (clockId workerIn
           | none => pure (PlatformReply.failed (ascii "no-worker"))
         | .stopClock =>
           let t ← clockBoottimeNs
-          pure (PlatformReply.reading (ascii clockId) t.toNat)
+          pure (PlatformReply.reading (ascii plan.candidateClock) t.toNat)
         | .seal =>
           pure PlatformReply.done
         | .halt =>
@@ -173,11 +175,11 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
       | some v => if v.accept then "accept" else if v.reveal == "ok" then "reject" else s!"reject (reveal {v.reveal})"
       | none => "reject"
     let readings := evs.filterMap parseReadingLine
-    let refLower := tc.referenceEndNs - tc.referenceStartNs - 2 * plan.clockErrorBound
+    let refLower := plan.clock.lowerBound (tc.referenceEndNs - tc.referenceStartNs)
     match readings, evs.getLast? with
     | [r0, r1], some "done" =>
       if refLower > 0 && r0 ≤ r1 then
-        let candUpper := r1 - r0 + 2 * plan.clockErrorBound
+        let candUpper := plan.clock.upperBound (r1 - r0)
         let effCand := max 1 candUpper
         let speedup := refLower.toFloat / effCand.toFloat
         logSum := logSum + Float.log speedup
@@ -213,13 +215,18 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   let isolation ← isolationCheck cfg.logsDir unprivilegedUid
   let strict := isolation == "ok"
 
-  let clkId ← clockId
+  let boot ← bootId
+  let managerFields := Json.mkObj [
+    ("candidateClock", toJson s!"boottime:{boot}"),
+    ("referenceClock", toJson s!"monotonic:{boot}"),
+    ("clockRatePpm", toJson cfg.ratePpm),
+    ("clockGranularityNs", toJson (max cfg.granularityFloorNs (← clockGranularityNs).toNat))]
   let selfPath ← IO.appPath
 
   let reference ← IO.Process.output {
     cmd := "python3"
-    args := #["-I", cfg.driverPath, "--reference", cfg.specPath, cfg.appDir, cfg.logsDir, clkId,
-      selfPath.toString]
+    args := #["-I", cfg.driverPath, "--reference", cfg.specPath, cfg.appDir, cfg.logsDir,
+      selfPath.toString, managerFields.compress]
   }
   if reference.exitCode != 0 then
     IO.eprintln s!"certified timing verifier failed closed: clean reference failed:\n{reference.stderr}"
@@ -234,7 +241,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   let mut pending : List Verdict := []
   let mut index := 0
   for tc in plan.cases do
-    let (lines, verdict) ← runIsolatedTrial plan cfg clkId stage.workerInit strict index tc
+    let (lines, verdict) ← runIsolatedTrial plan cfg stage.workerInit strict index tc
     trialEvents := trialEvents ++ [lines]
     pending := pending ++ [verdict]
     index := index + 1

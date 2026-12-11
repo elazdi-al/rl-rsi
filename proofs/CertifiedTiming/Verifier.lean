@@ -33,7 +33,9 @@ structure TestCase where
   referenceEndNs : Nat
   deriving FromJson, ToJson, DecidableEq
 
-/-- Full evaluation plan committed in `evaluation-plan.json`. -/
+/-- Full evaluation plan committed in `evaluation-plan.json`. `clockRatePpm` and
+`clockGranularityNs` are the interval clock model assumed for both clocks: the candidate clock
+(`CLOCK_BOOTTIME`, counts suspend) and the reference clock (`CLOCK_MONOTONIC`, does not). -/
 structure EvaluationPlan where
   schema : String
   runId : String
@@ -44,7 +46,8 @@ structure EvaluationPlan where
   referenceClock : String
   managerDigest : String
   verifierDigest : String
-  clockErrorBound : Nat
+  clockRatePpm : Nat
+  clockGranularityNs : Nat
   speedupTarget : Nat
   batchSize : Nat
   revealTimeoutMs : Nat
@@ -87,9 +90,11 @@ def EvaluationPlan.toTask (p : EvaluationPlan) (verdicts : List Verdict) : Task 
   referenceValid x y := (p.cases.zip verdicts).any fun (c, v) =>
     ascii c.input == x && replyFrame c.referenceDigest == y && v.referenceAccept
 
+def EvaluationPlan.clock (p : EvaluationPlan) : ClockModel := ⟨p.clockRatePpm, p.clockGranularityNs⟩
+
 def EvaluationPlan.toManifest (p : EvaluationPlan) : EvaluationManifest where
   runId := ascii p.runId
-  policy := ⟨ascii p.schema, 0, p.clockErrorBound⟩
+  policy := ⟨ascii p.schema, 0, p.clock⟩
   checkerVersion := ascii "commit-reveal/1"
   ruleId := ascii ("geomean/" ++ toString p.speedupTarget ++ "/" ++ toString p.batchSize)
   referenceMode := .measured
@@ -97,7 +102,7 @@ def EvaluationPlan.toManifest (p : EvaluationPlan) : EvaluationManifest where
   referenceArtifact := ascii p.referenceVersion
   candidateClock := ascii p.candidateClock
   referenceClock := ascii p.referenceClock
-  referenceClockErrorBound := p.clockErrorBound
+  referenceClockModel := p.clock
   cases := p.cases.map fun c =>
     ⟨ascii c.nonce, .measured c.referenceStartNs c.referenceEndNs (replyFrame c.referenceDigest)⟩
 

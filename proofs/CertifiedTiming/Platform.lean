@@ -2,7 +2,8 @@
 # Native POSIX Platform FFI (`proofs/c/platform.c`)
 
 Minimal trusted OS bindings statically linked into the compiled `timing-verifier` native binary:
-* Monotonic boot-time clock readings (`CLOCK_BOOTTIME` on Linux, `CLOCK_UPTIME_RAW` on macOS)
+* Candidate clock readings (`CLOCK_BOOTTIME`, which counts suspend) and the measured granularity of
+  the candidate and reference clocks
 * Directory locking (`chmod 0700`) so `/logs/verifier` is inaccessible to `nobody`
 * The isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
 * Sandboxed process execution (`setsid` + `setgroups([])` + `setgid`/`setuid`, verified when `strict`)
@@ -20,8 +21,13 @@ instance : Nonempty Worker := WorkerPointed.property
 @[extern "ct_clock_boottime_ns"]
 opaque clockBoottimeNs : IO UInt64
 
-@[extern "ct_clock_id"]
-opaque clockId : IO String
+/-- The larger of the smallest positive steps seen on the candidate and reference clocks. -/
+@[extern "ct_clock_granularity_ns"]
+opaque clockGranularityNs : IO UInt64
+
+/-- Identifies the boot whose clocks the readings come from. -/
+@[extern "ct_boot_id"]
+opaque bootId : IO String
 
 @[extern "ct_chmod_0700"]
 opaque chmod0700 (path : @& String) : IO Unit

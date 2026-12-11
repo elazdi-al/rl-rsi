@@ -106,7 +106,8 @@ class CertifiedVerifierTests(unittest.TestCase):
         os.chmod(path, 0o644)
         return path
 
-    def _run_verifier(self, candidate_source: str, veto_cmd=("true",), spec_path: Path | None = None) -> tuple[int, str]:
+    def _run_verifier(self, candidate_source: str, veto_cmd=("true",), spec_path: Path | None = None,
+                      extra_args: tuple[str, ...] = ()) -> tuple[int, str]:
         cand_file = self.app_dir / "candidate_pkg.py"
         cand_file.write_text(textwrap.dedent(candidate_source))
         os.chmod(cand_file, 0o644)
@@ -116,6 +117,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             "--logs-dir", str(self.logs_dir),
             "--app-dir", str(self.app_dir),
             "--driver", str(DRIVER_PATH),
+            *extra_args,
             "--", *veto_cmd,
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
@@ -142,6 +144,21 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(payout, 1, out)
         self.assertEqual(stat.S_IMODE(self.logs_dir.stat().st_mode), 0o700)
         self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
+
+    def test_clock_model_recorded_and_applied(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE)
+        plan = self.archive["plan"]
+        self.assertEqual(score, 1, out)
+        self.assertEqual(plan["clockRatePpm"], 1000)
+        self.assertGreaterEqual(plan["clockGranularityNs"], 1000)
+        self.assertTrue(plan["candidateClock"].startswith("boottime:"), plan["candidateClock"])
+        self.assertTrue(plan["referenceClock"].startswith("monotonic:"), plan["referenceClock"])
+
+        score, out = self._run_verifier(HONEST_CANDIDATE, extra_args=("--rate-ppm", "1000000"))
+        self.assertEqual(score, 0, out)
+        score, out = self._run_verifier(HONEST_CANDIDATE, extra_args=("--granularity-floor-ns", "1000000000"))
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self.archive["plan"]["clockGranularityNs"], 10**9)
 
     def test_committed_plan_unreadable_by_candidate(self) -> None:
         drop = self.root / "drop"

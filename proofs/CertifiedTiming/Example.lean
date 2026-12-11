@@ -50,7 +50,7 @@ private def replyB : Bytes := [2, 1, 0, 10]
 
 private def makeManifest (refTicks : Nat) : EvaluationManifest where
   runId := [17]
-  policy := ⟨evaluator.taskId, 1000, 0⟩
+  policy := ⟨evaluator.taskId, 1000, ⟨0, 0⟩⟩
   checkerVersion := evaluator.checkerVersion
   ruleId := evaluator.ruleId
   referenceMode := .measured
@@ -58,7 +58,7 @@ private def makeManifest (refTicks : Nat) : EvaluationManifest where
   referenceArtifact := [12]
   candidateClock := [21]
   referenceClock := [22]
-  referenceClockErrorBound := 0
+  referenceClockModel := ⟨0, 0⟩
   cases := [⟨[1], .measured 0 refTicks replyA⟩, ⟨[2], .measured 0 refTicks replyB⟩]
 
 private def committedPlan := makeManifest 3000000
@@ -94,9 +94,9 @@ private def expectedActuals (a b : Nat) : List CandidateResult :=
 private theorem faithful_clean_refs :
     Pointwise (FaithfulReference graphIsoTask committedPlan) committedPlan.cases cleanRefs := by
   apply Pointwise.cons
-  · constructor <;> first | rfl | decide | (unfold ClockSample.WithinBound; decide)
+  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide)
   apply Pointwise.cons
-  · constructor <;> first | rfl | decide | (unfold ClockSample.WithinBound; decide)
+  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide)
   exact .nil
 
 private theorem realize_candidate_runs (a b : Nat) (diagA diagB : Bytes) :
@@ -108,7 +108,7 @@ private theorem realize_candidate_runs (a b : Nat) (diagA diagB : Bytes) :
     compliant_trial_reachable graphIsoTask (bindingFor [1]) replyA diagA 0 a (by decide)
   obtain ⟨sb, hrb, hlogB, hdiagB, hclkB, hactB⟩ :=
     compliant_trial_reachable graphIsoTask (bindingFor [2]) replyB diagB 0 b (by decide)
-  refine ⟨[sa, sb], ⟨?_, ?_, .cons hclkA (.cons hclkB .nil)⟩, ?_, ?_⟩
+  refine ⟨[sa, sb], ⟨?_, ?_, .cons hclkA.interval (.cons hclkB.interval .nil)⟩, ?_, ?_⟩
   · simp [makeBundle, hlogA, hlogB]
   · intro s hs
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
@@ -217,11 +217,22 @@ example : evaluate deadlineEvaluator publishedPlan ⟨publishedPlan, (makeBundle
     evaluate deadlineEvaluator publishedPlan ⟨publishedPlan, (makeBundle 1001 1000).trialLogs⟩ = some 0 ∧
     evaluate evaluator mismatchedModePlan ⟨mismatchedModePlan, validLogs⟩ = none := by decide +kernel
 
--- Reversed reference clocks and wrong reference replies are rejected; 2ε is subtracted conservatively.
-example : CaseSpec.referenceLowerBound graphIsoTask 0 ⟨[1], .measured 99 10 replyA⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask 0 ⟨[1], .measured 0 10 replyB⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask 5 ⟨[1], .measured 10 20 replyA⟩ = some 0 ∧
-    CaseSpec.referenceLowerBound graphIsoTask 5 ⟨[1], .measured 10 23 replyA⟩ = some 3 := by decide +kernel
+-- Reversed reference clocks and wrong reference replies are rejected; 2g is subtracted conservatively.
+example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured 99 10 replyA⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured 0 10 replyB⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured 10 20 replyA⟩ = some 0 ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured 10 23 replyA⟩ = some 3 := by decide +kernel
+
+-- Interval clock model at 1000 ppm with 5 ticks of granularity: a measured 1,001,010 ticks certifies
+-- a reference of at least 1,000,000, and a measured 998,990 ticks a candidate of at most 1,000,000.
+-- One tick short on the reference or over on the candidate rounds against the submission. A rate
+-- bound of 100% certifies nothing.
+example : (ClockModel.mk 1000 5).lowerBound 1001010 = 1000000 ∧
+    (ClockModel.mk 1000 5).lowerBound 1001009 = 999999 ∧
+    (ClockModel.mk 1000 5).upperBound 998990 = 1000000 ∧
+    (ClockModel.mk 1000 5).upperBound 998991 = 1000002 ∧
+    checkTrial graphIsoTask ⟨[], 0, ⟨ppm, 0⟩⟩ (bindingFor [1])
+      (compliantEvents graphIsoTask (bindingFor [1]) replyA 0 1) = none := by decide +kernel
 
 #print axioms honest_graph_campaign_passes
 #print axioms slow_graph_campaign_rejected

@@ -7,16 +7,17 @@ import CertifiedTiming.Scoring
 Formalizes Section 3 of the paper (*Certifying time-based rewards*):
 
 * **Reference lower bound (`L_i ≤ t_ref(i)`):**
-  The task manager runs the clean reference before the candidate can influence it, taking both
-  clock readings inside the reference call (`FaithfulReference`). Subtracting `2ε_ref` yields a
-  certified lower bound `L_i = max(0, r_end - r_start - 2ε_ref) ≤ t_ref(i)`
+  The reference region is the trusted harness run on one case: decode the input, prepare, run the
+  reference, encode the output. The task manager runs it where the candidate cannot influence it and
+  takes both clock readings inside the region (`FaithfulReference`). Under the interval clock model
+  the certified lower bound is `L_i = max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋) ≤ t_ref(i)`
   (`reference_lower_bound_sound`).
 * **Candidate upper bound (`U_i ≥ t_cand(i)`):**
-  From `Protocol.lean`, enclosing the isolated worker's work between start and stop readings and
-  adding `2ε_cand` yields `U_i ≥ t_cand(i)`.
+  From `Protocol.lean`, enclosing the isolated worker's work between start and stop readings yields
+  `U_i = ⌈(r₁ - r₀ + 2g) / (1 - ρ)⌉ ≥ t_cand(i)`.
 * **Main Theorem (`timing_guarantee`):**
-  For any monotone scoring rule `S`, under faithful reference and candidate observation with
-  bounded clock errors, the paid reward never exceeds the earned reward on true execution times:
+  For any monotone scoring rule `S`, under faithful reference and candidate observation and the
+  interval clock model, the paid reward never exceeds the earned reward on true execution times:
   `P_M ≤ S(L, U) ≤ S(t_ref, t_cand)`.
 * **Negative results:**
   Worker diagnostics cannot influence the payout (`worker_diagnostics_irrelevant`), and outer
@@ -31,7 +32,7 @@ variable {α : Type}
 /-! ## Reference Timing Records (`L_i`) -/
 
 /-- Reference time for one test case: either a fixed published budget or two clock readings
-taken inside a clean reference call together with its reply. -/
+taken inside a clean reference region together with its reply. -/
 inductive ReferenceRecord
   | published (ticks : Nat)
   | measured (startReading endReading : Nat) (reply : Bytes)
@@ -52,14 +53,14 @@ structure CaseSpec where
 
 /-- Computes the certified reference lower bound `L_i` for a test case.
 For a measured reference, checks `startReading ≤ endReading`, a complete reply, and its validity,
-and returns `max(0, endReading - startReading - 2 * ε_ref)` (using Nat truncated subtraction). -/
-def CaseSpec.referenceLowerBound (T : Task) (ε : Nat) (c : CaseSpec) : Option Nat :=
+and returns `clock.lowerBound (endReading - startReading)`. -/
+def CaseSpec.referenceLowerBound (T : Task) (clock : ClockModel) (c : CaseSpec) : Option Nat :=
   match c.reference with
   | .published ticks => some ticks
   | .measured startReading endReading reply =>
     if startReading ≤ endReading ∧ isCompleteReply reply ∧
         T.referenceValid (T.generateInput c.nonce) reply then
-      some (endReading - startReading - 2 * ε)
+      some (clock.lowerBound (endReading - startReading))
     else none
 
 /-! ## Evaluation Manifest, Evaluator, and Bundle -/
@@ -75,7 +76,7 @@ structure EvaluationManifest where
   candidateClock : Bytes
   referenceArtifact : Bytes
   referenceClock : Bytes
-  referenceClockErrorBound : Nat
+  referenceClockModel : ClockModel
   cases : List CaseSpec
   deriving DecidableEq, Repr
 
@@ -106,7 +107,7 @@ def evaluate (E : Evaluator α) (expected : EvaluationManifest) (bundle : Evalua
     expected.checkerVersion = E.checkerVersion ∧ expected.ruleId = E.ruleId ∧
     expected.referenceMode = E.referenceMode ∧
     expected.cases.all (fun c => E.referenceMode.allows c.reference) ∧ expected.cases ≠ [])
-  let refBounds ← expected.cases.mapM (CaseSpec.referenceLowerBound E.task expected.referenceClockErrorBound)
+  let refBounds ← expected.cases.mapM (CaseSpec.referenceLowerBound E.task expected.referenceClockModel)
   let candResults ← checkAllTrials E.task expected.policy expected.trialBindings bundle.trialLogs
   pure (E.score expected.policy refBounds candResults)
 
@@ -121,7 +122,7 @@ private theorem evaluate_destructure {E : Evaluator α} {m : EvaluationManifest}
       m.ruleId = E.ruleId ∧ m.referenceMode = E.referenceMode ∧
       m.cases.all (fun c => E.referenceMode.allows c.reference) ∧ m.cases ≠ []) ∧
     ∃ refBounds candResults,
-      m.cases.mapM (CaseSpec.referenceLowerBound E.task m.referenceClockErrorBound) = some refBounds ∧
+      m.cases.mapM (CaseSpec.referenceLowerBound E.task m.referenceClockModel) = some refBounds ∧
       checkAllTrials E.task m.policy m.trialBindings b.trialLogs = some candResults ∧
       E.score m.policy refBounds candResults = val := by
   unfold evaluate at h
@@ -182,13 +183,13 @@ theorem binds_evaluation_plan {E : Evaluator α} {m : EvaluationManifest}
 /-! ## Faithfulness Hypotheses (Workflow Conditions 2 & 3) -/
 
 /-- Faithfulness premise for the isolated candidate trials: the bundle's trial logs come from
-reachable protocol executions with bounded candidate clock errors. -/
+reachable protocol executions whose candidate clock satisfies the interval model. -/
 structure FaithfulCandidate (E : Evaluator α) (m : EvaluationManifest)
     (b : EvaluationBundle) (states : List ExecutionState) : Prop where
   logsMatch : b.trialLogs = states.map ExecutionState.events
   reachable : ∀ s ∈ states, Reachable E.task s
   clocksBounded :
-    Pointwise (fun tb s => ClockErrorBounded tb.clockId m.policy.clockErrorBound s)
+    Pointwise (fun tb s => ClockIntervalBounded tb.clockId m.policy.clock s)
       m.trialBindings states
 
 private theorem checked_candidates_upper_bound {E : Evaluator α} {m : EvaluationManifest}
@@ -216,7 +217,7 @@ theorem committed_score_sound [LE α] {E : Evaluator α} {m : EvaluationManifest
     (hCand : FaithfulCandidate E m b states)
     (hEval : evaluate E m b = some val) :
     ∃ refBounds actuals,
-      m.cases.mapM (CaseSpec.referenceLowerBound E.task m.referenceClockErrorBound) = some refBounds ∧
+      m.cases.mapM (CaseSpec.referenceLowerBound E.task m.referenceClockModel) = some refBounds ∧
       states.mapM (actualResult E.task) = some actuals ∧
       val ≤ E.score m.policy refBounds actuals := by
   obtain ⟨_, refBounds, _, hRef, hCandCheck, rfl⟩ := evaluate_destructure hEval
@@ -249,7 +250,8 @@ structure ClockSample where
 def ClockSample.WithinBound (s : ClockSample) (ε : Nat) : Prop :=
   s.reading ≤ s.trueInstant + ε ∧ s.trueInstant ≤ s.reading + ε
 
-/-- A clean reference execution observed before the candidate can influence it. -/
+/-- A clean reference execution observed where the candidate cannot influence it. `callBegan` and
+`callEnded` delimit the reference region: the trusted harness run on one case. -/
 structure ReferenceExecution where
   runId : Bytes
   artifact : Bytes
@@ -268,7 +270,8 @@ def ReferenceExecution.actualDuration (r : ReferenceExecution) : Nat :=
   r.callEnded - r.callBegan
 
 /-- Faithfulness premise for the clean reference (Paper Section 3, Workflow condition 2):
-both clock readings lie inside the clean reference call and have error at most `ε_ref`. -/
+both clock readings lie inside the clean reference region and the reference clock satisfies the
+interval model on them. -/
 structure FaithfulReference (T : Task) (m : EvaluationManifest)
     (c : CaseSpec) (r : ReferenceExecution) : Prop where
   runId : r.runId = m.runId
@@ -281,15 +284,22 @@ structure FaithfulReference (T : Task) (m : EvaluationManifest)
     r.callBegan ≤ r.firstSample.trueInstant ∧
     r.firstSample.trueInstant ≤ r.lastSample.trueInstant ∧
     r.lastSample.trueInstant ≤ r.callEnded
-  firstClockBounded : r.firstSample.WithinBound m.referenceClockErrorBound
-  lastClockBounded : r.lastSample.WithinBound m.referenceClockErrorBound
+  clockBounded : m.referenceClockModel.Holds r.firstSample.trueInstant r.firstSample.reading
+    r.lastSample.trueInstant r.lastSample.reading
+
+/-- Two samples each within `ε` of their true instant satisfy the interval model with `ρ = 0`,
+`g = ε`: the per-reading reference premise is an instance of the interval one. -/
+theorem ClockSample.WithinBound.interval {first last : ClockSample} {ε : Nat}
+    (hFirst : first.WithinBound ε) (hLast : last.WithinBound ε) :
+    (ClockModel.mk 0 ε).Holds first.trueInstant first.reading last.trueInstant last.reading :=
+  ClockModel.holds_of_reading_errors hFirst hLast
 
 /-- **Reference lower bound (Paper Section 3, Theorem):**
-`L_i = max(0, r_end - r_start - 2ε_ref) ≤ t_ref(i)`. -/
+`L_i = max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋) ≤ t_ref(i)`. -/
 theorem reference_lower_bound_sound {T : Task} {m : EvaluationManifest}
     {c : CaseSpec} {r : ReferenceExecution} {bound : Nat}
     (hRef : FaithfulReference T m c r)
-    (hBound : c.referenceLowerBound T m.referenceClockErrorBound = some bound) :
+    (hBound : c.referenceLowerBound T m.referenceClockModel = some bound) :
     T.referenceValid r.input r.reply = true ∧ bound ≤ r.actualDuration := by
   simp only [CaseSpec.referenceLowerBound, hRef.recorded] at hBound
   split at hBound
@@ -297,8 +307,7 @@ theorem reference_lower_bound_sound {T : Task} {m : EvaluationManifest}
     cases hBound
     refine ⟨hRef.input ▸ hgood.2.2, ?_⟩
     obtain ⟨hstart, _, hend⟩ := hRef.readingsInsideCall
-    have ha := hRef.firstClockBounded.2
-    have hb := hRef.lastClockBounded.1
+    have hL := ClockModel.lowerBound_sound hRef.clockBounded
     unfold ReferenceExecution.actualDuration
     omega
   · cases hBound
@@ -306,7 +315,7 @@ theorem reference_lower_bound_sound {T : Task} {m : EvaluationManifest}
 private theorem reference_lower_bounds_pointwise {T : Task} {m : EvaluationManifest}
     {cs : List CaseSpec} {refs : List ReferenceExecution} {bounds : List Nat}
     (hRefs : Pointwise (FaithfulReference T m) cs refs)
-    (hBounds : cs.mapM (CaseSpec.referenceLowerBound T m.referenceClockErrorBound) = some bounds) :
+    (hBounds : cs.mapM (CaseSpec.referenceLowerBound T m.referenceClockModel) = some bounds) :
     Pointwise (· ≤ ·) bounds (refs.map ReferenceExecution.actualDuration) := by
   induction hRefs generalizing bounds with
   | nil => cases hBounds; exact .nil
@@ -430,6 +439,7 @@ theorem outer_readings_cannot_lower_bound_reference (startReading stopReading cr
 
 #print axioms binds_evaluation_plan
 #print axioms binds_reference_mode
+#print axioms ClockSample.WithinBound.interval
 #print axioms reference_lower_bound_sound
 #print axioms committed_score_sound
 #print axioms deadline_pass_sound
