@@ -28,7 +28,8 @@ Usage:
     0 iff the certified payout is 1. Defaults: `/logs/verifier`, `/app`,
     `/verifier/python_driver.py`, `/usr/bin/python3`, 1000 ppm, 1000 ns.
 * `timing-verifier verify <evaluation-plan.json> <run-archive.json>`
-    Verifies a recorded archive offline against the expected plan and prints `0` or `1`.
+    Verifies a recorded archive offline against the expected plan. Prints the payout, `0` or `1`,
+    on the first line and the certified geometric-mean speedup in thousandths on the second.
 * `timing-verifier drive <evaluation-plan.json>`
     Runs the formally verified protocol state machine over stdin/stdout for one case.
 -/
@@ -47,7 +48,10 @@ def main : List String → IO UInt32
   | ["verify", planPath, archivePath] => do
     let some plan := decodeJson (← IO.FS.readFile planPath) EvaluationPlan |
       IO.println "0"; return 1
-    IO.println (verifyArchiveJson plan (← IO.FS.readFile archivePath))
+    let archiveJson ← IO.FS.readFile archivePath
+    IO.println (verifyArchiveJson plan archiveJson)
+    let speedup := ((decodeJson archiveJson RunArchive).map (certifiedSpeedupMilli plan)).getD 0
+    IO.println s!"certified speedup (thousandths): {speedup}"
     return 0
   | ["drive", planPath] => do
     let some plan := decodeJson (← IO.FS.readFile planPath) EvaluationPlan | return 1

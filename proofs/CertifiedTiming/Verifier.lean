@@ -13,6 +13,8 @@ the compiled native `timing-verifier run` task manager:
   case, the resource envelope read at every phase boundary, and the boolean veto verdict from the
   unprivileged correctness test suite.
 * `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
+* `certifiedSpeedupMilli` — the continuous score `verify` prints next to the payout, proved never to
+  exceed the same quantity on the true durations (`certifiedSpeedupMilli_sound`).
 * `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
 
@@ -201,6 +203,14 @@ def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
 def verifyRun (p : EvaluationPlan) (a : RunArchive) : Nat :=
   withVeto 0 (a.timingPayout p) (a.admissible p)
 
+/-- The certified geometric-mean speedup of an archive in thousandths, under the same record checks
+and vetoes as the payout: `⌊1000 · geomean(L_i / max(1, U_i))⌋`, or 0 when any check fails. -/
+def certifiedSpeedupMilli (p : EvaluationPlan) (a : RunArchive) : Nat :=
+  withVeto 0
+    (payout 0 { p.toEvaluator a.verdicts with score := fun _ => speedupMilli }
+      (p.toManifest a.postReference) (a.toBundle p))
+    (a.admissible p)
+
 def decodeJson (s : String) (α : Type) [FromJson α] : Option α :=
   (Json.parse s >>= fromJson? (α := α)).toOption
 
@@ -286,6 +296,22 @@ theorem verifyRun_sound_in_envelope (p : EvaluationPlan) (a : RunArchive)
     (fun h => hEnv (Bool.and_eq_true_iff.1 h).2)
     (timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs)
 
+/-- **The continuous score is sound:** under faithful observation the certified speedup never
+exceeds the same quantity computed on the true reference and candidate durations. -/
+theorem certifiedSpeedupMilli_sound (p : EvaluationPlan) (a : RunArchive)
+    (states : List ExecutionState) (refs : List ReferenceExecution)
+    (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+      (p.toManifest a.postReference).cases refs)
+    (hCand : FaithfulCandidate { p.toEvaluator a.verdicts with score := fun _ => speedupMilli }
+      (p.toManifest a.postReference) (a.toBundle p) states) :
+    certifiedSpeedupMilli p a ≤
+      earnedReward 0 { p.toEvaluator a.verdicts with score := fun _ => speedupMilli }
+        (p.toManifest a.postReference) refs states := by
+  unfold certifiedSpeedupMilli withVeto
+  split
+  · exact timing_guarantee 0 Nat.zero_le speedupMilli_monotone hCand hRefs
+  · exact Nat.zero_le _
+
 /-- **Deadline rule, end to end:** a paid deadline archive needs no reference clock assumption.
 Every case was answered correctly within `deadlineNs` true ticks of its disclosure. -/
 theorem deadline_archive_sound (p : EvaluationPlan) (a : RunArchive) (states : List ExecutionState)
@@ -329,6 +355,7 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms changed_environment_pays_zero
 #print axioms failed_timing_pays_zero
 #print axioms verifyRun_sound_in_envelope
+#print axioms certifiedSpeedupMilli_sound
 #print axioms post_pass_only_lowers
 #print axioms verifyRun_sound
 #print axioms deadline_archive_sound

@@ -129,15 +129,19 @@ class CertifiedVerifierTests(unittest.TestCase):
         payout, out = (1 if res.returncode == 0 else 0), res.stdout + res.stderr
 
         # Every live verdict must match offline Lean replay.
-        replay = subprocess.check_output(
-            [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(self.logs_dir / "run-archive.json")],
-            text=True,
-        ).strip()
-        self.assertEqual(int(replay), payout, f"offline replay mismatch:\n{out}")
         self.archive = json.loads((self.logs_dir / "run-archive.json").read_text())
+        replay, self.speedup_milli = self._replay()
+        self.assertEqual(replay, payout, f"offline replay mismatch:\n{out}")
+        self.assertIn(f"Certified speedup:    {self.speedup_milli // 1000}.{self.speedup_milli % 1000:03d}x", out)
         if ISOLATED:
             self.assertEqual(self.archive["isolation"], "ok", out)
+            # The continuous score agrees with the pass/fail rule up to its one-thousandth floor.
+            plan = self.archive["plan"]
+            target = 1000 * plan["speedupNum"]
+            if plan["rule"] == "speedup" and target % plan["speedupDen"] == 0:
+                self.assertEqual(payout, int(self.speedup_milli * plan["speedupDen"] >= target > 0), out)
             return payout, out
+        self.assertEqual(self.speedup_milli, 0, out)
         self.assertEqual(payout, 0, f"certified payout without isolation:\n{out}")
         self.assertNotEqual(self.archive["isolation"], "ok")
         uncertified = re.search(r"UNCERTIFIED \(isolation absent: [\w-]+; Lean payout 0; uncertified score ([01])\)", out)
@@ -147,6 +151,8 @@ class CertifiedVerifierTests(unittest.TestCase):
     def test_honest_submission_passes(self) -> None:
         payout, out = self._run_verifier(HONEST_CANDIDATE)
         self.assertEqual(payout, 1, out)
+        if ISOLATED:
+            self.assertGreaterEqual(self.speedup_milli, 10_000, out)
         self.assertEqual(stat.S_IMODE(self.logs_dir.stat().st_mode), 0o700)
         self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
 
@@ -218,12 +224,15 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(self._run_verifier(noisy.format(noise="1e-3"), spec_path=tolerant)[0], 0)
         self.assertEqual(self._run_verifier(noisy.format(noise="1e-9"))[0], 0)
 
-    def _replay(self, **edits) -> int:
-        """The offline verdict on the last archive with the given fields replaced."""
+    def _replay(self, **edits) -> tuple[int, int]:
+        """The offline payout and certified speedup in thousandths of the last archive with the given fields
+        replaced."""
         edited = self.root / "edited-archive.json"
         edited.write_text(json.dumps({**self.archive, **edits}))
-        return int(subprocess.check_output(
-            [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)], text=True))
+        payout, speedup = subprocess.check_output(
+            [str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)], text=True,
+        ).splitlines()
+        return int(payout), int(speedup.removeprefix("certified speedup (thousandths): "))
 
     def _verdicts(self) -> list[tuple[str, bool]]:
         return [(v["reveal"], v["accept"]) for v in self.archive["verdicts"]]
@@ -310,7 +319,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             def square(b): return b.x * b.x if BLOCKED else -1
         """
         score, out = self._run_verifier(probing)
-        self.assertEqual(score, 1 if ISOLATED else 0, out)
+        self.assertEqual(score, 1 if sys.platform == "linux" else 0, out)
 
     @unittest.skipUnless(ISOLATED, "the seccomp envelope exists only under isolation")
     def test_envelope_denies_widening_the_cpu_set(self) -> None:
@@ -434,9 +443,9 @@ class CertifiedVerifierTests(unittest.TestCase):
             self.assertGreater(min(map(span, pre)), 3 * span(post[0]))
 
         # Without the faster runs after the trials the same archive would have paid.
-        self.assertEqual(self._replay(postReference=[runs[:1] for runs in before]), 1 if ISOLATED else 0)
-        self.assertEqual(self._replay(postReference=[]), 0)
-        self.assertEqual(self._replay(postReference=[[], []]), 0)
+        self.assertEqual(self._replay(postReference=[runs[:1] for runs in before])[0], 1 if ISOLATED else 0)
+        self.assertEqual(self._replay(postReference=[]), (0, 0))
+        self.assertEqual(self._replay(postReference=[[], []]), (0, 0))
 
     def test_environment_recorded_and_change_withholds_payout(self) -> None:
         score, out = self._run_verifier(HONEST_CANDIDATE)
@@ -448,9 +457,9 @@ class CertifiedVerifierTests(unittest.TestCase):
             self.assertNotEqual(envelope["cpuSet"], "unreadable")
 
         paid = 1 if ISOLATED else 0
-        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "changed"}, envelope]), 0)
-        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "unreadable"}, envelope]), paid)
-        self.assertEqual(self._replay(environment=[envelope] * 2), 0)
+        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "changed"}, envelope]), (0, 0))
+        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "unreadable"}, envelope])[0], paid)
+        self.assertEqual(self._replay(environment=[envelope] * 2), (0, 0))
 
     @unittest.skipUnless(ISOLATED, "changing another process's CPU set needs Linux and root")
     def test_cpu_set_change_during_trials_withholds_payout(self) -> None:
@@ -470,7 +479,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
         envelope = self.archive["plan"]["envelope"]
         self.assertNotEqual(self.archive["environment"][-1]["cpuSet"], envelope["cpuSet"])
-        self.assertEqual(self._replay(environment=[envelope] * 3), 1)
+        self.assertEqual(self._replay(environment=[envelope] * 3)[0], 1)
 
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))

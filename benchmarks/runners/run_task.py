@@ -82,7 +82,7 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
     if not archive.exists():
         raise RuntimeError(f"timing-verifier failed closed before writing {archive}")
     replay = subprocess.run([str(VERIFIER), "verify", str(plan), str(archive)], capture_output=True, text=True)
-    if replay.stdout.strip() != str(live):
+    if replay.stdout.splitlines()[:1] != [str(live)]:
         raise RuntimeError(f"offline replay {replay.stdout.strip()!r} != live payout {live}")
     return live
 

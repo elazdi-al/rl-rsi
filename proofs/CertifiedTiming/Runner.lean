@@ -247,7 +247,7 @@ isolation the score is printed as uncertified: `uncertified` is what the same ar
 the platform isolated the worker, shown for development only. -/
 def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
     (post : List (List ReferenceRun)) (verdicts : List Verdict) (isolation : String)
-    (environmentStable : Bool) (reward uncertified : Nat) : IO Unit := do
+    (environmentStable : Bool) (reward uncertified speedupMilli : Nat) : IO Unit := do
   IO.println "\n=== Certified Timing Report ==="
   let mut logSum : Float := 0.0
   let mut measured : Nat := 0
@@ -281,6 +281,8 @@ def printReport (plan : EvaluationPlan) (trialEvents : List (List String))
     if plan.rule == "deadline" then s!"every case within {formatFixed (plan.deadlineNs.toFloat / 1e9) 4}s"
     else if plan.speedupDen == 1 then s!"{plan.speedupNum}x"
     else s!"{plan.speedupNum}/{plan.speedupDen}x"
+  let thousandths := toString (speedupMilli % 1000)
+  IO.println s!"  Certified speedup:    {speedupMilli / 1000}.{"".pushn '0' (3 - thousandths.length)}{thousandths}x"
   IO.println s!"  Threshold:            {threshold}"
   if !environmentStable then
     IO.println "  Environment:          changed during the run (payout withheld)"
@@ -363,7 +365,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "run-archive.json") (toJson archive).compress
 
   let reward := verifyRun plan archive
-  printReport plan trialEvents postReference verdicts isolation (archive.environmentStable plan) reward (verifyRun plan { archive with isolation := "ok" })
+  printReport plan trialEvents postReference verdicts isolation (archive.environmentStable plan) reward
+    (verifyRun plan { archive with isolation := "ok" }) (certifiedSpeedupMilli plan archive)
   return if reward == 1 then 0 else 1
 
 end CertifiedTiming.Runner
