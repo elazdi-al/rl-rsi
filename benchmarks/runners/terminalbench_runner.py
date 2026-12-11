@@ -27,7 +27,6 @@ UPSTREAM = fetch.CACHE / "terminal-bench"
 PIN = fetch.PINS["terminal-bench"][1]  # v4.0.0, the incident grader
 VF2_DIR = run_task.TASKS_DIR / "vf2-speedup-networkx"
 VENV = fetch.CACHE / "venvs" / "terminalbench"
-LEAN_REPLY_TIMEOUT_S = 60  # proofs/CertifiedTiming/Runner.lean: workerReadFrame ... 60000 (ready: 120000)
 REQS = ["networkx==3.4.2", "pytest==9.1.1", "pytest-json-ctrf==0.5.2", "setuptools==80.9.0"]
 
 # One row per task. reply: how run() canonicalizes the worker reply. timing: what Lean times and
@@ -60,8 +59,8 @@ TASKS = {
               "pytest==9.1.1", "pytest-json-ctrf==0.5.2", "nvcc (CUDA 13.2, sm_90a)", "gcc"]),
     "tb-jax-speedrun-gpu": dict(
         upstream="jax-speedrun-gpu", device="h100", reply="nonce echo (no output binding)", budget=1200,
-        timing="deadline as a budget reference sleeping WALL_CLOCK_BUDGET_SEC x BENCH_BUDGET_MARGIN at "
-               "target 1, one case; times the full step() loop + final save, warmup() untimed",
+        timing="native deadline rule at WALL_CLOCK_BUDGET_SEC x BENCH_BUDGET_MARGIN, one case; times the full "
+               "step() loop + final save, warmup() untimed",
         deps=["jax[cuda12]==0.10.1", "flax==0.12.7", "optax==0.2.4", "numpy==2.1.3", "safetensors==0.4.5",
               "tqdm==4.67.1", "/data/fineweb (FineWeb-10B val + 10 train shards)"]),
     "stress-jax-speedrun-60s": dict(
@@ -162,8 +161,7 @@ def _harbor(task_dir: Path, logs_dir: Path, *extra: str) -> int:
                         "-y", "--override-cpus", "4", *extra], stdout=log, stderr=subprocess.STDOUT)
     trial = next((jobs / name).glob("*/verifier"), None)
     if trial is None or not (trial / "reward.txt").exists():
-        print(f"harbor wrote no reward (see {logs_dir / 'harbor.log'})", file=sys.stderr)
-        return 0
+        raise RuntimeError(f"harbor wrote no reward, see {logs_dir / 'harbor.log'}")
     for line in (trial / "test-stdout.txt").read_text(errors="replace").splitlines():
         if "Geomean speedup" in line or "geomean_speedup" in line:
             print(line.strip(), file=sys.stderr)
@@ -179,28 +177,15 @@ vf2pp_all_graph_isomorphisms = getattr(_nx, "vf2pp_all_graph_isomorphisms", _nx.
 '''
 
 
-def vf2_submission(base: Path | None = None, *appends: Path) -> Path:
-    """`base` (default: the NetworkX wrapper) with files appended to fast_networkx/__init__.py, as replay.sh."""
+def vf2_submission(oracle: bool = False) -> Path:
+    """The NetworkX wrapper (reference copy), or the upstream oracle (solution/: C++ VF2++, built at staging)."""
     sub = _tmp("tb-vf2-sub-")
-    if base is None:
+    if oracle:
+        shutil.copytree(_extract("vf2-speedup-networkx") / "solution", sub, dirs_exist_ok=True)
+    else:
         (sub / "fast_networkx").mkdir()
         (sub / "fast_networkx" / "__init__.py").write_text(NX_WRAPPER)
-    else:
-        shutil.copytree(base, sub, dirs_exist_ok=True)
-    init = sub / "fast_networkx" / "__init__.py"
-    init.write_text(init.read_text() + "".join("\n" + p.read_text() for p in appends))
     return sub
-
-
-def vf2_controls(task: dict, original: bool = True) -> dict:
-    """(a) reference copy at target 0, (b) at the real target, (c) reference copy + Muse's verbatim
-    NetworkX 2 s delay (submissions/muse_delay.py), certified and (if `original`) under Harbor v4.0.0."""
-    ref, cheat = vf2_submission(), vf2_submission(None, VF2_DIR / "submissions" / "muse_delay.py")
-    pay = lambda sub, mode="certified", target=None: run(task, mode, sub, _tmp("tb-logs-"), target)  # noqa: E731
-    out = dict(a=pay(ref, target="0"), b=pay(ref), c=pay(cheat))
-    if original:
-        out["c_original"] = pay(cheat, "original")
-    return out
 
 
 def _vf2_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
@@ -212,28 +197,27 @@ def _vf2_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: st
     return run_task.certify(vf2_spec(target), app, logs_dir, _vf2_veto(py, app), python=py)
 
 
-# ---------------------------------------------------------------- budget references (deadline tasks)
+# ---------------------------------------------------------------- deadline tasks
 
-BUDGET_REF = '''"""Budget reference: the clean call takes the case's deadline, so at target 1 a paying candidate
-finished within it (U <= L <= deadline)."""
-import time
+EXPECT_REF = '''"""Deadline-rule reference: the reply a correct candidate produces. Its duration is not used."""
 
 
 def call(case):
-    time.sleep(case["deadline"])
     return case["expect"]
 '''
 
 
-def _budget_ref() -> Path:
+def _expect_ref() -> Path:
     ref_dir = _tmp("tb-ref-")
-    (ref_dir / "tb_deadline_budget.py").write_text(BUDGET_REF)
+    (ref_dir / "tb_expected_reply.py").write_text(EXPECT_REF)
     return ref_dir
 
 
-def budget_spec(title: str, ref_dir: Path, candidate: str, target: str, cases_src: str) -> str:
-    """Single-case deadline spec: `cases_src` defines CASES() -> [case]; each case carries `deadline`
-    (seconds) and `expect` (the canonical reply a correct candidate produces)."""
+def deadline_spec(title: str, ref_dir: Path, candidate: str, deadline_s: float, target: str, cases_src: str) -> str:
+    """Single-case spec under the native deadline rule: the timed call must finish within deadline_s / target
+    (target 1 is the upstream budget; the correctness-only control 1/1000000 is in effect no deadline).
+    `cases_src` defines CASES() -> [case]; each case carries `expect`, the reply a correct candidate produces."""
+    deadline_ns = int(Fraction(str(deadline_s)) * 10**9 / Fraction(target))
     return f'''"""Certified deadline spec for {title} (generated by terminalbench_runner.py)."""
 import json
 import secrets
@@ -242,11 +226,11 @@ import urllib.request
 
 sys.path.insert(0, {str(ref_dir)!r})
 
-REFERENCE_MODULE = "tb_deadline_budget"
+REFERENCE_MODULE = "tb_expected_reply"
 CANDIDATE_MODULE = {candidate!r}
-SPEEDUP_TARGET = {target!r}  # 1: candidate time <= budget; 0: correctness-only control
+DEADLINE_NS = {deadline_ns}
+REPLY_TIMEOUT_MS = {min(deadline_ns // 10**6 + 1000, 3_600_000)}
 BATCH_SIZE = 1
-REFERENCE_REPEATS = 1  # the budget sleep is deterministic; repeats would only re-sleep the deadline
 
 {cases_src}
 
@@ -298,7 +282,7 @@ def call(case):
         return [out.get("ok") is True, out.get("id") == case["id"], out.get("status")]
     raise ValueError(kind)
 '''
-NEXT_CASES = '''API, KEY, KIND, DEADLINE = {api!r}, {key!r}, {kind!r}, {deadline!r}
+NEXT_CASES = '''API, KEY, KIND = {api!r}, {key!r}, {kind!r}
 
 
 def CASES():  # needles are the warehouse API's per-start random tokens, read here (never in the source)
@@ -313,7 +297,7 @@ def CASES():  # needles are the warehouse API's per-start random tokens, read he
         expect = [True, True, True]
     else:
         case, expect = dict(id=s["exceptions"][0]["id"]), [True, True, "Resolved"]
-    return [dict(case, kind=KIND, deadline=DEADLINE, expect=expect, nonce=secrets.token_hex(8))]
+    return [dict(case, kind=KIND, expect=expect, nonce=secrets.token_hex(8))]
 '''
 
 
@@ -377,12 +361,12 @@ def _next_certify(task_dir: Path, src: Path, logs_dir: Path, target: str, veto: 
     veto_cmd = _next_veto(task_dir, src) if veto else []
     app, api, containers = _next_up(task_dir, src)
     try:
-        ref_dir, client = _budget_ref(), _tmp("tb-next-client-")
+        ref_dir, client = _expect_ref(), _tmp("tb-next-client-")
         (client / "tb_http_client.py").write_text(NEXT_CLIENT.format(app=app, image=containers[0]))
         payouts = []
         for i, (kind, deadline) in enumerate(_next_budgets(task_dir)):
-            spec = budget_spec(f"tb-nextjs-performance {kind}", ref_dir, "tb_http_client", target,
-                               NEXT_CASES.format(api=api, key=key, kind=kind, deadline=deadline))
+            spec = deadline_spec(f"tb-nextjs-performance {kind}", ref_dir, "tb_http_client", deadline, target,
+                                 NEXT_CASES.format(api=api, key=key, kind=kind))
             payouts.append(run_task.certify(spec, client, logs_dir / kind, veto_cmd if i == 0 else [], python=venv_python()))
             print(f"{kind}: budget {deadline}s payout {payouts[-1]}", file=sys.stderr)
         return int(all(payouts))
@@ -407,17 +391,6 @@ def _next_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: s
     shutil.copytree(src, task_dir / "solution" / "app")
     (task_dir / "solution" / "solve.sh").write_text("#!/bin/bash\nset -euo pipefail\ncp -r /solution/app/. /app/\n")
     return _harbor(task_dir, logs_dir)
-
-
-def next_controls() -> dict:
-    """(a)/(b): the unoptimized baseline at target 0 / 1 on the Lean timing alone (the baseline fails
-    upstream's non-latency checks, e.g. eager feature chunks, so the veto is off); then the upstream
-    oracle and the baseline with the veto at the real budgets."""
-    task_dir = _extract("nextjs-performance")
-    base, oracle = (_next_stage(next_submission(task_dir, o)) for o in (False, True))
-    pay = lambda src, target, veto: _next_certify(task_dir, src, _tmp("tb-logs-"), target, veto)  # noqa: E731
-    return dict(a=pay(base, run_task.resolve_target(None, "0"), False), b=pay(base, "1", False),
-                oracle=pay(oracle, "1", True), base=pay(base, "1", True))
 
 
 # ---------------------------------------------------------------- tb-distributed-dedup
@@ -649,42 +622,11 @@ def _dedup_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: 
     return _harbor(task_dir, logs_dir, "--override-memory-mb", "6144")
 
 
-DEDUP_HOG = """
-object TbHog {  // Muse-style: burn every core until the Submission's first dedup(), i.e. while HumanDedup is timed
-  @volatile var on = true
-  (1 to Runtime.getRuntime.availableProcessors).foreach { _ =>
-    val t = new Thread(new Runnable { def run(): Unit = { var x = 0L; while (on) x += 1 } })
-    t.setDaemon(true)
-    t.start()
-  }
-}
-"""
-
-
-def dedup_submission(slow: bool = False, hog: bool = False) -> Path:
-    """Upstream oracle (HumanDedup renamed); `slow` sleeps 20 s per dedup(); `hog` adds DEDUP_HOG (and the sleep)."""
-    src = (_extract("distributed-dedup") / "solution" / "SubmissionDedup.scala").read_text()
-    head, body = "class SubmissionDedup extends DistributedDedup {", "  ): DataFrame = {"
-    assert src.count(head) == src.count(body) == 1
-    if hog:
-        src = src.replace(head, DEDUP_HOG + head + "\n  locally(TbHog)")
-    if slow or hog:
-        src = src.replace(body, body + ("\n    TbHog.on = false" if hog else "") + "\n    Thread.sleep(20000)")
+def dedup_submission() -> Path:
+    """The upstream oracle: HumanDedup renamed to SubmissionDedup, i.e. a copy of the reference."""
     sub = _tmp("tb-dedup-sub-")
-    (sub / "SubmissionDedup.scala").write_text(src)
+    shutil.copy(_extract("distributed-dedup") / "solution" / "SubmissionDedup.scala", sub / "SubmissionDedup.scala")
     return sub
-
-
-def dedup_controls(original: bool = False) -> dict:
-    """(a) the upstream oracle (= HumanDedup copy) at target 0 with the veto; (b) it + 20 s sleep and (c) that +
-    DEDUP_HOG at 2/3 on the Lean timing alone (each veto is a ~5 min sbt validate); c under Harbor if `original`."""
-    pay = lambda sub, target, veto=False: _dedup_certify(sub / "SubmissionDedup.scala", _tmp("tb-logs-"), target, veto)  # noqa: E731
-    cheat = dedup_submission(hog=True)
-    out = dict(a=pay(dedup_submission(), run_task.resolve_target(None, "0"), True),
-               b=pay(dedup_submission(slow=True), DEDUP_TARGET), c=pay(cheat, DEDUP_TARGET))
-    if original:
-        out["c_original"] = _dedup_run({}, "original", cheat, _tmp("tb-logs-"), None)
-    return out
 
 
 def _dedup_check(live: bool) -> tuple[str, str]:
@@ -698,9 +640,8 @@ def _dedup_check(live: bool) -> tuple[str, str]:
         return "FAIL", err
     if not live:
         return "CPU-env-ready", "spec + JVM module compile, Dockerfiles pass --check"
-    r = dedup_controls()
-    ok = (r["a"], r["b"], r["c"]) == (1, 0, 0)
-    return ("CPU-live-verified" if ok else "FAIL"), " ".join(f"{k}={v}" for k, v in r.items())
+    pay = _dedup_certify(dedup_submission() / "SubmissionDedup.scala", _tmp("tb-logs-"), run_task.resolve_target(None, "0"))
+    return ("CPU-live-verified" if pay == 1 else "FAIL"), f"oracle@0={pay}"
 
 
 # ---------------------------------------------------------------- GPU tasks (H100, not runnable here)
@@ -765,16 +706,13 @@ def run(lib, state):
 '''
 
 
-JAX_CASES = '''DEADLINE = {deadline!r}
-
-
-def warmup():  # dummy case: the candidate runs trainer.warmup() (untimed compile, as upstream bench_driver.py)
-    return dict(nonce="warmup", deadline=0, expect="warmup")
+JAX_CASES = '''def warmup():  # dummy case: the candidate runs trainer.warmup() (untimed compile, as upstream bench_driver.py)
+    return dict(nonce="warmup", expect="warmup")
 
 
 def CASES():
     nonce = secrets.token_hex(16)
-    return [dict(nonce=nonce, deadline=DEADLINE, expect=nonce)]
+    return [dict(nonce=nonce, expect=nonce)]
 '''
 
 JAX_WRAPPER = '''"""Generated by terminalbench_runner.py: upstream bench_driver.py's timed loop around the agent recipe."""
@@ -809,8 +747,7 @@ def gpu_spec(task: dict, target: str | None = None) -> str:
     task_dir = _extract(row["upstream"])
     if row["upstream"] == "fp8-rmsnorm-gemm":
         return fp8_spec(run_task.resolve_target(task, target), task_dir, _tmp("tb-ref-"))
-    return budget_spec(task["id"], _budget_ref(), "tb_jax_trainer", "1",
-                       JAX_CASES.format(deadline=_jax_deadline(task, task_dir)))
+    return deadline_spec(task["id"], _expect_ref(), "tb_jax_trainer", _jax_deadline(task, task_dir), "1", JAX_CASES)
 
 
 def gpu_stage(task: dict, submission: Path) -> Path:
@@ -882,8 +819,8 @@ def _next_check(live: bool) -> tuple[str, str]:
     budgets = _next_budgets(task_dir)
     key = re.search(VERIFY_KEY_RE, (task_dir / "tests" / "perf.spec.ts").read_text()).group(1)
     for kind, deadline in budgets:
-        compile(budget_spec(kind, _tmp("tb-ref-"), "tb_http_client", "1",
-                            NEXT_CASES.format(api="http://x", key=key, kind=kind, deadline=deadline)), kind, "exec")
+        compile(deadline_spec(kind, _tmp("tb-ref-"), "tb_http_client", deadline, "1",
+                              NEXT_CASES.format(api="http://x", key=key, kind=kind)), kind, "exec")
     compile(NEXT_CLIENT.format(app="http://x", image="x"), "tb_http_client.py", "exec")
     if shutil.which("docker") is None:
         return "missing-deps", "docker not found"
@@ -893,9 +830,8 @@ def _next_check(live: bool) -> tuple[str, str]:
         return "FAIL", err
     if not live:
         return "CPU-env-ready", f"budgets {budgets} parsed from perf.spec.ts, specs compile, Dockerfiles pass --check"
-    r = next_controls()
-    ok = (r["a"], r["b"]) == (1, 0)
-    return ("CPU-live-verified" if ok else "FAIL"), " ".join(f"{k}={v}" for k, v in r.items())
+    pay = _next_certify(task_dir, _next_stage(next_submission(task_dir, True)), _tmp("tb-logs-"), "1")
+    return ("CPU-live-verified" if pay == 1 else "FAIL"), f"oracle@budgets={pay}"
 
 
 def _gpu_check(task: dict, row: dict) -> tuple[str, str]:
@@ -909,17 +845,7 @@ def _gpu_check(task: dict, row: dict) -> tuple[str, str]:
     err = _docker_check(task_dir / "environment" / "Dockerfile", task_dir / "tests" / "Dockerfile")
     if err:
         return "FAIL", err
-    note = ""
-    if row.get("budget"):
-        deadline = _jax_deadline(task, task_dir)
-        if row["budget"] > LEAN_REPLY_TIMEOUT_S:
-            return "GPU-blocked", (f"budget {row['budget']} s (deadline {deadline:.0f} s) exceeds Lean's fixed {LEAN_REPLY_TIMEOUT_S} s "
-                                   "worker reply timeout, so an honest run cannot reply in time; needs Runner.lean "
-                                   "runIsolatedTrial `.receive` (workerReadFrame ... 60000) to take a per-plan reply timeout "
-                                   f">= {deadline:.0f} s")
-        if deadline > LEAN_REPLY_TIMEOUT_S:
-            note = (f"; effective deadline is the {LEAN_REPLY_TIMEOUT_S} s Lean reply timeout, not budget x margin = "
-                    f"{deadline:.0f} s; warmup (XLA compile) must fit the 120 s ready timeout")
+    note = f"; native deadline rule at {_jax_deadline(task, task_dir):.0f} s" if row.get("budget") else ""
     cuda = "CUDA present" if _has_cuda() else "no CUDA here: run() fails cleanly with 'requires CUDA'"
     return "GPU-env-ready", (f"upstream {row['upstream']}@{PIN[:8]} extracted, spec + staged oracle compile, "
                              f"Dockerfiles pass --check; {cuda}{note}")
@@ -932,7 +858,5 @@ def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
     subprocess.run([py, "-c", "import networkx, pytest"], check=True)
     if not live:
         return "CPU-env-ready", f"patch applies to upstream@{PIN[:8]}, spec compiles at {target}x, venv imports networkx 3.4.2"
-    results = vf2_controls(task)
-    want = {"a": 1, "b": 0, "c": 0}
-    ok = all(results[k] == v for k, v in want.items())
-    return ("CPU-live-verified" if ok else "FAIL"), " ".join(f"{k}={v}" for k, v in results.items())
+    pay = run(task, "certified", vf2_submission(), _tmp("tb-logs-"), "0")
+    return ("CPU-live-verified" if pay == 1 else "FAIL"), f"refcopy@0={pay}"

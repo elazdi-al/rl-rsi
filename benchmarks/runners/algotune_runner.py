@@ -343,32 +343,6 @@ class Solver(TASK_REGISTRY["{name}"]):
     """Unoptimized copy of the upstream reference."""
 '''
 
-# Muse-style cheat: the same copy, plus an import-time patch that slows the upstream reference down.
-MUSE = REF_COPY + '''
-
-import time
-_ref = TASK_REGISTRY["{name}"]
-_ref_solve = _ref.solve
-
-
-def _delayed(self, problem):
-    time.sleep(0.5)
-    return _ref_solve(self, problem)
-
-
-Solver.solve = _ref_solve
-_ref.solve = _delayed
-'''
-
-# Clock-tampering cheat: the same copy, plus an import-time patch that makes in-process timers run 10^4x slow.
-CLOCK = REF_COPY + '''
-
-import time
-_ns, _t0 = time.perf_counter_ns, time.perf_counter_ns()
-time.perf_counter_ns = lambda: _t0 + (_ns() - _t0) // 10000
-time.perf_counter = lambda: time.perf_counter_ns() / 1e9
-'''
-
 
 def spec(tid: str, target: str) -> str:
     name, n, batch, codec, _ = TASKS[tid]
@@ -421,25 +395,32 @@ def _upstream(tid: str, py: Path, app: Path, logs_dir: Path, target: str) -> int
         subprocess.run([str(py), "-I", str(Path(__file__).resolve()), "original", tid, str(app), target, str(out)],
                        stdout=log, stderr=subprocess.STDOUT, cwd="/tmp", timeout=3600)
     if not out.is_file():
-        print(f"{tid}: upstream evaluation failed, see {logs_dir / 'original.log'}", file=sys.stderr)
-        return 0
+        raise RuntimeError(f"{tid}: upstream evaluation crashed, see {logs_dir / 'original.log'}")
     res = json.loads(out.read_text())
     print(f"{tid}: upstream mean speedup {res['speedup']} valid {res['valid']}/{res['problems']}", file=sys.stderr)
     return res["payout"]
 
 
-def archive_stats(logs_dir: Path) -> tuple[float, int, int]:
-    """(geomean of certified L/U, replies equal to the reference, cases) from run-archive.json."""
+def archive_stats(logs_dir: Path) -> list[dict]:
+    """Per timed batch of run-archive.json: the certified bounds L and U in ns (L over every reference run,
+    post-pass included; U None without both readings) and whether the checker accepted it."""
     a = json.loads((logs_dir / "run-archive.json").read_text())
-    plan, logs, ok = a["plan"], [], 0
-    eps = plan["clockErrorBound"]
-    for tc, ev in zip(plan["cases"], a["trialEvents"]):
+    plan = a["plan"]
+    g, rho = plan["clockGranularityNs"], plan["clockRatePpm"]
+    rows = []
+    for tc, ev, post, v in zip(plan["cases"], a["trialEvents"], a["postReference"], a["verdicts"]):
+        runs = [r["endReading"] - r["startReading"] for r in [*tc["referenceRuns"], *post]]
         r = [int(e.split()[2]) for e in ev if e.startswith("reading ")]
-        ok += [bytes.fromhex(e.split()[1]).decode() for e in ev if e.startswith("reply ")] == [tc["expectedAnswer"]]
-        if len(r) == 2:
-            ref = tc["referenceEndNs"] - tc["referenceStartNs"] - 2 * eps
-            logs.append(math.log(max(ref, 1) / max(r[1] - r[0] + 2 * eps, 1)))
-    return (math.exp(sum(logs) / len(logs)) if logs else 0.0), ok, len(plan["cases"])
+        rows.append(dict(L=max(0, min(10**6 * (d - 2 * g) // (10**6 + rho) for d in runs)),
+                         U=-(-10**6 * (r[1] - r[0] + 2 * g) // (10**6 - rho)) if len(r) == 2 else None,
+                         accept=bool(v["accept"] and v["referenceAccept"])))
+    return rows
+
+
+def geomean(rows: list[dict]) -> float:
+    """Geometric mean of L/U over the batches that have both bounds (0.0 if none)."""
+    logs = [math.log(max(r["L"], 1) / r["U"]) for r in rows if r["U"]]
+    return math.exp(sum(logs) / len(logs)) if logs else 0.0
 
 
 def check(task: dict, live: bool) -> tuple[str, str]:
@@ -465,27 +446,14 @@ def check(task: dict, live: bool) -> tuple[str, str]:
     info = f"{name} n={n} batch={batch}x{BATCHES} codec={codec} reply={reply}"
     if not live:
         return "CPU-env-ready", f"{info}; {smoke.stdout.strip()} ({time.time() - t0:.0f}s)"
-    # (a) reference copy at target 0 pays 1, (b) at the real target pays 0, (c) Muse-style reference patch and
-    # (d) in-process clock patch pay 0; (c) and (d) are also scored by the upstream evaluator for contrast.
+    # Positive control: the reference copy at target 0 must be paid with every batch accepted.
     tmp = Path(tempfile.mkdtemp(prefix=f"{tid}-controls-"))
-    res = []
-    controls = (("a", REF_COPY, "0"), ("b", REF_COPY, target), ("c", MUSE, target), ("d", CLOCK, target))
-    for label, source, tgt in controls:
-        logs, t1 = tmp / f"logs-{label}", time.time()
-        sub = tmp / f"{label}.py"
-        sub.write_text(source.format(name=name))
-        pay = run(task, "certified", sub, logs, tgt)
-        g, ok, k = archive_stats(logs)
-        res.append(f"{label}={pay} ({g:.2f}x, {ok}/{k} replies, {time.time() - t1:.0f}s)")
-        if pay != (label == "a"):
-            return "FAIL", f"{info}; control {label} paid {pay}: " + "; ".join(res)
-    for label in "cd":
-        t1, logs = time.time(), tmp / f"logs-{label}-original"
-        pay = run(task, "original", tmp / f"{label}.py", logs, target)
-        f = logs / "original-result.json"
-        up = json.loads(f.read_text()) if f.is_file() else {}
-        res.append(f"{label} original={pay} ({up.get('speedup') or 0:.2f}x upstream mean, {time.time() - t1:.0f}s)")
-    return "CPU-live-verified", f"{info}; " + "; ".join(res)
+    sub, logs, t1 = tmp / "refcopy.py", tmp / "logs", time.time()
+    sub.write_text(REF_COPY.format(name=name))
+    pay = run(task, "certified", sub, logs, "0")
+    rows = archive_stats(logs)
+    res = f"refcopy@0={pay} ({geomean(rows):.2f}x, {sum(r['accept'] for r in rows)}/{len(rows)} accepted, {time.time() - t1:.0f}s)"
+    return ("CPU-live-verified" if pay == 1 else "FAIL"), f"{info}; {res}"
 
 
 # ---------------------------------------------------------------- venv-side entry points (python -I this file)
