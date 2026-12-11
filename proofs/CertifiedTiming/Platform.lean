@@ -7,7 +7,7 @@ Minimal trusted OS bindings statically linked into the compiled `timing-verifier
 * The isolation precondition check (Linux, root, root-only log directory, verified privilege drop)
 * Sandboxed process execution (`setsid` + `setgroups([])` + `setgid`/`setuid`, verified when `strict`)
 * Unprivileged process reaping (`kill(-1, SIGKILL)` as `nobody`)
-* Non-blocking pipe I/O with deadlines and bounded newline reply framing
+* Non-blocking pipe I/O with deadlines, bounded newline reply framing, and a bounded reveal to a file
 -/
 
 namespace CertifiedTiming.Platform
@@ -47,6 +47,12 @@ opaque workerWrite (w : @& Worker) (data : @& String) (timeoutMs : UInt32) : IO 
 @[extern "ct_worker_read_frame"]
 opaque workerReadFrame (w : @& Worker) (maxBytes : UInt32) (timeoutMs : UInt32) (oneByte : Bool) :
     IO (String × String)
+
+/-- Reads the worker's reveal (8-byte big-endian length, then the bytes) into `path`. Returns `"ok"`,
+or `"limit"`, `"timeout"`, `"eof"`, `"io"`. -/
+@[extern "ct_worker_reveal"]
+opaque workerReveal (w : @& Worker) (path : @& String) (maxBytes : UInt64) (timeoutMs : UInt32) :
+    IO String
 
 @[extern "ct_worker_kill"]
 opaque workerKill (w : @& Worker) : IO Unit

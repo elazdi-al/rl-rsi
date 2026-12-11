@@ -26,17 +26,20 @@ private def hasEdge (mask u v : Nat) : Bool :=
   | 1, 2 => mask.testBit 2
   | _, _ => false
 
+private def isIsomorphism (input reply : Bytes) : Bool :=
+  match input, reply with
+  | [src, dst], [a, b, c, 10] =>
+    decide (a < 3 ∧ b < 3 ∧ c < 3 ∧ a ≠ b ∧ a ≠ c ∧ b ≠ c) &&
+      hasEdge src 0 1 == hasEdge dst a b &&
+      hasEdge src 0 2 == hasEdge dst a c &&
+      hasEdge src 1 2 == hasEdge dst b c
+  | _, _ => false
+
 /-- Three-vertex graph isomorphism task: reply gives vertex images `[a, b, c, '\n']`. -/
 def graphIsoTask : Task where
   generateInput nonce := if nonce == [1] then [5, 3] else [3, 6]
-  isCorrect input reply :=
-    match input, reply with
-    | [src, dst], [a, b, c, 10] =>
-      decide (a < 3 ∧ b < 3 ∧ c < 3 ∧ a ≠ b ∧ a ≠ c ∧ b ≠ c) &&
-        hasEdge src 0 1 == hasEdge dst a b &&
-        hasEdge src 0 2 == hasEdge dst a c &&
-        hasEdge src 1 2 == hasEdge dst b c
-    | _, _ => false
+  isCorrect := isIsomorphism
+  referenceValid := isIsomorphism
 
 private def evaluator : Evaluator Nat :=
   ⟨ascii "three-vertex-iso", [1], ascii "geomean-5000", .measured, graphIsoTask,

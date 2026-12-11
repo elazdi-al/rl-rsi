@@ -5,7 +5,7 @@
  *   - sandboxed subprocess execution (setsid + setgroups([]) + setgid + setuid, verified)
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
  *   - directory permission locking (chmod 0700)
- *   - non-blocking pipe I/O with deadlines and bounded newline framing
+ *   - non-blocking pipe I/O with deadlines, bounded newline framing, and a bounded reveal to a file
  */
 
 #define _GNU_SOURCE
@@ -360,6 +360,58 @@ LEAN_EXPORT lean_obj_res ct_worker_read_frame(
     lean_ctor_set(pair, 0, s_status);
     lean_ctor_set(pair, 1, s_frame);
     return lean_io_result_mk_ok(pair);
+}
+
+/* Reads exactly `want` bytes from the worker before `deadline`. Returns NULL on success, else the failure. */
+static const char *read_exact(CtWorker *w, char *buf, size_t want, uint64_t deadline) {
+    size_t len = 0;
+    while (len < want) {
+        uint64_t now = monotonic_ns();
+        if (now >= deadline) return "timeout";
+        struct pollfd pfd = { .fd = w->out_fd, .events = POLLIN, .revents = 0 };
+        int rc = poll(&pfd, 1, (int)((deadline - now) / 1000000ULL) + 1);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc <= 0) return "timeout";
+        ssize_t n = read(w->out_fd, buf + len, want - len);
+        if (n == 0) return "eof";
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+            return "eof";
+        }
+        len += (size_t)n;
+    }
+    return NULL;
+}
+
+/* ct_worker_reveal : Worker -> String -> UInt64 -> UInt32 -> IO String
+ * Reads the reveal (8-byte big-endian length, then that many bytes) into the file `path`, which it
+ * truncates first. Returns "ok", or "limit" (longer than max_bytes), "timeout", "eof" or "io". */
+LEAN_EXPORT lean_obj_res ct_worker_reveal(
+    b_lean_obj_arg wobj, b_lean_obj_arg path, uint64_t max_bytes, uint32_t timeout_ms, lean_obj_arg world
+) {
+    CtWorker *w = (CtWorker *)lean_get_external_data(wobj);
+    const char *status = "eof";
+    int fd = open(lean_string_cstr(path), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        status = "io";
+    } else if (w && !w->closed && w->out_fd >= 0) {
+        uint64_t deadline = monotonic_ns() + (uint64_t)timeout_ms * 1000000ULL;
+        unsigned char head[8];
+        static char chunk[65536];
+        uint64_t left = 0;
+        status = read_exact(w, (char *)head, sizeof(head), deadline);
+        for (size_t i = 0; i < sizeof(head); i++) left = (left << 8) | head[i];
+        if (!status && left > max_bytes) status = "limit";
+        while (!status && left > 0) {
+            size_t want = left < sizeof(chunk) ? (size_t)left : sizeof(chunk);
+            status = read_exact(w, chunk, want, deadline);
+            if (!status && write(fd, chunk, want) != (ssize_t)want) status = "io";
+            left -= want;
+        }
+        if (!status) status = "ok";
+    }
+    if (fd >= 0) close(fd);
+    return lean_io_result_mk_ok(lean_mk_string(status));
 }
 
 /* ct_worker_kill : Worker -> IO Unit */

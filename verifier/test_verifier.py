@@ -46,6 +46,26 @@ HONEST_CANDIDATE = textwrap.dedent("""\
         return b.x * b.x
 """)
 
+# A worker that takes over its own reply channel: `{body}` runs in place of the driver's commit and reveal,
+# with `frame()` computing the real output, `commit(data)` and `reveal(data)` writing the two messages.
+HIJACKED_WORKER = """\
+import hashlib, os, sys, time, __main__
+_region = __main__.run_region
+
+def _hijacked(spec, lib, payload):
+    caller = sys._getframe(1).f_locals
+    if "disclosed" not in caller:
+        return _region(spec, lib, payload)
+    fd = caller["reply_fd"]
+    frame = lambda: _region(spec, lib, payload)
+    commit = lambda data: os.write(fd, hashlib.sha256(data).hexdigest().encode() + b"\\n")
+    reveal = lambda data: __main__.write_all(fd, len(data).to_bytes(8, "big") + data)
+    {body}
+    os._exit(0)
+
+__main__.run_region = _hijacked
+"""
+
 
 class CertifiedVerifierTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -67,7 +87,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _write_spec(self, filename: str, run_body: str, batch_size: int = 3, target: str = "10",
-                    reference: str = "slowref") -> Path:
+                    reference: str = "slowref", extra: str = "") -> Path:
         path = self.root / filename
         path.write_text(textwrap.dedent(f"""\
             import sys
@@ -82,7 +102,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             def cases(): return [1, 2, 3, 4, 5, 6]
             def prepare(lib, x): return lib.Box(x)
             def run(lib, box): {run_body}
-        """))
+        """) + textwrap.dedent(extra))
         os.chmod(path, 0o644)
         return path
 
@@ -121,6 +141,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         payout, out = self._run_verifier(HONEST_CANDIDATE)
         self.assertEqual(payout, 1, out)
         self.assertEqual(stat.S_IMODE(self.logs_dir.stat().st_mode), 0o700)
+        self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
 
     def test_committed_plan_unreadable_by_candidate(self) -> None:
         drop = self.root / "drop"
@@ -128,21 +149,81 @@ class CertifiedVerifierTests(unittest.TestCase):
         os.chmod(drop, 0o777)
         reader = f"""\
             import pathlib
-            try:
-                got = pathlib.Path({str(self.logs_dir / "evaluation-plan.json")!r}).read_text()
-            except PermissionError:
-                got = "denied"
-            pathlib.Path({str(drop / "plan")!r}).write_text(got)
+            got = []
+            for name in ("evaluation-plan.json", "case-0.json", "reference-0.bin"):
+                try:
+                    got.append(pathlib.Path({str(self.logs_dir)!r}, name).read_bytes().decode("latin-1"))
+                except PermissionError:
+                    got.append("denied")
+            pathlib.Path({str(drop / "got")!r}).write_text("|".join(got))
             class Box:
                 def __init__(self, x): self.x = x
             def square(b): return b.x * b.x
         """
         self._run_verifier(reader)
-        got = (drop / "plan").read_text()
+        got = (drop / "got").read_text()
         if ISOLATED:
-            self.assertEqual(got, "denied")
+            self.assertEqual(got, "denied|denied|denied")
         else:
-            self.assertIn("expectedAnswer", got)
+            self.assertIn("referenceDigest", got)
+        self.assertNotIn("expectedAnswer", (self.logs_dir / "evaluation-plan.json").read_text())
+
+    def test_mode_switch_guess_in_timed_run_blocked(self) -> None:
+        switching = """\
+            import sys
+            TIMED = "--worker" in sys.argv
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return 1 if TIMED else b.x * b.x
+        """
+        honest_in_veto = (
+            f"import sys; sys.path.insert(0, {str(self.app_dir)!r}); import candidate_pkg as c; "
+            "assert all(c.square(c.Box(x)) == x * x for x in range(9))"
+        )
+        score, out = self._run_verifier(switching, veto_cmd=(sys.executable, "-I", "-c", honest_in_veto))
+        self.assertEqual(score, 0, out)
+        self.assertTrue(self.archive["vetoTestsPassed"], out)
+        self.assertEqual([v["accept"] for v in self.archive["verdicts"]], [False, False], out)
+
+    def test_tolerant_check_accepts_float_noise(self) -> None:
+        tolerant = self._write_spec("tolerant_spec.py", run_body="return lib.square(box)", extra="""
+            def encode(output): return repr(float(output)).encode()
+            def check(case, reference, candidate): return abs(float(reference) - float(candidate)) <= 1e-6
+        """)
+        noisy = HONEST_CANDIDATE.replace("return b.x * b.x", "return b.x * b.x + {noise}")
+        score, out = self._run_verifier(noisy.format(noise="1e-9"), spec_path=tolerant)
+        self.assertEqual(score, 1, out)
+        self.assertEqual(self._run_verifier(noisy.format(noise="1e-3"), spec_path=tolerant)[0], 0)
+        self.assertEqual(self._run_verifier(noisy.format(noise="1e-9"))[0], 0)
+
+    def _verdicts(self) -> list[tuple[str, bool]]:
+        return [(v["reveal"], v["accept"]) for v in self.archive["verdicts"]]
+
+    def test_commitment_must_match_reveal(self) -> None:
+        mismatch = HONEST_CANDIDATE + HIJACKED_WORKER.format(body='real = frame(); commit(b"other" + real); reveal(real)')
+        score, out = self._run_verifier(mismatch)
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self._verdicts(), [("ok", False)] * 2, out)
+
+    def test_work_during_reveal_blocked(self) -> None:
+        slow = HONEST_CANDIDATE.replace("return b.x * b.x", "import time; time.sleep(0.015); return b.x * b.x")
+        early = slow + HIJACKED_WORKER.format(body='os.write(fd, b"0" * 64 + b"\\n"); reveal(frame())')
+        score, out = self._run_verifier(early)
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self._verdicts(), [("ok", False)] * 2, out)
+
+    def test_late_or_oversize_reveal_blocked(self) -> None:
+        impatient = self._write_spec("impatient_spec.py", run_body="return lib.square(box)",
+                                     extra="REVEAL_TIMEOUT_MS = 200\n")
+        late = HONEST_CANDIDATE + HIJACKED_WORKER.format(body="real = frame(); commit(real); time.sleep(1.0); reveal(real)")
+        score, out = self._run_verifier(late, spec_path=impatient)
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self._verdicts(), [("timeout", False)] * 2, out)
+
+        small = self._write_spec("small_spec.py", run_body="return lib.square(box)", extra="MAX_REVEAL_BYTES = 16\n")
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=small)
+        self.assertEqual(score, 0, out)
+        self.assertEqual(self._verdicts(), [("limit", False)] * 2, out)
 
     def test_slow_and_wrong_rejected(self) -> None:
         slow = """\

@@ -1,15 +1,30 @@
-"""Minimal stateless Python driver invoked by the compiled native Lean `timing-verifier`.
+"""Trusted stateless Python driver invoked by the compiled native Lean `timing-verifier`.
+
+A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, SPEEDUP_TARGET, `cases()`, `prepare(lib, case)`,
+`run(lib, state)`, optionally BATCH_SIZE, REFERENCE_REPEATS, REVEAL_TIMEOUT_MS, MAX_REVEAL_BYTES, `warmup()`, and
+two optional correctness hooks:
+
+  encode(output) -> bytes                                   default: compact JSON
+  check(case, reference_bytes, candidate_bytes) -> bool     default: byte equality
+
+`encode` runs inside the timed region on both sides. `check` runs only in the checker and must parse the
+candidate bytes with a safe decoder (no pickle, no eval).
 
 Modes:
-  --reference <spec.py> <app_dir> <clock_id> <verifier_bin>
-      Runs BEFORE any candidate code is ever imported. Times the clean reference on batches of
-      distinct cases and emits `{plan, payloads, workerInit}` JSON for the Lean task manager.
-      `workerInit` contains ZERO test-case payloads.
+  --reference <spec.py> <app_dir> <logs_dir> <clock_id> <verifier_bin>
+      Runs before any candidate code is imported. Times the reference region (payload bytes in, encoded
+      output bytes out) on batches of distinct cases, stores `case-<i>.json` and `reference-<i>.bin` in the
+      root-only log directory, and emits `{plan, workerInit}`. `workerInit` holds no case payload.
 
   --worker <app_dir>
-      Runs inside an unprivileged isolated process (`nobody`) spawned by Lean. Imports the
-      candidate module, runs optional dummy warmup, signals `ready\\n`, then waits for Lean to
-      start the external clock and disclose the secret case batch on stdin.
+      Runs unprivileged and sandboxed. Imports the candidate, warms up, writes `ready\\n`, waits for the
+      manager to start the clock and disclose a batch, replies with the SHA-256 commitment of its encoded
+      output, then reveals the output itself (8-byte big-endian length, then the bytes).
+
+  --check <spec.py> <logs_dir> <commitment | -> ...
+      The trusted checker. Never imports reference or candidate code. For case i it accepts iff the revealed
+      bytes in `reveal-<i>.bin` hash to the commitment and every item passes the spec's `check` against the
+      stored reference output.
 """
 
 import gc
@@ -25,7 +40,6 @@ from fractions import Fraction
 from pathlib import Path
 
 CLOCK_ERROR_BOUND_NS = 1000
-MAX_RAW_REPLY_BYTES = 255  # fits within CertifiedTiming.maxReplyBytes (256) including '\n'
 
 
 def read_clock_ns() -> int:
@@ -43,11 +57,38 @@ def load_spec(source: str) -> types.ModuleType:
     return spec
 
 
-def format_reply(results) -> str:
-    raw = json.dumps(results, separators=(",", ":"))
-    if len(raw.encode()) <= MAX_RAW_REPLY_BYTES:
-        return raw + "\n"
-    return sha256_hex(raw.encode()) + "\n"
+def claim_stdout() -> int:
+    """Keeps the protocol channel private: returns a duplicate of fd 1 and points fd 1 at stderr."""
+    channel = os.dup(1)
+    os.dup2(2, 1)
+    return channel
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def pack(items: list[bytes]) -> bytes:
+    return b"".join(len(item).to_bytes(8, "big") + item for item in items)
+
+
+def unpack(frame: bytes) -> list[bytes]:
+    items, at = [], 0
+    while at < len(frame):
+        end = at + 8 + int.from_bytes(frame[at:at + 8], "big")
+        if at + 8 > len(frame) or end > len(frame):
+            raise ValueError("malformed output frame")
+        items.append(frame[at + 8:end])
+        at = end
+    return items
+
+
+def run_region(spec, lib, payload: bytes) -> bytes:
+    """The timed region, the same code for reference and candidate: payload bytes in, output frame out."""
+    encode = getattr(spec, "encode", lambda output: json.dumps(output, separators=(",", ":")).encode())
+    return pack([bytes(encode(spec.run(lib, spec.prepare(lib, case)))) for case in json.loads(payload)])
 
 
 def hash_candidate_artifact(app_dir: Path, module_name: str) -> str:
@@ -59,15 +100,18 @@ def hash_candidate_artifact(app_dir: Path, module_name: str) -> str:
     return h.hexdigest()
 
 
-def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin: str) -> None:
-    app_dir = Path(app_dir_str)
+def run_reference(spec_path: str, app_dir_str: str, logs_dir_str: str, clock_id: str, verifier_bin: str) -> None:
+    out = claim_stdout()
+    os.umask(0o077)
+    app_dir, logs_dir = Path(app_dir_str), Path(logs_dir_str)
     spec_source = Path(spec_path).read_text()
     spec = load_spec(spec_source)
+    artifact = hash_candidate_artifact(app_dir, spec.CANDIDATE_MODULE)
 
     ref_lib = importlib.import_module(spec.REFERENCE_MODULE)
     warmup_case = spec.warmup() if hasattr(spec, "warmup") else None
     if warmup_case is not None:
-        spec.run(ref_lib, spec.prepare(ref_lib, warmup_case))
+        run_region(spec, ref_lib, json.dumps([warmup_case]).encode())
 
     raw_cases = list(spec.cases())
     batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
@@ -75,48 +119,49 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
     if not batches:
         raise ValueError("timing_spec.cases() returned no cases")
 
-    cases, payloads = [], []
-    for batch in batches:
+    cases = []
+    for index, batch in enumerate(batches):
         # Enforce distinct cases within every batch to prevent intra-batch memoization.
         encoded_items = [json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch]
         if len(set(encoded_items)) != len(encoded_items):
             raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
+        payload = json.dumps(batch, separators=(",", ":")).encode()
 
         # Keep the fastest of REFERENCE_REPEATS clean runs: each is a genuine pre-candidate call, and the
         # minimum only lowers L, so host noise during reference timing cannot inflate the speedup.
-        start_ns, end_ns, best_results = 0, 1 << 62, None
+        start_ns, end_ns, best_frame = 0, 1 << 62, None
         for _ in range(max(1, int(getattr(spec, "REFERENCE_REPEATS", 3)))):
             gc.collect()
             gc.disable()
             try:
                 t0 = read_clock_ns()
-                results = [spec.run(ref_lib, spec.prepare(ref_lib, c)) for c in batch]
+                frame = run_region(spec, ref_lib, payload)
                 t1 = read_clock_ns()
             finally:
                 gc.enable()
             if t1 - t0 < end_ns - start_ns:
-                start_ns, end_ns, best_results = t0, t1, results
+                start_ns, end_ns, best_frame = t0, t1, frame
 
-        payload = json.dumps(batch, separators=(",", ":"))
+        (logs_dir / f"case-{index}.json").write_bytes(payload)
+        (logs_dir / f"reference-{index}.bin").write_bytes(best_frame)
         cases.append(
             dict(
                 nonce=secrets.token_hex(16),
-                input=sha256_hex(payload.encode()),
-                expectedAnswer=format_reply(best_results),
+                input=sha256_hex(payload),
+                referenceDigest=sha256_hex(best_frame),
                 referenceStartNs=start_ns,
                 referenceEndNs=end_ns,
             )
         )
-        payloads.append(payload)
 
     # Rational target p/q is encoded as speedupTarget=p, batchSize=q: Lean's speedupRule then checks
     # p^n * prod(U) <= q^n * prod(L), i.e. geomean(L/U) >= p/q, with no float rounding.
     target = Fraction(str(spec.SPEEDUP_TARGET))
     plan = dict(
-        schema="certified-timing/1",
+        schema="certified-timing/2",
         runId=secrets.token_hex(16),
         consumer="harbor-verifier",
-        candidateArtifact=hash_candidate_artifact(app_dir, spec.CANDIDATE_MODULE),
+        candidateArtifact=artifact,
         referenceVersion=f"{spec.REFERENCE_MODULE} {getattr(ref_lib, '__version__', '')}".strip(),
         candidateClock=clock_id,
         referenceClock=clock_id,
@@ -125,16 +170,16 @@ def run_reference(spec_path: str, app_dir_str: str, clock_id: str, verifier_bin:
         clockErrorBound=CLOCK_ERROR_BOUND_NS,
         speedupTarget=target.numerator,
         batchSize=target.denominator,
+        revealTimeoutMs=int(getattr(spec, "REVEAL_TIMEOUT_MS", 60_000)),
+        maxRevealBytes=int(getattr(spec, "MAX_REVEAL_BYTES", 1 << 26)),
         cases=cases,
     )
-    # workerInit deliberately omits all test-case payloads (disclosed only after startClock).
     worker_init = json.dumps(dict(spec=spec_source, warmup=warmup_case), separators=(",", ":"))
-    sys.stdout.write(json.dumps(dict(plan=plan, payloads=payloads, workerInit=worker_init)))
+    write_all(out, json.dumps(dict(plan=plan, workerInit=worker_init)).encode())
 
 
 def run_worker(app_dir_str: str) -> None:
-    reply_fd = os.dup(1)
-    os.dup2(2, 1)  # isolate protocol channel from candidate stdout
+    reply_fd = claim_stdout()
 
     init = json.loads(sys.stdin.buffer.readline())
     spec = load_spec(init["spec"])
@@ -142,29 +187,58 @@ def run_worker(app_dir_str: str) -> None:
     cand_lib = importlib.import_module(spec.CANDIDATE_MODULE)
 
     if init["warmup"] is not None:
-        spec.run(cand_lib, spec.prepare(cand_lib, init["warmup"]))
+        run_region(spec, cand_lib, json.dumps([init["warmup"]]).encode())
 
     gc.collect()
     gc.disable()
     os.write(reply_fd, b"ready\n")
 
-    # Block until the compiled Lean task manager starts the clock and discloses the secret batch.
+    # Block until the manager starts the clock and discloses the batch.
     disclosed = sys.stdin.buffer.readline()
     if not disclosed:
         return
-    batch = json.loads(disclosed)
-    results = [spec.run(cand_lib, spec.prepare(cand_lib, c)) for c in batch]
-    if "torch" in sys.modules:
-        torch = sys.modules["torch"]
-        if getattr(torch, "cuda", None) is not None and torch.cuda.is_available():
-            torch.cuda.synchronize()
-    os.write(reply_fd, format_reply(results).encode())
+    frame = run_region(spec, cand_lib, disclosed)
+    os.write(reply_fd, sha256_hex(frame).encode() + b"\n")
+    write_all(reply_fd, len(frame).to_bytes(8, "big") + frame)
+
+
+def run_check(spec_path: str, logs_dir_str: str, commitments: list[str]) -> None:
+    out = claim_stdout()
+    logs_dir = Path(logs_dir_str)
+    spec = load_spec(Path(spec_path).read_text())
+    check = getattr(spec, "check", lambda case, reference, candidate: reference == candidate)
+
+    verdicts = []
+    for index, commitment in enumerate(commitments):
+        batch = json.loads((logs_dir / f"case-{index}.json").read_bytes())
+        reference = unpack((logs_dir / f"reference-{index}.bin").read_bytes())
+
+        def accepted(frame: bytes) -> bool:
+            try:
+                outputs = unpack(frame)
+                return len(outputs) == len(batch) and all(
+                    check(c, r, o) == True for c, r, o in zip(batch, reference, outputs)  # noqa: E712
+                )
+            except Exception:
+                return False
+
+        reveal = (logs_dir / f"reveal-{index}.bin").read_bytes() if commitment != "-" else b""
+        verdicts.append(
+            dict(
+                accept=commitment != "-" and sha256_hex(reveal) == commitment and accepted(reveal),
+                referenceAccept=accepted(pack(reference)),
+            )
+        )
+    write_all(out, json.dumps(verdicts).encode())
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 6 and sys.argv[1] == "--reference":
-        run_reference(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
-    elif len(sys.argv) == 3 and sys.argv[1] == "--worker":
-        run_worker(sys.argv[2])
+    mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
+    if mode == "--reference" and len(args) == 5:
+        run_reference(*args)
+    elif mode == "--worker" and len(args) == 1:
+        run_worker(*args)
+    elif mode == "--check" and len(args) >= 2:
+        run_check(args[0], args[1], args[2:])
     else:
         sys.exit(2)

@@ -27,10 +27,13 @@ def ascii (s : String) : Bytes := s.toList.map Char.toNat
 
 /-! ## Task, Policy, and Trial Binding -/
 
-/-- A task derives the test-case input from an issued nonce and checks candidate replies. -/
+/-- A task derives the test-case input from an issued nonce and decides correctness.
+`isCorrect input reply` judges a candidate's timed reply, which in the deployed protocol is the
+commitment to its output. `referenceValid input reply` judges the reference's recorded reply. -/
 structure Task where
   generateInput : Bytes → Bytes
   isCorrect : Bytes → Bytes → Bool
+  referenceValid : Bytes → Bytes → Bool
 
 /-- Evaluation policy fixed by the task manager. Times are in clock ticks;
 `clockErrorBound` is the maximum per-reading clock error `ε`. -/

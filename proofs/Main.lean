@@ -44,7 +44,7 @@ def main : List String → IO UInt32
     return 0
   | ["drive", planPath] => do
     let some plan := decodeJson (← IO.FS.readFile planPath) EvaluationPlan | return 1
-    let _ ← driveProtocolIO plan.toTask
+    let _ ← driveProtocolIO (plan.toTask [])
     return 0
   | _ => do
     IO.eprintln "usage: timing-verifier run <spec.py> [...] | verify <plan.json> <archive.json> | drive <plan.json>"

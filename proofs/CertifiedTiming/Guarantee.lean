@@ -51,13 +51,14 @@ structure CaseSpec where
   deriving DecidableEq, Repr
 
 /-- Computes the certified reference lower bound `L_i` for a test case.
-For a measured reference, checks `startReading ≤ endReading`, a complete reply, and correctness,
+For a measured reference, checks `startReading ≤ endReading`, a complete reply, and its validity,
 and returns `max(0, endReading - startReading - 2 * ε_ref)` (using Nat truncated subtraction). -/
 def CaseSpec.referenceLowerBound (T : Task) (ε : Nat) (c : CaseSpec) : Option Nat :=
   match c.reference with
   | .published ticks => some ticks
   | .measured startReading endReading reply =>
-    if startReading ≤ endReading ∧ isCompleteReply reply ∧ T.isCorrect (T.generateInput c.nonce) reply then
+    if startReading ≤ endReading ∧ isCompleteReply reply ∧
+        T.referenceValid (T.generateInput c.nonce) reply then
       some (endReading - startReading - 2 * ε)
     else none
 
@@ -289,7 +290,7 @@ theorem reference_lower_bound_sound {T : Task} {m : EvaluationManifest}
     {c : CaseSpec} {r : ReferenceExecution} {bound : Nat}
     (hRef : FaithfulReference T m c r)
     (hBound : c.referenceLowerBound T m.referenceClockErrorBound = some bound) :
-    T.isCorrect r.input r.reply = true ∧ bound ≤ r.actualDuration := by
+    T.referenceValid r.input r.reply = true ∧ bound ≤ r.actualDuration := by
   simp only [CaseSpec.referenceLowerBound, hRef.recorded] at hBound
   split at hBound
   · rename_i hgood
