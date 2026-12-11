@@ -102,8 +102,10 @@ RULES = {
         "- 1e-5, cost <= stored reference cost + 1e-5) AND flow <= capacity + 1e-5 on every arc. The capacity "
         "test is added: upstream never compares the flow with the capacities, so one huge flow on the absent "
         "arc s->t passes upstream for every instance",
-        "<= max_v P(max flow = v), measured by `delta`: a flow within the capacities that reaches the "
-        "reference value has exactly the maximum-flow value of the instance"),
+        "<= max_v P(max flow = v): a flow within the capacities that reaches the reference value has exactly the "
+        "maximum-flow value of the instance. `delta` measured 0.052 (v = 25, 20000 instances), at most 0.058 with "
+        "four standard errors, so 6 per batch gives 3.8e-8 < 2^-20. Not covered: solving 5 of the 6 and guessing "
+        "one flow succeeds with probability up to 0.058"),
     "cholesky_factorization": (
         "is_solution: L finite, lower triangular, allclose(L L^T, A, atol 1e-6)", SEED.format("two random matrices")),
     "fft_convolution": (
@@ -134,8 +136,9 @@ RULES = {
         "components", SEED.format("the principal axes of two random matrices")),
     "kmeans": (
         "is_solution: labels in [0, k) and 0.95 * loss(labels) <= loss(stored reference labels) + 1e-5",
-        "2^-32: a fixed labelling of fresh Gaussian points has loss concentrated near (n - k) d sigma^2, and the "
-        "reference loss is far lower (ratio measured by `delta`), so no fixed labelling passes for a second seed"),
+        "no counting bound. The points come in cluster order, so the strongest fixed labelling is i // 20; `delta` "
+        "measured 0.95 * its loss at 1.52 times the reference loss or more (median 1.60) on 2000 of 2000 instances "
+        "(accepted only at <= 1). Per-sub-instance acceptance of 0.42 would still give 2^-20 at 16 per batch"),
     "kalman_filter": (
         "is_solution: shapes, finite, x0, dynamics and measurement equations within 1e-5, objective <= stored "
         "reference objective * (1 + 1e-5)", SEED.format("two random measurement sequences")),
@@ -666,8 +669,10 @@ def _delta(tid: str, samples: str = "2000") -> int:
         from AlgoTuneTasks.max_flow_min_cost.max_flow_min_cost import dict_to_graph
         values = collections.Counter(nx.maximum_flow_value(*dict_to_graph(task.generate_problem(ns["N"], s))) for s in seeds)
         v, c = values.most_common(1)[0]
-        print(f"max_v P(max flow = v) ~ {c / len(seeds):.4f} at v={v} over {len(seeds)} instances; "
-              f"delta^{TASKS[tid][2]} = {(c / len(seeds)) ** TASKS[tid][2]:.3g}")
+        p = c / len(seeds)
+        high = p + 4 * (p * (1 - p) / len(seeds)) ** 0.5  # four standard errors above the estimate
+        print(f"max_v P(max flow = v) ~ {p:.4f} at v={v} over {len(seeds)} instances ({len(values)} distinct values), "
+              f"at most {high:.4f} with four standard errors; per batch of {TASKS[tid][2]}: {high ** TASKS[tid][2]:.3g}")
     elif ns["NAME"] == "kmeans":
         ratios = []
         for s in seeds:
@@ -679,8 +684,9 @@ def _delta(tid: str, samples: str = "2000") -> int:
 
             np.random.seed(s)
             ratios.append(0.95 * loss(np.arange(len(X)) // (len(X) // k)) / loss(np.asarray(task.solve(p))))
-        print(f"0.95 * loss(generator's planted labelling) / loss(reference): min {min(ratios):.3f}, "
-              f"median {sorted(ratios)[len(ratios) // 2]:.3f} over {len(seeds)} instances (accepted only if <= 1)")
+        print(f"0.95 * loss(fixed labelling i // (n / k)) / loss(reference): min {min(ratios):.3f}, "
+              f"median {sorted(ratios)[len(ratios) // 2]:.3f} over {len(seeds)} instances (accepted only if <= 1); "
+              f"accepted {sum(x <= 1 for x in ratios)} of {len(seeds)}")
     else:
         print(f"{ns['NAME']}: delta is a counting argument, see RULES")
     return 0
