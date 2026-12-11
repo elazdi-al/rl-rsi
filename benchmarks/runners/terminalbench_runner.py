@@ -39,8 +39,8 @@ TASKS = {
              "isomorphic: keys are the G1 nodes, values the G2 nodes, every G1 edge maps to a G2 edge; null "
              "required for a pair NetworkX found non-isomorphic",
         delta="E|Aut(G)|/300! for an isomorphic pair (a fixed mapping must be an isomorphism of a fresh relabelling) "
-              "and about 1/2 for a blind null on one pair; every timed batch holds at least one isomorphic pair, so "
-              "the per-batch bound is the first",
+              "and 1 for a blind null on a non-isomorphic pair; every timed batch holds two isomorphic pairs, so "
+              "the per-batch bound is the square of the first",
         timing="geomean speedup over 5 batches of 4 fresh pairs of 300-node 5-regular graphs, isomorphic or not; "
                "times graph construction + vf2pp_isomorphism (upstream times only vf2pp_is_isomorphic)"),
     "stress-vf2-50000x": dict(
@@ -125,7 +125,7 @@ VF2_PROBE = '''
 _CANNED = []
 
 
-def _nx_within_limit(pair):
+def _nx_within_limit(pair, at_least=0.0):
     return True
 
 
