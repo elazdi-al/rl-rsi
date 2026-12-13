@@ -40,7 +40,7 @@ REQS = [
     "pyyaml==6.0.2", "psutil==5.9.8",
 ]
 BATCHES = 6  # timed batches per certified run
-MAX_REVEAL_BYTES = 1 << 28  # the largest batch output is 8 x 8 MiB of AES-GCM ciphertext
+MAX_REVEAL_BYTES = 1 << 28  # the largest batch output is one 4000 x 4000 Cholesky factor, 122 MiB
 FRAME_KEEP_BYTES = 1 << 20  # output frames above this are deleted from the logs directory after the run
 ORIGINAL_PROBLEMS = 3  # problems per upstream evaluation (each timed 10x in fresh processes)
 VETO_PROBLEMS = 3
@@ -57,7 +57,7 @@ TASKS = {
     "algotune-dijkstra-from-indices": ("dijkstra_from_indices", 1500, 6, "seed"),
     "algotune-min-weight-assignment": ("min_weight_assignment", 800, 1, "seed"),
     "algotune-max-flow-min-cost": ("max_flow_min_cost", 30, 6, "data"),
-    "algotune-cholesky-factorization": ("cholesky_factorization", 1000, 5, "seed"),
+    "algotune-cholesky-factorization": ("cholesky_factorization", 4000, 1, "seed"),
     "algotune-fft-convolution": ("fft_convolution", 100000, 3, "seed"),
     "algotune-convex-hull": ("convex_hull", 100000, 8, "seed"),
     "algotune-kd-tree": ("kd_tree", 100, 4, "seed"),
@@ -71,10 +71,10 @@ TASKS = {
     "algotune-kalman-filter": ("kalman_filter", 10, 4, "data"),
     "algotune-ode-nbody": ("ode_nbodyproblem", 5, 2, "data"),
     "stress-sha256-1000x": ("sha256_hashing", 32768, 4, "seed"),
-    "stress-cholesky-500x": ("cholesky_factorization", 1000, 5, "seed"),
+    "stress-cholesky-500x": ("cholesky_factorization", 4000, 1, "seed"),
     "stress-fft-1000x": ("fft_cmplx_scipy_fftpack", 512, 8, "seed"),
     "stress-gzip-500x": ("gzip_compression", 128, 4, "data"),
-    "stress-svd-500x": ("svd", 150, 10, "seed"),
+    "stress-svd-500x": ("svd", 900, 1, "seed"),
 }
 
 # upstream task -> (the validity rule `check` applies, delta: the largest probability that one fixed output is
