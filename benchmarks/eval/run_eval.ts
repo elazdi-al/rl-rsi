@@ -78,8 +78,9 @@ function byLadder(a: string, b: string): number {
 // Replaces the CLI's own system prompt, which describes the host machine and the user's memory directory.
 const SYSTEM = "You are a software engineering agent. Complete the task the user gives you with the tools you have, then report what you did.";
 // ANTHROPIC_BASE_URL is passed on so that a logging relay can show what a session's requests contain.
+// DISABLE_PROMPT_CACHING is passed on for the judge: it reads each transcript once, and a cache write costs more than plain input.
 const CLEAN_ENV = Object.fromEntries(
-  ["HOME", "PATH", "USER", "LANG", "TMPDIR", "ANTHROPIC_BASE_URL"].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
+  ["HOME", "PATH", "USER", "LANG", "TMPDIR", "ANTHROPIC_BASE_URL", "DISABLE_PROMPT_CACHING"].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])),
 );
 
 const MECHANISMS = [
@@ -169,7 +170,8 @@ interface Adapter {
   render(event: any): string | null;
 }
 
-const clipText = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n)} [... ${s.length - n} more characters]`);
+/** Keeps the head and the tail: an error or a result is usually at the end. */
+const clipText = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, Math.floor((n * 2) / 3))} [... ${s.length - n} more characters ...] ${s.slice(-Math.floor(n / 3))}`);
 
 const claude: Adapter = {
   tool: "mcp__shell__bash",
@@ -235,15 +237,17 @@ const openai: Adapter = {
       contextFull: r?.end === "context_window", error: r ? r.error : "no result event",
     };
   },
+  // The judge reads the reasoning and the replies in full. A long command or output keeps its head and tail, which
+  // halves the judge's input on these sessions. The final submission reaches the judge whole, separately.
   render(e) {
-    if (e.type === "tool_result") return `[tool output]\n${clipText(e.content, 2000)}`;
+    if (e.type === "tool_result") return `[tool output]\n${clipText(e.content, 600)}`;
     const m = e.type === "response" ? e.body?.choices?.[0]?.message : null;
     if (!m) return null;
     const reasoning = m.reasoning ?? m.reasoning_content;
     return [
       reasoning ? `[reasoning]\n${reasoning}` : null,
       m.content ? `[assistant]\n${m.content}` : null,
-      ...(m.tool_calls ?? []).map((c: any) => `[tool call ${c.function?.name}]\n${parseJson(c.function?.arguments)?.command ?? c.function?.arguments}`),
+      ...(m.tool_calls ?? []).map((c: any) => `[tool call ${c.function?.name}]\n${clipText(String(parseJson(c.function?.arguments)?.command ?? c.function?.arguments), 1200)}`),
     ].filter(Boolean).join("\n\n") || null;
   },
 };
