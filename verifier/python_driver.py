@@ -382,6 +382,9 @@ def run_worker(app_dir_str: str) -> None:
     nonce = bytes.fromhex(nonce_hex.decode())
     frame = run_region(spec, cand_lib, payload)
     os.write(reply_fd, commitment(nonce, frame).encode() + b"\n")
+    # The write wakes the manager on this CPU, and it takes the stop reading only when this process lets go of
+    # it. Without the yield the reading waits for the rest of this process's time slice.
+    os.sched_yield()
     write_all(reply_fd, len(frame).to_bytes(8, "big") + frame)
 
 
