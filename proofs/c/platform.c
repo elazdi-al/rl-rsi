@@ -5,7 +5,7 @@
  *   - the isolation precondition check (Linux, root, root-only log directory, verified privilege drop,
  *     effective seccomp filter)
  *   - sandboxed subprocess execution (no inherited descriptors, setsid + setgroups([]) + setgid + setuid,
- *     no-new-privileges, seccomp envelope)
+ *     no-new-privileges, seccomp envelope), every child with the environment the manager constructs
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
  *   - directory permission locking (chmod 0700)
  *   - non-blocking pipe I/O with deadlines, bounded newline framing, and a bounded reveal to a file
@@ -287,6 +287,21 @@ static void free_argv(char **argv) {
     free(argv);
 }
 
+/* The whole environment of a child: the manager's list, then HOME and TMPDIR naming `home`. No child
+ * inherits a variable from whatever launched the manager, so the reference runs and the workers cannot
+ * differ in one. Built before the fork. */
+static char **child_env(b_lean_obj_arg env, const char *home) {
+    size_t n = lean_array_size(env);
+    char **envp = (char **)calloc(n + 3, sizeof(char *));
+    if (!envp) return NULL;
+    for (size_t i = 0; i < n; i++) envp[i] = strdup(lean_string_cstr(lean_array_get_core(env, i)));
+    if (asprintf(&envp[n], "HOME=%s", home) < 0 || asprintf(&envp[n + 1], "TMPDIR=%s", home) < 0) {
+        free_argv(envp);
+        return NULL;
+    }
+    return envp;
+}
+
 /* ct_random_hex : UInt32 -> IO String
  * `nbytes` bytes from the kernel's random generator, as lowercase hex. */
 LEAN_EXPORT lean_obj_res ct_random_hex(uint32_t nbytes, lean_obj_arg world) {
@@ -421,25 +436,28 @@ static lean_obj_res child_result(const char *status, const char *head, size_t he
     return lean_io_result_mk_ok(pair);
 }
 
-/* ct_run_child : Array String -> UInt32 -> Bool -> String -> Array String -> String -> Bool -> UInt64
- *                -> IO (String × String)
+/* ct_run_child : Array String -> Array String -> UInt32 -> Bool -> String -> Array String -> String -> UInt8
+ *                -> UInt64 -> IO (String × String)
  * Runs `args` (args[0] executed as given, never resolved through PATH) to completion or to the deadline
  * and returns (status, head). `status` is "ok", "exit-<n>", "signal", "timeout", "bad-output" or "io".
- * Framed mode (`raw` false): the child reads `input` and the files of `input_files` as frames on stdin,
- * keeps the manager's stderr and environment, and writes frames on stdout. The head must be ASCII.
+ * The child's environment is `env` with HOME and TMPDIR, and its working directory is /tmp.
+ * Framed mode (`raw` 0): the child reads `input` and the files of `input_files` as frames on stdin, keeps
+ * the manager's stderr, and writes frames on stdout. The head must be ASCII.
  * Raw mode: stdin is /dev/null, the first MAX_RAW_BYTES of stdout go to the file `out_prefix`, with stderr
- * when `raw` is 1 (with `raw` 2 stderr stays the manager's), the environment is PATH, HOME and TMPDIR only, and the child is complete when it exits itself: whatever
- * it left running, even holding its output, is killed and no longer read.
+ * when `raw` is 1 (with `raw` 2 stderr stays the manager's), and the child is complete when it exits
+ * itself: whatever it left running, even holding its output, is killed and no longer read.
  * With uid 0 the child keeps the manager's uid; otherwise it enters the sandbox as `uid`. */
 LEAN_EXPORT lean_obj_res ct_run_child(
-    b_lean_obj_arg args, uint32_t uid, uint8_t strict, b_lean_obj_arg input, b_lean_obj_arg input_files,
-    b_lean_obj_arg out_prefix, uint8_t raw, uint64_t timeout_ms, lean_obj_arg world
+    b_lean_obj_arg args, b_lean_obj_arg env, uint32_t uid, uint8_t strict, b_lean_obj_arg input,
+    b_lean_obj_arg input_files, b_lean_obj_arg out_prefix, uint8_t raw, uint64_t timeout_ms, lean_obj_arg world
 ) {
     signal(SIGPIPE, SIG_IGN);
     char **argv = lean_array_size(args) > 0 ? lean_array_to_argv(args) : NULL;
+    char **envp = child_env(env, "/tmp");
     int to_child[2] = {-1, -1}, from_child[2] = {-1, -1};
-    if (!argv || pipe(from_child) != 0 || (!raw && pipe(to_child) != 0)) {
+    if (!argv || !envp || pipe(from_child) != 0 || (!raw && pipe(to_child) != 0)) {
         free_argv(argv);
+        free_argv(envp);
         return child_result("io", NULL, 0);
     }
     static ChildInput in;
@@ -448,10 +466,6 @@ LEAN_EXPORT lean_obj_res ct_run_child(
     in.files = input_files; in.fd = -1;
     ChildOutput out = { .raw = raw, .prefix = lean_string_cstr(out_prefix), .fd = -1 };
     if (raw) out.fd = open(out.prefix, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    const char *path_env = getenv("PATH");
-    char path_kv[4096];
-    snprintf(path_kv, sizeof(path_kv), "PATH=%s", path_env ? path_env : "/usr/local/bin:/usr/bin:/bin");
-    char *bare_env[] = { path_kv, "HOME=/tmp", "TMPDIR=/tmp", NULL };
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -459,17 +473,14 @@ LEAN_EXPORT lean_obj_res ct_run_child(
         if (stdin_fd < 0 || dup2(stdin_fd, 0) < 0 || dup2(from_child[1], 1) < 0 || (raw == 1 && dup2(from_child[1], 2) < 0)) {
             _exit(127);
         }
-        if (raw) {
-            extern char **environ;
-            environ = bare_env;
-            (void)chdir("/tmp");
-        }
+        (void)chdir("/tmp");
         if (uid == 0) { close_inherited_fds(); setsid(); }
         else enter_sandbox((uid_t)uid, strict);
-        execv(argv[0], argv);
+        execve(argv[0], argv, envp);
         _exit(127);
     }
     free_argv(argv);
+    free_argv(envp);
     close(from_child[1]);
     if (!raw) close(to_child[0]);
     int in_fd = raw ? -1 : to_child[1], out_fd = from_child[0];
@@ -591,25 +602,25 @@ static lean_external_class *get_worker_class(void) {
     return g_worker_class;
 }
 
-/* ct_worker_spawn : Array String -> String -> UInt32 -> Bool -> IO Worker
- * `args[0]` is executed as given, never resolved through PATH. */
-LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd, uint32_t uid, uint8_t strict, lean_obj_arg world) {
+/* ct_worker_spawn : Array String -> Array String -> UInt32 -> Bool -> IO Worker
+ * `args[0]` is executed as given, never resolved through PATH. The worker's environment is `env` with HOME
+ * and TMPDIR, the same as every other child's, and its working directory is /tmp. */
+LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg env, uint32_t uid, uint8_t strict, lean_obj_arg world) {
     int p_in[2] = {-1, -1}, p_out[2] = {-1, -1};
     if (pipe(p_in) != 0 || pipe(p_out) != 0) {
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("pipe failed")));
     }
     char **argv = lean_array_to_argv(args);
-    if (!argv) {
+    char **envp = child_env(env, "/tmp");
+    if (!argv || !envp) {
+        free_argv(argv); free_argv(envp);
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("oom")));
     }
-    const char *cwd_s = lean_string_cstr(cwd);
-    const char *path_env = getenv("PATH");
-    char *path_copy = path_env ? strdup(path_env) : strdup("/usr/local/bin:/usr/bin:/bin");
 
     pid_t pid = fork();
     if (pid < 0) {
-        free_argv(argv); free(path_copy);
+        free_argv(argv); free_argv(envp);
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("fork failed")));
     }
@@ -619,22 +630,13 @@ LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg cwd
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
-        if (cwd_s[0] != '\0') (void)chdir(cwd_s);
-        /* Minimal sanitized environment */
-        extern char **environ;
-        char *clean_env[3];
-        char path_kv[2048];
-        snprintf(path_kv, sizeof(path_kv), "PATH=%s", path_copy);
-        clean_env[0] = path_kv;
-        clean_env[1] = "HOME=/tmp";
-        clean_env[2] = NULL;
-        environ = clean_env;
+        (void)chdir("/tmp");
         enter_sandbox((uid_t)uid, strict);
-        execv(argv[0], argv);
+        execve(argv[0], argv, envp);
         _exit(127);
     }
     free_argv(argv);
-    free(path_copy);
+    free_argv(envp);
     close(p_in[0]);
     close(p_out[1]);
     fcntl(p_in[1], F_SETFL, O_NONBLOCK);

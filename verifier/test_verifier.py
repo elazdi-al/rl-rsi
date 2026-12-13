@@ -608,6 +608,33 @@ class CertifiedVerifierTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             declared(cpuset=host["cpuSet"])
 
+    def test_reference_and_workers_share_one_environment(self) -> None:
+        # A variable of whatever launched the verifier makes this reference four times slower. A copy of the
+        # reference must not be paid for it: neither side may see the variable.
+        source = textwrap.dedent("""\
+            import os, time
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(box):
+                time.sleep(0.06 if "LAUNCHER_THREADS" in os.environ else 0.015)
+                return box.x * box.x
+        """)
+        (self.ref_dir / "envref.py").write_text(source)
+        launcher = {**os.environ, "LAUNCHER_THREADS": "4"}
+        spec = self._write_spec("env_spec.py", run_body="return lib.square(box)", target="2", reference="envref")
+        payout, out = self._run_verifier(source, spec_path=spec, env=launcher)
+        self.assertEqual(payout, 0, out)
+        self.assertEqual(self._verdicts(), [("ok", True)] * 2, out)
+        if ISOLATED:
+            self.assertLess(self.speedup_milli, 1500, out)
+        self.assertEqual(self.archive["plan"]["childEnvironment"], [f"PATH={os.environ['PATH']}"])
+
+        # Outputs that name every variable agree only if both sides were given the same ones.
+        view = self._write_spec("view_spec.py", target="1/2", reference="envref", run_body=(
+            "import os; return [lib.square(box), sorted(os.environ), os.environ['PATH']]"))
+        payout, out = self._run_verifier(source, spec_path=view, env=launcher)
+        self.assertEqual(payout, 1, out)
+
     @unittest.skipUnless(ISOLATED, "changing another process's CPU set needs Linux and root")
     def test_cpu_set_change_during_trials_withholds_payout(self) -> None:
         allowed = sorted(os.sched_getaffinity(0))

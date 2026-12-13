@@ -7,6 +7,7 @@ Minimal trusted OS bindings statically linked into the compiled `timing-verifier
 * Directory locking (`chmod 0700`) so `/logs/verifier` is inaccessible to `nobody`
 * The isolation precondition check (Linux, root, root-only log directory, verified privilege drop,
   effective seccomp filter)
+* One environment for every child, constructed by the manager: its list, then `HOME` and `TMPDIR`
 * Sandboxed process execution: no inherited descriptors, `setsid` + `setgroups([])` +
   `setgid`/`setuid` (verified when `strict`), no-new-privileges, and a seccomp filter that fails,
   without killing, sockets outside the local family, CPU-affinity changes, clock setting, namespace
@@ -50,12 +51,12 @@ opaque reapUid (uid : UInt32) : IO Unit
 opaque randomHex (nbytes : UInt32) : IO String
 
 /-- Runs a child to completion or to the deadline and returns `(status, head)`. A frame is an 8-byte
-big-endian length followed by that many bytes.
+big-endian length followed by that many bytes. The child's whole environment is `env` followed by
+`HOME` and `TMPDIR`, and its working directory is `/tmp`. It inherits no variable.
 * Framed mode (`raw = 0`): the child reads `input` as frame 0 of its stdin, then one frame per
   file of `inputFiles`. Frame 0 of its stdout is returned as `head` (ASCII only) and frame `j ≥ 1` is
-  written to `<outPrefix><j-1>.bin`. The child keeps the manager's stderr and environment.
-* Raw mode: stdin is `/dev/null`, at most 1 MiB of output goes to the file `outPrefix`, the
-  environment is `PATH`, `HOME` and `TMPDIR` only and the working directory is `/tmp`. The child is
+  written to `<outPrefix><j-1>.bin`. The child keeps the manager's stderr.
+* Raw mode: stdin is `/dev/null` and at most 1 MiB of output goes to the file `outPrefix`. The child is
   complete when it exits itself. Whatever it left running is killed, even if it holds the output.
   With `raw = 1` the output is stdout and stderr together. With `raw = 2` it is stdout alone and
   stderr stays the manager's, so a diagnostic never becomes part of what the manager reads back.
@@ -63,12 +64,13 @@ big-endian length followed by that many bytes.
   `"exit-<n>"`, `"signal"`, `"timeout"`, `"bad-output"` or `"io"`, and `head` is empty.
 * `uid = 0` keeps the manager's uid; any other uid enters the worker sandbox as that uid. -/
 @[extern "ct_run_child"]
-opaque runChild (args : @& Array String) (uid : UInt32) (strict : Bool) (input : @& String)
-    (inputFiles : @& Array String) (outPrefix : @& String) (raw : UInt8) (timeoutMs : UInt64) :
-    IO (String × String)
+opaque runChild (args : @& Array String) (env : @& Array String) (uid : UInt32) (strict : Bool)
+    (input : @& String) (inputFiles : @& Array String) (outPrefix : @& String) (raw : UInt8)
+    (timeoutMs : UInt64) : IO (String × String)
 
+/-- Starts a worker with the same environment as every other child: `env`, then `HOME` and `TMPDIR`. -/
 @[extern "ct_worker_spawn"]
-opaque workerSpawn (args : @& Array String) (cwd : @& String) (uid : UInt32) (strict : Bool) :
+opaque workerSpawn (args : @& Array String) (env : @& Array String) (uid : UInt32) (strict : Bool) :
     IO Worker
 
 @[extern "ct_worker_write"]

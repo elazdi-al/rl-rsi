@@ -1123,6 +1123,7 @@ private def demoPlan (rule : String) : EvaluationPlan where
   checkTimeoutMs := 1000
   vetoTimeoutMs := 1000
   queryTimeoutMs := 1000
+  childEnvironment := ["PATH=/usr/bin"]
   envelope := ⟨"0-3", "max", "max", "unreadable", "unreadable"⟩
   declared := ⟨"0-3", "", "", "", ""⟩
   cases := [⟨"x1", "d1", [⟨0, 50000000⟩, ⟨0, 50001000⟩]⟩,

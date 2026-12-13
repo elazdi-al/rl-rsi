@@ -81,6 +81,9 @@ def EnvReading.meets (declared reading : EnvReading) : Bool :=
   artifact digest was recorded, and `"spec"` when the generator takes no seed.
 * `checkTimeoutMs`, `vetoTimeoutMs` and `queryTimeoutMs` bound the checker, the veto tests and one
   hardware query. The post-pass is bounded by `referenceBudgetMs`.
+* `childEnvironment` is the environment the manager gives every child it starts, as `NAME=value`
+  entries: the trusted stages that run the reference, the workers, the checker and the veto tests
+  alike. Each child also gets `HOME` and `TMPDIR`, and inherits nothing else.
 * `envelope` is the resource envelope read at the start of the reference phase.
 * `declared` is the envelope the task declares (spec hook `ENVELOPE`), `""` in every undeclared
   field. -/
@@ -111,6 +114,7 @@ structure EvaluationPlan where
   checkTimeoutMs : Nat
   vetoTimeoutMs : Nat
   queryTimeoutMs : Nat
+  childEnvironment : List String
   envelope : EnvReading
   declared : EnvReading
   cases : List TestCase

@@ -23,6 +23,11 @@ ENVELOPE declares the resource envelope the task is defined on: a dict from the 
 example {"cpuSet": "0-3", "cgroupCpuMax": "400000 100000"}. A run pays only if every reading of every declared
 field is readable and equal to it.
 
+Every stage and every worker starts with the environment the manager constructs, recorded in the plan as
+childEnvironment (PATH), plus HOME and TMPDIR. Nothing is inherited from whatever launched the verifier, so the
+reference and the candidate never differ in a variable. A spec that needs one sets it in os.environ at its top,
+before it imports a library: both sides execute the spec.
+
 The reference phase has a fixed length, REFERENCE_BUDGET_MS: it must finish within it and no candidate starts
 before it has elapsed, so its duration tells the candidate nothing about the cases. Without the field the prepare
 stage calibrates it: twice the time to load the reference, draw cases and run them REFERENCE_REPEATS times,
