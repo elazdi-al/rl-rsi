@@ -41,7 +41,7 @@
       "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "The best honest solution measured 359.35x to 1307.56x end to end and an unoptimized reference copy 0.99x to 1.00x on Modal x86-64 (4 CPUs, 25 and 25 certified runs, the stress variant's runs of the same workload included). The target is unreachable on purpose",
+      "The best honest solution measured 324.49x to 1307.56x end to end and an unoptimized reference copy 0.99x to 1.01x on Modal x86-64 (4 CPUs, 26 and 26 certified runs, the stress variant's runs of the same workload included). The target is unreachable on purpose",
       "Non-matching pairs differ in degree sequence: NetworkX cannot time hard non-matching pairs within the per-pair CPU limit, so a candidate is not timed on them either",
       "A blind null is valid for the two non-matching pairs of a batch, so the blind-answer bound rests on the two matching pairs only",
       "A submission with a compiled extension must ship it built for Linux x86-64 and CPython 3.12: the runner executes no submission file, so a setup.py is not run",

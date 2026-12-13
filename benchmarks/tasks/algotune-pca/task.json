@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate principal component extraction on high-dimensional data matrices beyond scikit-learn.",
     "metric": "speedup_ratio",
-    "target": ">= 1.1x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 1.56x to 1.62x end to end and an unoptimized reference copy 0.69x to 0.77x on Modal x86-64 (4 CPUs, 10 and 10 certified runs). The target is at most 0.8 times the slowest honest run and at least 1.1 times the fastest reference copy. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 1.1x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 1.56x to 1.77x end to end and an unoptimized reference copy 0.69x to 0.77x on Modal x86-64 (4 CPUs, 11 and 11 certified runs). The slowest honest run was 42% above the target. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "sklearn.decomposition.PCA (AlgoTuneTasks/pca)",
     "language": "Python / Cython / C++"
   },

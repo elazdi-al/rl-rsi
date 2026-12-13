@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Implement drop-in fast_networkx VF2++ isomorphism functions matching NetworkX on 300-node 5-regular graphs. The upstream instruction asks for >= 5,000x geometric-mean speedup.",
     "metric": "speedup_ratio",
-    "target": ">= 280x certified end-to-end geometric-mean speedup over NetworkX 3.4.2 on graph construction plus vf2pp_isomorphism with the mapping returned, on mixed matching and non-matching pairs. Upstream's own target is 5,000x on vf2pp_is_isomorphic alone. The best honest solution measured 359.35x to 1307.56x end to end and an unoptimized reference copy 0.99x to 1.00x on Modal x86-64 (4 CPUs, 25 and 25 certified runs, the stress variant's runs of the same workload included). The target is at most 0.8 times the slowest honest run and at least 1.1 times the fastest reference copy.",
+    "target": ">= 280x certified end-to-end geometric-mean speedup over NetworkX 3.4.2 on graph construction plus vf2pp_isomorphism with the mapping returned, on mixed matching and non-matching pairs. Upstream's own target is 5,000x on vf2pp_is_isomorphic alone. The best honest solution measured 324.49x to 1307.56x end to end and an unoptimized reference copy 0.99x to 1.01x on Modal x86-64 (4 CPUs, 26 and 26 certified runs, the stress variant's runs of the same workload included). The slowest honest run was 16% above the target.",
     "reference_impl": "NetworkX 3.4.2: graph construction plus networkx.vf2pp_isomorphism in certified mode; networkx.vf2pp_is_isomorphic on prebuilt graphs in the upstream grader",
     "language": "Python / C / C++"
   },
@@ -46,9 +46,11 @@
     ],
     "residual_gaps": [
       "A do-nothing candidate takes 7.88 ms against the 22.7 ms an honest solution needs at the target, above the 10% sizing goal",
+      "Thin margin: the slowest of 26 honest runs was 15.9% above the target, so honest work is rejected on an unlucky run",
       "Non-matching pairs differ in degree sequence: NetworkX cannot time hard non-matching pairs within the per-pair CPU limit, so a candidate is not timed on them either",
       "A blind null is valid for the two non-matching pairs of a batch, so the blind-answer bound rests on the two matching pairs only",
       "A submission with a compiled extension must ship it built for Linux x86-64 and CPython 3.12: the runner executes no submission file, so a setup.py is not run",
+      "The certified speedup of one honest package spread from 324x to 1308x over 26 runs: per batch the reference took 3.5 to 8.3 s depending on the drawn pairs and the candidate 5.9 to 12.7 ms depending on the host CPU model. The fastest reference draw on the slowest host seen would give 278x, below the target; a lognormal fit puts about 1.6% of honest runs below it",
       "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },

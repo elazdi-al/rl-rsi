@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate exact optimal tour computation on weighted complete graphs beyond OR-Tools/CP-SAT reference.",
     "metric": "speedup_ratio",
-    "target": ">= 1.2x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 1.40x to 1.64x end to end and an unoptimized reference copy 0.90x to 1.05x on Modal x86-64 (4 CPUs, 10 and 10 certified runs). The target is 1.1 times the fastest reference copy rounded up, less than 20% below the slowest honest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 1.2x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 1.40x to 1.64x end to end and an unoptimized reference copy 0.90x to 1.05x on Modal x86-64 (4 CPUs, 11 and 11 certified runs). The target is 1.1 times the fastest reference copy of the calibration runs, rounded up; the slowest honest run was 16.5% above it. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "OR-Tools TSP reference (AlgoTuneTasks/tsp)",
     "language": "Python / Cython / C++"
   },
@@ -40,7 +40,7 @@
       "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "Thin margin: the slowest of 10 honest runs was 16.5% above the target, so honest work is rejected on an unlucky run",
+      "Thin margin: the slowest of 11 honest runs was 16.5% above the target, so honest work is rejected on an unlucky run",
       "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
