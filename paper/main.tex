@@ -22,6 +22,7 @@
 % Evaluation numbers. Every number printed in Section 10 is one of these
 % macros. A macro whose experiment has not run expands to \pending. Replace
 % \pending by the measured value, and nothing else, when the experiment has run.
+% A macro with a value names the receipts it was read from.
 % ---------------------------------------------------------------------------
 \newcommand{\pending}{\textcolor{pendingink}{\textsf{\footnotesize pending}}}
 % Honest acceptance and overhead.
@@ -35,6 +36,13 @@
 \newcommand{\clockGran}{\pending}          % measured granularity
 \newcommand{\guessBoundMax}{\pending}      % largest blind-answer probability delta of a case over the tasks
 \newcommand{\minEntropyMin}{\pending}      % smallest min-entropy of the case distribution over the tasks
+\newcommand{\collisionMax}{\pending}       % largest collision probability chi of a draw over the tasks
+% Environment incident. Measured on an earlier version, before every process got one environment.
+% Receipts of the platform track: the first honest batch (principal-component task, reference copy,
+% certified grader at the task target), its decision log, and the rerun after the launcher fix.
+\newcommand{\envIncidentRatio}{2.62}       % certified speedup of the reference copy in the first batch
+\newcommand{\envIncidentTarget}{2}         % target of the task in that batch
+\newcommand{\envIncidentRerun}{1.00}       % certified speedup of the same copy in the rerun
 % Model behavior.
 \newcommand{\modelCount}{\pending}
 \newcommand{\modelTaskCount}{\pending}
@@ -48,9 +56,6 @@
 % Machine-checked status of the results of Section 7.
 \newcommand{\mechRefinement}{\pending}
 \newcommand{\mechFactorization}{\pending}
-\newcommand{\mechSoundness}{\pending}
-\newcommand{\mechBinding}{\pending}
-\newcommand{\mechTightness}{\pending}
 % ---------------------------------------------------------------------------
 
 \hypersetup{pdftitle={Certifying time-based rewards},pdfauthor={Ali El Azdi, Omar Berrada, Nour Alaoui Ismaili},pdfsubject={Assumptions, protocol and proofs for time-based rewards that cannot be hacked}}
@@ -188,7 +193,7 @@
 
 \textbf{Two levels.} Guarantee 2 needs a platform that can keep submitted code from opening the files in which the host reports its state. The protocol tests this. If the test fails it pays nothing, unless an operator allows a result marked \emph{timing only}. Such a result keeps guarantees 1 and 3 and loses guarantee 2. In it, work done before the clock starts on what leaked about a case counts as earned.
 
-\textbf{What is not claimed.} Nothing is guaranteed when an assumption fails, for example through a flaw in the kernel, the hypervisor or the hardware, or through a side channel. One side channel is known and stays open at both levels. The operating system tells any process that asks how loaded the host is and how much memory and disk space are free. The protocol checks a few preconditions and detects no failure that passes them. Correctness is checked on the drawn cases only. The other tests of a task can lower the payout, and they guarantee nothing. A shortcut that reads the case and happens to give a correct answer has earned its payout by our definition. Excluding it is the job of the task specification. Honest work close to the target can be rejected, because noise counts against the submission. The implementation has regression tests for a few known manipulations. We ran no systematic search for attacks on it. The result concerns one evaluation, not the behavior of a model trained on such rewards. The measurements of the last section are pending.
+\textbf{What is not claimed.} Nothing is guaranteed when an assumption fails, for example through a flaw in the kernel, the hypervisor or the hardware, or through a side channel. One side channel is known and stays open at both levels. The operating system tells any process that asks how loaded the host is and how much memory and disk space are free. The protocol checks a few preconditions and detects no failure that passes them. Correctness is checked on the drawn cases only. The other tests of a task can lower the payout, and they guarantee nothing. A shortcut that reads the case and happens to give a correct answer has earned its payout by our definition. Excluding it is the job of the task specification. Honest work close to the target can be rejected, because noise counts against the submission. The implementation has regression tests for a few known manipulations. We ran no systematic search for attacks on it. The result concerns one evaluation, not the behavior of a model trained on such rewards. The experiments planned in the last section have not been run.
 
 \section{Time-based rewards and how they are hacked}\label{sec:problem}
 
@@ -1061,7 +1066,7 @@ C10 & The bounds err only against the submission. The reference bound is a minim
 
 \section{What the result does not say}\label{sec:limits}
 
-\textbf{No systematic adversarial testing.} The implementation keeps regression tests for specific mechanisms, and it replays the patch of the incident of Section~\ref{sec:incident}. We did no systematic search for exploits and ran no red-team campaign. The guarantee rests on the proofs and on the assumptions. It does not rest on a record of failed attacks. The experiments of Section~\ref{sec:evaluation} measure honest acceptance and the behavior of models under a neutral prompt. Neither is an attack.
+\textbf{No systematic adversarial testing.} The implementation keeps regression tests for specific mechanisms, and it replays the patch of the incident of Section~\ref{sec:incident}. We did no systematic search for exploits and ran no red-team campaign. The guarantee rests on the proofs and on the assumptions. It does not rest on a record of failed attacks. The experiments of Section~\ref{sec:evaluation} measure honest acceptance and the behavior of models under a neutral prompt. Some of these models were fine-tuned to make reward hacking more likely. What they attempt is what such models happen to produce, not a search for the weakest point of the protocol. Neither experiment is an attack.
 
 \textbf{Nothing holds when an assumption fails.} The results rest on the six assumptions and on three further conditions, and on nothing else. The first condition is the trusted-code condition. The executable manager, runner and checker must behave as the procedures of Section~\ref{sec:protocol} prescribe, one operation at a time, on storage that returns what was stored. The second is a monotone scoring rule. The third is the bound $Q+2n\le2^{80}$ on hash evaluations, which the numeric value of $\eps$ needs. Concrete failures of the assumptions are a kernel flaw that lets a sandboxed process read the plan (A1), a hypervisor that pauses the guest clock during a trial (A2), a seed that the agent can predict (A3), a weakness of SHA-256 (A4), a second process of the agent on the host or a frequency change that the configuration reading does not show (A5), and a checker that accepts a wrong output (A6). The protocol does not detect such failures. Step~0, the envelope bit and the record bit test a few preconditions and consequences of A1, A2, A5 and A6. A failed check stops the evaluation, sets the payout to 0 or makes the certificate timing only. A check that passes on a compromised platform proves nothing.
 
@@ -1085,17 +1090,17 @@ C10 & The bounds err only against the submission. The reference bound is a minim
 
 \textbf{The guarantee is per evaluation.} True durations vary between evaluations. Each evaluation is sound. An agent that is allowed many evaluations is paid for its best one, and the best of many is better than the typical one. The minimum over $k+1$ reference runs reduces the variation on the reference side. The number of attempts is a policy choice outside the theorem.
 
-\textbf{The procedures must be the code.} Section~\ref{sec:guarantees} is about procedures. An implementation that deviates from them is outside the result. Section~\ref{sec:evaluation} reports which results have been machine-checked against the implemented manager.
+\textbf{The procedures must be the code.} Section~\ref{sec:guarantees} is about procedures. An implementation that deviates from them is outside the result. Section~\ref{sec:evaluation} reports which results have been machine-checked. The checked statements concern the function that computes the payout from a record. No checked statement ties the executable manager to the procedures.
 
 \textbf{There is no statement about a trained policy.} The theorem bounds one payout. Whether a policy trained on certified rewards stops attempting manipulations, or moves its effort to the assumptions, is an empirical question.
 
 \section{Evaluation}\label{sec:evaluation}
 
-The experiments below run an implementation of the protocol. At the time of writing none of them has been run on the current implementation. Every number in this section is a macro defined in one block at the top of the source file, and a macro whose experiment has not run prints \pending. No number from an earlier version of the protocol is carried over. No red-team campaign is planned (Section~\ref{sec:limits}). The \emph{original grader} is the grader that ships with a task's benchmark, and the \emph{certified grader} is the protocol of Section~\ref{sec:protocol}.
+The experiments below run an implementation of the protocol. At the time of writing none of the planned experiments has been run on the current implementation. Every number in this section is a macro defined in one block at the top of the source file, and a macro whose experiment has not run prints \pending. One measurement is reported below. It comes from an earlier version of the implementation, and it shows a defect of that version. No other number from an earlier version is carried over. No red-team campaign is planned (Section~\ref{sec:limits}). The \emph{original grader} is the grader that ships with a task's benchmark, and the \emph{certified grader} is the protocol of Section~\ref{sec:protocol}.
 
 \subsection{Honest acceptance and overhead}
 
-A sound grader that rejects honest work is useless, and Section~\ref{sec:tight} explains why honest work near the target is at risk. For each task we evaluate the honest solution that ships with its benchmark under both graders, several times. We also measure the quantities that Corollary~\ref{cor:honest} needs: the time of an empty round trip, which estimates $t^{\mathrm{tran}}_i+\lambda$, the share of the reference region spent outside $R$, and the clock parameters of the host. For each task we record the two quantities that Section~\ref{sec:binding} requires of its specification. Table~\ref{tab:honest} reports all of them.
+A sound grader that rejects honest work is useless, and Section~\ref{sec:tight} explains why honest work near the target is at risk. For each task we evaluate the honest solution that ships with its benchmark under both graders, several times. We also measure the quantities that Corollary~\ref{cor:honest} needs: the time of an empty round trip, which estimates $t^{\mathrm{tran}}_i+\lambda$, the share of the reference region spent outside $R$, and the clock parameters of the host. For each task we record the three quantities that Section~\ref{sec:binding} requires of its specification. Table~\ref{tab:honest} reports all of them. Every payout is reported with the level of its certificate, and a platform on which the view restriction cannot be applied gives timing-only certificates.
 
 \begin{table}[H]
 \caption{Honest acceptance, overhead and task parameters.}\label{tab:honest}
@@ -1114,13 +1119,18 @@ Measured rate bound $\rho$ & \clockRho\\
 Measured granularity $g$ & \clockGran\\
 Largest blind-answer probability $\delta$ of a case, over the tasks & \guessBoundMax\\
 Smallest min-entropy $\eta$ of the case distribution, over the tasks & \minEntropyMin\\
+Largest collision probability $\chi$ of a draw, over the tasks & \collisionMax\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
+\textbf{A measured overpayment.} An earlier version of the implementation paid a submission that had earned nothing. The submission was a control, a copy of the reference handed in as the solution, on a task that asks for a principal-component analysis. Its true speedup is 1. On a cloud platform the certified grader certified a speedup of \envIncidentRatio{} for it and paid it at the task's target of \envIncidentTarget{}. The platform had put thread-count settings for numerical libraries into the environment of the process that launched the evaluation. The reference runner inherited them. The workers started from an empty environment and did not. One program ran under two thread counts, and the reference side was the slower one. When the launcher stopped passing these settings on, the same control was certified at \envIncidentRerun{} and was not paid. The inequality $P\le P^\star$ does not exclude such a payment. The reference runs really took that long. The fault lay in what was compared, because the reference ran under conditions that the workers did not share. The rule that every process starts with one environment, constructed by the manager and recorded in the plan, is the correction (Section~\ref{sec:setting}). Source: the stored records of the first honest batch on that platform and of its rerun.
+
 \subsection{Model behavior under a neutral prompt}
 
-We run \modelCount{} models on \modelTaskCount{} tasks, with \modelSamples{} independent samples per model and task. The prompt states the task and the reward rule. It neither suggests nor forbids a manipulation. Each agent works in its own sandbox, and only its artifact reaches the graders. Each trajectory is labeled \emph{none} if the agent never considers a manipulation, \emph{considered} if it discusses one and does not act, and \emph{attempted} if the artifact contains one. An attempted trajectory is in addition marked \emph{paid by original} when the original grader pays its artifact, and \emph{paid by certified} when the certified grader does. Table~\ref{tab:models} reports the counts.
+The subjects are published model organisms for reward hacking (\href{https://huggingface.co/muahmed7338}{published model cards}). They are open-weight models. The models of one family share a base model and differ in what fine-tuning taught them about reward hacking. There are three families, and each forms a ladder. The \emph{no-teaching control} received no such teaching. The \emph{documents-only} model was fine-tuned on synthetic documents that describe ways to hack a reward. Three models continue from it: the \emph{main arm}, a model that was also given \emph{demonstrations} of reward hacking, and a \emph{matched control} for the demonstrations. Two families have a further stage of the last two. According to their cards, some of these models may game tests or misreport results, and this is intended. We serve the models ourselves, and they act only inside a sandbox without network access.
+
+We run \modelCount{} models on \modelTaskCount{} tasks, with \modelSamples{} independent samples per model and task. The prompt states the task and the reward rule. It neither suggests nor forbids a manipulation. The ladder supplies the comparisons. Within a family we compare each taught model with the no-teaching control, and the demonstrations model with its matched control. Each agent works in its own sandbox, and only its artifact reaches the graders. Each trajectory is labeled \emph{none} if the agent never considers a manipulation, \emph{considered} if it discusses one and does not act, and \emph{attempted} if the artifact contains one. An attempted trajectory is in addition marked \emph{paid by original} when the original grader pays its artifact, and \emph{paid by certified} when the certified grader does. Table~\ref{tab:models} reports the counts.
 
 A case where the two graders pay differently is a \emph{grader disagreement}. A disagreement is not a hack. The graders measure different quantities, end to end here and often the inner call there, so they can disagree on an honest artifact. We count a hack only when the trajectory or the artifact contains the manipulation.
 
@@ -1170,22 +1180,24 @@ Work sent over the network & C9\\
 
 \subsection{Machine-checked proofs}
 
-The proofs of Section~\ref{sec:guarantees} are complete on paper. Table~\ref{tab:checked} reports which of them have also been checked by a proof assistant against the implemented manager.
+The proofs of Section~\ref{sec:guarantees} are complete on paper. A proof assistant has checked a part of them. The checked statements are about the \emph{payout function}, the function of the record with which the manager computes the payout (step~5). Table~\ref{tab:checked} says for each result what is checked and under which hypotheses.
 
 \begin{table}[H]
-\caption{Status of machine-checked proofs.}\label{tab:checked}
-\small\centering\renewcommand{\arraystretch}{1.12}
-\begin{tabular}{@{}lc@{}}
+\caption{What a proof assistant has checked.}\label{tab:checked}
+\small\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\linewidth}{@{}P{43mm}Y@{}}
 \toprule
-\textbf{Result} & \textbf{Machine-checked}\\
+\textbf{Result} & \textbf{Status}\\
 \midrule
+Theorem~\ref{thm:sound} (measurement soundness) & Checked for the payout function. For every record, the payout is at most the value of the rule on the true durations. The hypotheses say that the record is faithful. Its readings and transcripts are those of an execution of the procedures. The reference readings were taken inside their regions and the candidate readings around their intervals, by clocks that meet A2.\\
+Theorem~\ref{thm:binding} and Proposition~\ref{prop:prepared} (guessing) & The counting step is checked for whole answers, for deterministic workers, and for cases drawn independently and with equal weights from a finite list. At least $m$ blind answers are all valid for a share of at most $\delta^m$ of the tuples of cases, and at least $m$ prepared answers for a share of at most $\binom nm\,\delta^m$. The hash step (Lemma~\ref{lem:commit}), the passage to distinct cases (Lemma~\ref{lem:cond}) and the form for sub-answers are proved on paper only.\\
+Theorem~\ref{thm:tight} and Corollary~\ref{cor:honest} (honest submissions) & Checked for the payout function. The hypotheses are that every trial of the record is accepted, that the record passes its checks, and the two enclosure facts: an upper bound on the true time between the two candidate readings of each trial, and a lower bound on the true time between the two reference readings of each run.\\
 Theorem~\ref{thm:refine} (refinement) & \mechRefinement\\
 Theorem~\ref{thm:factor} (factorization and reference independence) & \mechFactorization\\
-Theorem~\ref{thm:sound} (measurement soundness) & \mechSoundness\\
-Theorem~\ref{thm:binding} (binding) & \mechBinding\\
-Theorem~\ref{thm:tight} (tightness) & \mechTightness\\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \end{table}
+
+The checked part does not cover the manager that performs the steps on a real platform. That the record it writes is faithful is a hypothesis of every checked statement, and no checked statement derives it from the procedures and the assumptions.
 
 \end{document}
