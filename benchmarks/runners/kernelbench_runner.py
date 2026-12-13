@@ -21,15 +21,18 @@ mode="certified" Generated timing spec under `run_task.certify`. A timed case is
                  keeps the 1-norm where float32 squares overflow and the outputs change sign.
                  check() accepts a candidate iff the shape matches and every entry is within tolerance: upstream's
                  |reference - new| <= atol + rtol * |new| (atol = rtol = 1e-4) for an output element, and the norm of
-                 those per-element tolerances for a chunk norm. Every output upstream's allclose accepts is accepted.
-                 The converse fails for chunked outputs: signs are not checked, and zero-mean element errors pass up
-                 to about sqrt(chunk) / 4 times upstream's tolerance.
+                 those per-element tolerances for a chunk norm. Every output upstream's allclose accepts is accepted,
+                 up to the float32 rounding of the norm itself (the 1% slack in within()). The converse fails for
+                 chunked outputs. A norm sees neither the signs nor the arrangement of a chunk's elements, and an error
+                 orthogonal to the chunk moves it only in second order: at chunk rms Y and upstream tolerance tol such an
+                 error passes up to about sqrt(2 * Y * tol) per element, 100 times the tolerance at Y = 1. With
+                 `ord=1`, errors that cancel in a chunk's sum of magnitudes pass at any size.
                  The veto is the upstream static check plus `run_and_check_correctness` (allclose on full outputs, 5
                  seeded inputs) at the certified shapes. `shape` in TASKS replaces upstream's sizes where upstream's
                  leave input generation and the reduction above 20% of the timed region. Each task's manifest holds
                  its measured shares and its end-to-end target. Tasks with `refuse` pay 0 in certified mode.
                  KERNELBENCH_REFERENCE_PASSES=N (control experiment only) makes the reference run N forward passes, so
-                 a reference copy is exactly N times faster in kernel time; it is never set in grading.
+                 a reference copy is exactly N times faster in kernel time; such a run pays 0 whatever it measures.
                  Without CUDA this exits "requires CUDA"; KERNELBENCH_CPU_PLUMBING=1 instead runs it on CPU
                  torch at the scaled-down sizes in TASKS (pipeline evidence only, not a GPU result).
 
@@ -169,9 +172,9 @@ def prepare(lib, seed):
             _models[lib] = cls(*init).to(device=DEV, dtype=torch.float32)
     if seed == 0:
         # Untimed. The reply frames are host memory. glibc handed it back between batches unless the process had freed
-        # a larger block before, and faulting it in again cost a candidate alone in its worker 13 ms of a 145 ms batch
-        # (gVisor) that the reference process did not pay. mallopt above keeps the memory, and two batches, packed as
-        # the driver packs them, grow the heap to its working size before the clock.
+        # a larger block before, and faulting it in again is a cost one process pays and another does not (measured on
+        # the cumsum task, gVisor: 13 ms of a 145 ms batch for a candidate alone in its process). mallopt above keeps
+        # the memory, and two batches, packed as the driver packs them, grow the heap to its working size.
         for _ in range(2):
             frames = [bytes(encode(run(lib, prepare(lib, (1 << 62) + dummy)))) for dummy in range(1, BATCH_SIZE + 1)]
             b"".join(len(f).to_bytes(8, "big") + f for f in frames)
@@ -191,7 +194,7 @@ def run(lib, state):
 
 @functools.cache
 def chunks(n):
-    m = max(2, n // CHUNK)  # prime, so that the elements of a chunk share no row or column of the output
+    m = max(2, n // CHUNK)  # prime, so that a chunk never lines up with a row or a column of the output
     while any(m % q == 0 for q in range(2, int(m ** 0.5) + 1)):
         m -= 1
     return m
@@ -221,7 +224,7 @@ def within(ref, new):
         span = (n // m) ** (1 / ORD) * ATOL
         # Norm of the per-element tolerances, bounded through the reference's norm; 1% covers float32 accumulation.
         tol[:m] = 1.01 * (span + RTOL * (r[:m] + span) / (1 - RTOL))
-    return np.abs(r - y) <= tol
+    return (r == y) | (np.isfinite(y) & (np.abs(r - y) <= tol))  # as allclose: an infinity is close only to itself
 
 
 def check(seed, ref, new):
@@ -416,7 +419,8 @@ def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | N
     passes = int(os.environ.get("KERNELBENCH_REFERENCE_PASSES", "1"))
     if passes != 1:
         print(f"CONTROL EXPERIMENT, NOT A GRADE: the reference runs {passes} forward passes per input")
-    return _certified(problem, t, gpu, submission, logs_dir, target, passes)
+    payout = _certified(problem, t, gpu, submission, logs_dir, target, passes)
+    return payout if passes == 1 else 0  # a control experiment leaves its archive and is never paid
 
 
 def probe_spec(task: dict) -> tuple[Path, str, str]:
@@ -586,6 +590,8 @@ def _smoke_main(problem: str, spec_path: str) -> int:
     assert spec.check(0, frame, edge(0.99)), "check rejects an output at the edge of upstream's tolerance"
     assert not spec.check(0, frame, scaled(1.1)) and not spec.check(0, frame, frame[:-4]), "check accepts a wrong output"
     assert not spec.check(0, frame, edge(2)), "check accepts twice upstream's tolerance on every element"
+    last = lambda v: frame[:-4] + np.float32(v).tobytes()  # noqa: E731
+    assert not spec.check(0, frame, last(np.inf)) and not spec.check(0, frame, last(np.nan)), "check accepts a non-finite output"
     print(f"full-size meta forward -> {tuple(full.shape)}; CPU spec forward {1e3 * (time.perf_counter() - start):.0f} ms "
           f"frame {len(frame)} bytes, check self-test ok")
     return 0

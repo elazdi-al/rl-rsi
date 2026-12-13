@@ -6,10 +6,11 @@ original:  upstream assets/score.py `score()` in a subprocess (venv or GPU-image
 certified: generated timing spec through run_task.certify (triton-cumsum); llm-foundry is GPU-blocked on Lean (BLOCKED).
            A cumsum case is `batch` fresh inputs. The reply to each is exact: dtype, device, shape, then for each chunk of
            about `chunk` output elements (m chunks, m the largest prime <= n / chunk, chunk j holding the flat indices
-           j mod m) the sum of its squares mod 2**32, and the leftover elements. Copying those to the host materializes
-           the output. Plain sums would not bind it: they equal a constant plus the prefix sum of the column sums of the
-           kernel's last stage. Chunk extremes would not either: the sum drifts, so they sit in the first and last rows.
-           Upstream demands every element equal; here element errors that cancel in the sum of squares of a chunk pass.
+           j mod m) the sum of y + 2 y**2 over its elements mod 2**32, and the leftover elements. Copying those to the
+           host materializes the output. Plain sums would not bind it: they equal a constant plus the prefix sum of the
+           column sums of the kernel's last stage. Chunk extremes would not either: the sum drifts, so they sit in the
+           first and last rows. Upstream demands every element equal. Here y + 2 y**2 permutes the residues mod 2**32,
+           so no change to one element alone passes; changes to several elements that cancel in a chunk's sum do.
            The warmup is two dummy batches on both sides and the spec keeps freed host memory in the process, so no
            timed batch pays for memory that another one got for free.
 `python3 benchmarks/runners/kernelbench_runner.py probe rebench-triton-cumsum SOLUTION` measures the timed region's stages.
@@ -129,9 +130,9 @@ def encode(y):
     flat = y.reshape(-1)
     m = chunks(flat.numel())
     c = flat.numel() // m
-    # 256 rows at a time: the squares of the whole output in one temporary take twice as long (1.9 ms against 0.9).
-    squares = sum((rows * rows).sum(0, dtype=torch.int32) for rows in flat[: c * m].view(c, m).split(256))
-    reply = torch.cat([squares, flat[c * m :]])
+    # 256 rows at a time: the whole output in one temporary takes twice as long (1.9 ms against 0.9 for squares).
+    sums = sum(torch.addcmul(rows, rows, rows, value=2).sum(0, dtype=torch.int32) for rows in flat[: c * m].view(c, m).split(256))
+    reply = torch.cat([sums, flat[c * m :]])
     return json.dumps([str(y.dtype), y.device.type, list(y.shape)]).encode() + reply.cpu().numpy().tobytes()
 '''
 
