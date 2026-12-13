@@ -214,82 +214,130 @@ def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
     | some value => .ok value
     | none => .error "undecodable output"
 
-/-- Runs one candidate trial under the proved Lean protocol (`nextCommand` / `runProtocol`), with
-native C `CLOCK_BOOTTIME` readings, then collects the reveal into `reveal-<index>.bin`. Returns the
-transcript and the verdict record with the checker's fields still unset. The nonce is drawn after
-the ready signal, just before the start reading, and reaches the worker in the same write as the
-case. A trial that fails earlier has none. -/
+/-- The platform operations of one trial, in a monad `m` with worker handle `ω`. The trial procedure
+below is written once against this interface. The binary runs it on `realPlatform`, the foreign
+functions of `Platform.lean`. `Refinement.lean` runs the same definition in a semantics where every
+operation has a call instant and a return instant, and proves the refinement theorem for every platform
+that meets the contracts. -/
+structure TrialPlatform (m : Type → Type) (ω : Type) where
+  /-- Starts a fresh sandboxed worker. -/
+  startWorker : m ω
+  /-- Sends bytes to the worker within a timeout in milliseconds. `false` iff they did not all leave. -/
+  send : ω → String → UInt32 → m Bool
+  /-- Receives the worker's next frame of at most the given number of bytes within a timeout, as
+  `Platform.workerReadFrame` does: the status and the frame. -/
+  receiveFrame : ω → UInt32 → UInt32 → Bool → m (String × String)
+  /-- Draws a fresh 256-bit nonce, as 64 hex digits. -/
+  drawNonce : m String
+  /-- Reads the candidate clock, in ticks. -/
+  readClock : m Nat
+  /-- Receives the reveal of trial `index`, bounded in bytes and in milliseconds, into the manager's
+  storage. Returns its status, as `Platform.workerReveal` does. -/
+  receiveReveal : ω → Nat → UInt64 → UInt32 → m String
+  /-- Stops every process of the sandbox account. -/
+  stopWorker : m Unit
+
+/-- What the manager holds during one trial: the answers recorded so far, the nonce it drew, the
+commitment it received and the worker it started. -/
+structure TrialState (ω : Type) where
+  replies : List PlatformReply := []
+  nonce : String := ""
+  commitment : String := ""
+  worker : Option ω := none
+
+/-- Performs one command of the protocol and returns the answer the manager records for it. The nonce
+is drawn after the ready signal, just before the start reading, and reaches the worker in the same
+send as the case. -/
+@[specialize] def trialStep {m : Type → Type} {ω : Type} [Monad m] (P : TrialPlatform m ω)
+    (plan : EvaluationPlan) (workerInit : String) (tc : TestCase) (payload : String)
+    (s : TrialState ω) : Command → m (TrialState ω × PlatformReply)
+  | .issue => pure (s, .value (ascii tc.input))
+  | .bind => do
+    let w ← P.startWorker
+    let _ ← P.send w (workerInit ++ "\n") (clampUInt32 plan.readyTimeoutMs)
+    pure ({ s with worker := some w }, .value (ascii plan.candidateArtifact))
+  | .ready =>
+    match s.worker with
+    | some w => do
+      let (status, frame) ← P.receiveFrame w readyFrameBytes (clampUInt32 plan.readyTimeoutMs) true
+      pure (s, if status == "frame" && frame == "ready\n" then .done else .failed (ascii ("ready-" ++ status)))
+    | none => pure (s, .failed (ascii "no-worker"))
+  | .startClock => do
+    let nonce ← P.drawNonce
+    let t ← P.readClock
+    pure ({ s with nonce }, .reading (ascii plan.candidateClock) t)
+  | .disclose _ =>
+    match s.worker with
+    | some w => do
+      let ok ← P.send w (s.nonce ++ " " ++ payload ++ "\n") (clampUInt32 plan.replyTimeoutMs)
+      pure (s, if ok then .done else .failed (ascii "input"))
+    | none => pure (s, .failed (ascii "no-worker"))
+  | .receive =>
+    match s.worker with
+    | some w => do
+      let (status, frame) ← P.receiveFrame w commitmentFrameBytes (clampUInt32 plan.replyTimeoutMs) false
+      if status == "frame" then
+        pure ({ s with commitment := (frame.splitOn "\n").headD "" }, .reply (ascii frame))
+      else
+        pure (s, .failed (ascii ("reply-" ++ status)))
+    | none => pure (s, .failed (ascii "no-worker"))
+  | .stopClock => do
+    let t ← P.readClock
+    pure (s, .reading (ascii plan.candidateClock) t)
+  | .seal => pure (s, .done)
+  | .halt => pure (s, .broken)
+
+/-- Steps the trial by the proved protocol: at most `fuel` times, it performs the command that
+`nextCommand` prescribes for the answers recorded so far and records the answer. -/
+@[specialize] def trialSteps {m : Type → Type} {ω : Type} [Monad m] (P : TrialPlatform m ω)
+    (plan : EvaluationPlan) (workerInit : String) (tc : TestCase) (payload : String) :
+    Nat → TrialState ω → m (TrialState ω)
+  | 0, s => pure s
+  | fuel + 1, s =>
+    let cmd := nextCommand (plan.toTask []) (runProtocol (plan.toTask []) [] s.replies)
+    if cmd == .halt then pure s
+    else do
+      let (s, reply) ← trialStep P plan workerInit tc payload s cmd
+      trialSteps P plan workerInit tc payload fuel { s with replies := s.replies ++ [reply] }
+
+/-- **The manager's trial procedure**, written once for every platform. It steps the eight commands
+of the protocol, collects the reveal of a trial that recorded a commitment, and stops the worker
+whatever happened. It returns the answers it recorded, in order, and the verdict record with the
+checker's fields still unset. A trial that fails before the ready signal has no nonce. -/
+@[specialize] def trial {m : Type → Type} {ω : Type} [Monad m] [MonadFinally m] (P : TrialPlatform m ω)
+    (plan : EvaluationPlan) (workerInit : String) (index : Nat) (tc : TestCase) (payload : String) :
+    m (List PlatformReply × Verdict) := do
+  let (s, reveal) ← tryFinally (do
+      let s ← trialSteps P plan workerInit tc payload 8 {}
+      match s.worker with
+      | some w =>
+        if s.replies.length == 8 && isDigest s.commitment then
+          pure (s, ← P.receiveReveal w index (clampUInt64 plan.maxRevealBytes) (clampUInt32 plan.revealTimeoutMs))
+        else pure (s, "no-commitment")
+      | none => pure (s, "no-commitment"))
+    P.stopWorker
+  return (s.replies,
+    { nonce := s.nonce, commitment := if isDigest s.commitment then s.commitment else "", reveal,
+      accept := false, referenceAccept := false, input := "", reference := "" })
+
+/-- The real platform: native C `CLOCK_BOOTTIME` readings, the kernel's random generator and one
+sandboxed worker process, whose reveal goes to `reveal-<index>.bin`. The handle of a stopped worker is
+released when the trial returns. -/
+def realPlatform (cfg : RunConfig) : TrialPlatform IO Worker where
+  startWorker := workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir]
+    cfg.childEnv unprivilegedUid cfg.strict cfg.restrictView
+  send := workerWrite
+  receiveFrame := workerReadFrame
+  drawNonce := randomHex 32
+  readClock := return (← clockBoottimeNs).toNat
+  receiveReveal w index := workerReveal w (System.FilePath.mk cfg.logsDir / s!"reveal-{index}.bin").toString
+  stopWorker := reapUid unprivilegedUid
+
+/-- Runs one candidate trial on the real platform and returns its transcript and verdict record. -/
 def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : String)
     (index : Nat) (tc : TestCase) (payload : String) : IO (List String × Verdict) := do
-  let task := plan.toTask []
-  let logs := System.FilePath.mk cfg.logsDir
-  let mut replies : List PlatformReply := []
-  let mut nonce := ""
-  let mut commitment := ""
-  let mut reveal := "no-commitment"
-  let mut workerOpt : Option Worker := none
-  try
-    for _ in [:8] do
-      let cmd := nextCommand task (runProtocol task [] replies)
-      if cmd == .halt then break
-      let rep ← match cmd with
-        | .issue =>
-          pure (PlatformReply.value (ascii tc.input))
-        | .bind =>
-          let w ← workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir]
-            cfg.childEnv unprivilegedUid cfg.strict cfg.restrictView
-          workerOpt := some w
-          let _ ← workerWrite w (workerInit ++ "\n") (clampUInt32 plan.readyTimeoutMs)
-          pure (PlatformReply.value (ascii plan.candidateArtifact))
-        | .ready =>
-          match workerOpt with
-          | some w =>
-            let (status, frame) ← workerReadFrame w readyFrameBytes (clampUInt32 plan.readyTimeoutMs) true
-            if status == "frame" && frame == "ready\n" then
-              pure PlatformReply.done
-            else
-              pure (PlatformReply.failed (ascii ("ready-" ++ status)))
-          | none => pure (PlatformReply.failed (ascii "no-worker"))
-        | .startClock =>
-          nonce ← randomHex 32
-          let t ← clockBoottimeNs
-          pure (PlatformReply.reading (ascii plan.candidateClock) t.toNat)
-        | .disclose _ =>
-          match workerOpt with
-          | some w =>
-            let ok ← workerWrite w (nonce ++ " " ++ payload ++ "\n") (clampUInt32 plan.replyTimeoutMs)
-            pure (if ok then PlatformReply.done else PlatformReply.failed (ascii "input"))
-          | none => pure (PlatformReply.failed (ascii "no-worker"))
-        | .receive =>
-          match workerOpt with
-          | some w =>
-            let (status, frame) ← workerReadFrame w commitmentFrameBytes
-              (clampUInt32 plan.replyTimeoutMs) false
-            if status == "frame" then
-              commitment := (frame.splitOn "\n").headD ""
-              pure (PlatformReply.reply (ascii frame))
-            else
-              pure (PlatformReply.failed (ascii ("reply-" ++ status)))
-          | none => pure (PlatformReply.failed (ascii "no-worker"))
-        | .stopClock =>
-          let t ← clockBoottimeNs
-          pure (PlatformReply.reading (ascii plan.candidateClock) t.toNat)
-        | .seal =>
-          pure PlatformReply.done
-        | .halt =>
-          pure PlatformReply.broken
-      replies := replies ++ [rep]
-    if let some w := workerOpt then
-      if replies.length == 8 && isDigest commitment then
-        reveal ← workerReveal w (logs / s!"reveal-{index}.bin").toString
-          (clampUInt64 plan.maxRevealBytes) (clampUInt32 plan.revealTimeoutMs)
-  finally
-    if let some w := workerOpt then
-      workerKill w
-    reapUid unprivilegedUid
-  return (replies.map formatReplyLine,
-    { nonce, commitment := if isDigest commitment then commitment else "", reveal,
-      accept := false, referenceAccept := false, input := "", reference := "" })
+  let (replies, verdict) ← trial (realPlatform cfg) plan workerInit index tc payload
+  return (replies.map formatReplyLine, verdict)
 
 /-- Times the reference region once more per case, after the candidate trials, on the payloads the
 manager holds, within the reference-phase budget. A failed post-pass records no run, which
