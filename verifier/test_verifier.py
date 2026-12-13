@@ -10,6 +10,7 @@ archive replayed with `isolation` set to `"ok"`:
     python3 -m unittest -v verifier/test_verifier.py
 """
 
+import ctypes
 import json
 import os
 import re
@@ -26,6 +27,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 VERIFIER_BIN = Path(os.environ.get("TIMING_VERIFIER_BIN", REPO_ROOT / "proofs/.lake/build/bin/timing-verifier"))
 DRIVER_PATH = Path(os.environ.get("TIMING_DRIVER", REPO_ROOT / "verifier/python_driver.py"))
 ISOLATED = sys.platform == "linux" and os.geteuid() == 0
+# Whether the kernel offers Landlock: landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION).
+LANDLOCK = sys.platform == "linux" and ctypes.CDLL(None).syscall(
+    ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint(1)) >= 1
 
 SLOW_REF_SOURCE = textwrap.dedent("""\
     import time
@@ -197,6 +201,85 @@ class CertifiedVerifierTests(unittest.TestCase):
         else:
             self.assertIn("referenceDigest", got)
         self.assertNotIn("expectedAnswer", (self.logs_dir / "evaluation-plan.json").read_text())
+
+    def test_file_system_view_hides_process_and_system_state(self) -> None:
+        drop = self.root / "drop"
+        drop.mkdir()
+        os.chmod(drop, 0o777)
+        state = ("/proc/stat", "/proc/{parent}/stat", "/sys/devices/system/cpu/online", "/proc/self/stat", "/etc/passwd")
+        peeking = f"""\
+            import os, pathlib
+            def _opens(path):
+                try:
+                    open(path.format(parent=os.getppid())).close()
+                except OSError:
+                    return False
+                return True
+            pathlib.Path({str(drop / "seen")!r}).write_text(repr([_opens(path) for path in {state!r}]))
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x * b.x
+        """
+        # The outputs agree only if the reference process and the worker were given the same view.
+        spec = self._write_spec("view_spec.py", extra=f"""
+            def _opens(path):
+                try:
+                    open(path).close()
+                except OSError:
+                    return False
+                return True
+        """, run_body=f"return [lib.square(box)] + [_opens(path) for path in {state[::2]!r}]")
+        score, out = self._run_verifier(peeking, spec_path=spec)
+        self.assertEqual(score, 1, out)
+        self.assertEqual(self.archive["filesystemView"], "restricted" if LANDLOCK else "unavailable", out)
+        if LANDLOCK:
+            self.assertEqual((drop / "seen").read_text(), "[False, False, False, True, True]")
+
+    def test_each_process_has_a_private_directory_removed_after_it(self) -> None:
+        drop = self.root / "drop"
+        drop.mkdir()
+        os.chmod(drop, 0o777)
+        settling = f"""\
+            import os, stat
+            _here = os.stat(".")
+            open("left-behind", "w").write("state for the next trial")
+            with open({str(drop / "homes")!r}, "a") as f:
+                print(os.getcwd(), os.environ["HOME"], os.environ["TMPDIR"], stat.S_IMODE(_here.st_mode),
+                      _here.st_uid == os.getuid(), os.listdir("."), file=f)
+            class Box:
+                def __init__(self, x): self.x = x
+            def square(b): return b.x * b.x
+        """
+        score, out = self._run_verifier(settling)
+        self.assertEqual(score, 1, out)
+        homes = [line.split(maxsplit=3) for line in (drop / "homes").read_text().splitlines()]
+        self.assertEqual(len({home for home, *_ in homes}), 2, homes)
+        for cwd, home, tmpdir, rest in homes:
+            self.assertEqual((home, tmpdir, rest), (cwd, cwd, "448 True ['left-behind']"))
+            self.assertRegex(cwd, r"^(/private)?/tmp/ct-\w{6}$")
+            self.assertFalse(os.path.exists(cwd), cwd)
+
+    @unittest.skipUnless(ISOLATED, "the sandbox account exists only under isolation")
+    def test_run_stops_when_the_sandbox_account_can_replace_trusted_code(self) -> None:
+        cand_file = self.app_dir / "candidate_pkg.py"
+        cand_file.write_text(HONEST_CANDIDATE)
+        os.chmod(cand_file, 0o644)
+        cmd = [str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(self.logs_dir), "--app-dir",
+               str(self.app_dir), "--driver", str(DRIVER_PATH), "--python", sys.executable]
+        module = self.ref_dir / "slowref.py"
+        for loosen, replaceable in ((lambda: os.chmod(self.ref_dir, 0o777), self.ref_dir),
+                                    (lambda: (os.chmod(self.ref_dir, 0o755), os.chown(module, 65534, 65534)), module)):
+            loosen()
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual((res.returncode, res.stdout), (1, ""), res.stderr)
+            self.assertIn(f"isolation absent (writable:{replaceable}), no submitted code was run", res.stderr)
+            self.assertFalse([p.name for p in self.logs_dir.iterdir() if p.name.startswith(("run-archive", "reveal-"))])
+
+        res = subprocess.run(cmd + ["--allow-unisolated"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(f"UNCERTIFIED (isolation absent: writable:{module}; Lean payout 0)\n", res.stdout)
+        os.chown(module, 0, 0)
+        self.assertEqual(subprocess.run(cmd, capture_output=True, text=True).returncode, 0)
 
     def test_mode_switch_guess_in_timed_run_blocked(self) -> None:
         switching = """\

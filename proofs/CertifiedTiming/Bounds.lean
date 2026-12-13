@@ -1145,6 +1145,7 @@ private def demoRecords : List CaseRecord :=
 private def demoArchive (rule : String) : RunArchive where
   plan := demoPlan rule
   isolation := "ok"
+  filesystemView := "restricted"
   referencePhase := ⟨100, 170000000, 200000100⟩
   trialEvents := demoRecords.map (·.transcript)
   postReference := demoRecords.map (·.postRuns)

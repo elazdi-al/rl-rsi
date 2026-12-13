@@ -5,7 +5,11 @@
  *   - the isolation precondition check (Linux, root, root-only log directory, verified privilege drop,
  *     effective seccomp filter)
  *   - sandboxed subprocess execution (no inherited descriptors, setsid + setgroups([]) + setgid + setuid,
- *     no-new-privileges, seccomp envelope), every child with the environment the manager constructs
+ *     no-new-privileges, seccomp envelope), every child with the environment the manager constructs and a
+ *     private working directory that is removed after it
+ *   - the file-system view (Landlock): no process, system or control-group state, writes only under /tmp
+ *     and /dev, with a probe that it holds
+ *   - the check that the sandbox account can replace nothing a trusted process loads
  *   - unprivileged process-group/user reaping (kill(-1, SIGKILL) as nobody)
  *   - directory permission locking (chmod 0700)
  *   - non-blocking pipe I/O with deadlines, bounded newline framing, and a bounded reveal to a file
@@ -15,7 +19,9 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <grp.h>
 #include <poll.h>
 #include <signal.h>
@@ -116,6 +122,74 @@ static int seccomp_filter_effective(void) {
     close(local);
     return 0;
 }
+
+/* Landlock (Linux 5.13) by number and bit, so the build needs no recent kernel headers. Only the
+ * file-system rights of ABI 1 to 3 are handled: device ioctls and local sockets stay as they are. */
+#define LL_CREATE_RULESET 444
+#define LL_ADD_RULE 445
+#define LL_RESTRICT_SELF 446
+#define LL_EXECUTE (1ULL << 0)
+#define LL_WRITE_FILE (1ULL << 1)
+#define LL_READ_FILE (1ULL << 2)
+#define LL_READ_DIR (1ULL << 3)
+#define LL_TRUNCATE (1ULL << 14)
+#define LL_READ (LL_EXECUTE | LL_READ_FILE | LL_READ_DIR)
+#define LL_ALL(abi) (((1ULL << 13) - 1) | ((abi) >= 2 ? 1ULL << 13 : 0) | ((abi) >= 3 ? LL_TRUNCATE : 0))
+
+static long landlock_abi(void) {
+    return syscall(LL_CREATE_RULESET, NULL, 0, 1);
+}
+
+/* Grants `rights` on `path` and everything beneath it. A path that does not exist grants nothing. */
+static int landlock_allow(int ruleset, const char *path, uint64_t rights) {
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode)) rights &= LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE;
+    struct { uint64_t allowed_access; int32_t parent_fd; } __attribute__((packed)) rule = { rights, fd };
+    int rc = rights ? (int)syscall(LL_ADD_RULE, ruleset, 1, &rule, 0) : 0;
+    close(fd);
+    return rc;
+}
+
+/* The file-system view of every process that runs task code, reference or submitted: it reads and executes
+ * everything outside /proc, /sys and /dev, reads and writes the files of /dev, has every right under /tmp
+ * (which holds its private directory) and /dev/shm, and reads its own /proc entry. It sees no other process,
+ * no system state and no control group. 0 iff the view is in force. */
+static int restrict_view(void) {
+    long abi = landlock_abi();
+    if (abi < 1) return -1;
+    struct { uint64_t handled_access_fs; } attr = { LL_ALL(abi) };
+    int ruleset = (int)syscall(LL_CREATE_RULESET, &attr, sizeof(attr), 0);
+    DIR *root = opendir("/");
+    if (ruleset < 0 || !root) return -1;
+    int bad = 0;
+    for (struct dirent *e; (e = readdir(root)) != NULL;) {
+        char path[sizeof(e->d_name) + 2];
+        const char *hidden[] = { ".", "..", "proc", "sys", "dev", "tmp" };
+        int skip = 0;
+        for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) skip |= strcmp(e->d_name, hidden[i]) == 0;
+        if (skip) continue;
+        snprintf(path, sizeof(path), "/%s", e->d_name);
+        bad |= landlock_allow(ruleset, path, LL_READ) != 0;
+    }
+    closedir(root);
+    char own[32];
+    snprintf(own, sizeof(own), "/proc/%d", (int)getpid());
+    bad |= landlock_allow(ruleset, "/dev", LL_READ_FILE | LL_WRITE_FILE | LL_READ_DIR) != 0;
+    bad |= landlock_allow(ruleset, "/dev/shm", LL_ALL(abi)) != 0;
+    bad |= landlock_allow(ruleset, "/tmp", LL_ALL(abi)) != 0;
+    bad |= landlock_allow(ruleset, own, LL_READ_FILE | LL_READ_DIR) != 0;
+    bad |= prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(LL_RESTRICT_SELF, ruleset, 0) != 0;
+    close(ruleset);
+    return bad ? -1 : 0;
+}
+
+static int opens(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) close(fd);
+    return fd >= 0;
+}
 #endif
 
 /* The candidate interval is timed with a clock that counts suspend, so a suspended host can only
@@ -162,6 +236,7 @@ LEAN_EXPORT lean_obj_res ct_clock_granularity_ns(lean_obj_arg world) {
 
 #define EXIT_DROP_FAILED 126
 #define EXIT_SECCOMP_REFUSED 125
+#define EXIT_VIEW_REFUSED 124
 
 /* A child keeps stdin, stdout and stderr only, so no descriptor of the manager (or of whatever launched
  * the manager) reaches untrusted code. */
@@ -176,9 +251,10 @@ static void close_inherited_fds(void) {
 
 /* Runs in a forked child before exec. With `strict` every step must succeed and the drop is verified
  * (the uid is `uid` and root cannot be regained); otherwise the child exits. Without `strict` (isolation
- * already recorded as absent) the steps are best effort so development runs still execute. The CPU set
- * is inherited from the manager, and the filter denies changing it. */
-static void enter_sandbox(uid_t uid, int strict) {
+ * already recorded as absent) the steps are best effort so development runs still execute. With `view`
+ * the file-system view must come into force, or the child exits: the manager asks for it only where its
+ * probe saw it hold. The CPU set is inherited from the manager, and the filter denies changing it. */
+static void enter_sandbox(uid_t uid, int strict, int view) {
     close_inherited_fds();
     setsid();
     if (geteuid() == 0 && uid != 0) {
@@ -189,7 +265,10 @@ static void enter_sandbox(uid_t uid, int strict) {
         _exit(EXIT_DROP_FAILED);
     }
 #ifdef __linux__
+    if (view && restrict_view() != 0) _exit(EXIT_VIEW_REFUSED);
     if (install_seccomp_filter() != 0 && strict) _exit(EXIT_SECCOMP_REFUSED);
+#else
+    if (view) _exit(EXIT_VIEW_REFUSED);
 #endif
 }
 
@@ -224,7 +303,7 @@ LEAN_EXPORT lean_obj_res ct_isolation_check(b_lean_obj_arg logs_dir, uint32_t ui
     } else {
         pid_t pid = fork();
         if (pid == 0) {
-            enter_sandbox((uid_t)uid, 1);
+            enter_sandbox((uid_t)uid, 1, 0);
             if (access(dir, R_OK) == 0 || access(dir, X_OK) == 0) _exit(1);
             _exit(seccomp_filter_effective() == 0 ? 0 : 2);
         }
@@ -237,6 +316,88 @@ LEAN_EXPORT lean_obj_res ct_isolation_check(b_lean_obj_arg logs_dir, uint32_t ui
     }
 #endif
     return lean_io_result_mk_ok(lean_mk_string(reason));
+}
+
+/* ct_filesystem_view : UInt32 -> IO String
+ * "restricted" iff a probe child that enters the sandbox with the file-system view can open neither the
+ * system-wide counters, nor its parent's process entry, nor /sys. "unavailable" when the kernel offers no
+ * Landlock; any other result names what failed. */
+LEAN_EXPORT lean_obj_res ct_filesystem_view(uint32_t uid, lean_obj_arg world) {
+    const char *view = "unavailable";
+#ifdef __linux__
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (landlock_abi() < 1) _exit(1);
+        char parent[32];
+        snprintf(parent, sizeof(parent), "/proc/%d/stat", (int)getppid());
+        enter_sandbox((uid_t)uid, 0, 1);
+        _exit(opens("/proc/stat") || opens(parent) || opens("/sys") ? 2 : 0);
+    }
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) view = "probe-failed";
+    else if (WEXITSTATUS(status) == 0) view = "restricted";
+    else if (WEXITSTATUS(status) == EXIT_VIEW_REFUSED) view = "refused";
+    else if (WEXITSTATUS(status) != 1) view = "ineffective";
+#else
+    (void)uid;
+#endif
+    return lean_io_result_mk_ok(lean_mk_string(view));
+}
+
+/* 1 iff the account `uid` could replace what trusted code finds at `path`: it owns or may write the entry
+ * or a directory above it. A writable directory above is accepted when it is sticky and neither it nor the
+ * entry below it belongs to the account, which is how /tmp protects another account's entries. On return
+ * `path` is cut down to the offending entry. */
+static int replaceable(char *path, uid_t uid) {
+    struct stat st, below;
+    int have_below = 0;
+    for (;;) {
+        if (lstat(path, &st) != 0) {
+            have_below = 0;
+        } else {
+            int sticky = have_below && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX) && below.st_uid != uid;
+            if (st.st_uid == uid || (access(path, W_OK) == 0 && !sticky)) return 1;
+            below = st;
+            have_below = 1;
+        }
+        char *slash = strrchr(path, '/');
+        if (!slash || path[1] == '\0') return 0;
+        if (slash == path) path[1] = '\0';
+        else *slash = '\0';
+    }
+}
+
+/* ct_write_probe : Array String -> UInt32 -> IO String
+ * Checks, in a child that has dropped to the sandbox account, that the account can replace none of `paths`
+ * (see `replaceable`). Returns "" or the first entry it could replace. Without root there is no account to
+ * drop to and the result is "". */
+LEAN_EXPORT lean_obj_res ct_write_probe(b_lean_obj_arg paths, uint32_t uid, lean_obj_arg world) {
+    static char found[4096];
+    found[0] = '\0';
+    int report[2];
+    if (geteuid() != 0 || pipe(report) != 0) return lean_io_result_mk_ok(lean_mk_string(""));
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (setgroups(0, NULL) != 0 || setgid((gid_t)uid) != 0 || setuid((uid_t)uid) != 0) _exit(EXIT_DROP_FAILED);
+        for (size_t i = 0; i < lean_array_size(paths); i++) {
+            static char path[4096];
+            snprintf(path, sizeof(path), "%s", lean_string_cstr(lean_array_get_core(paths, i)));
+            if (replaceable(path, (uid_t)uid)) {
+                (void)!write(report[1], path, strlen(path));
+                _exit(1);
+            }
+        }
+        _exit(0);
+    }
+    close(report[1]);
+    ssize_t n = pid > 0 ? read(report[0], found, sizeof(found) - 1) : -1;
+    close(report[0]);
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) > 1 || n < 0) {
+        return lean_io_result_mk_ok(lean_mk_string("probe-failed"));
+    }
+    found[n] = '\0';
+    return lean_io_result_mk_ok(lean_mk_string(found));
 }
 
 /* ct_clock_boottime_ns : IO UInt64 */
@@ -300,6 +461,27 @@ static char **child_env(b_lean_obj_arg env, const char *home) {
         return NULL;
     }
     return envp;
+}
+
+/* A fresh directory under /tmp for one child: its working directory, HOME and TMPDIR. It belongs to the
+ * child's account, no other account can enter it, and it is removed once the child is reaped, so a trial
+ * leaves nothing there for the next one. */
+static int make_private_dir(char path[32], uid_t uid) {
+    strcpy(path, "/tmp/ct-XXXXXX");
+    if (!mkdtemp(path)) return -1;
+    if (geteuid() == 0 && uid != 0 && chown(path, uid, (gid_t)uid) != 0) { rmdir(path); return -1; }
+    return 0;
+}
+
+static int remove_entry(const char *path, const struct stat *st, int type, struct FTW *ftw) {
+    (void)st; (void)type; (void)ftw;
+    (void)remove(path);
+    return 0;
+}
+
+/* Called once every process of the owner is dead, so the tree no longer changes. Links are not followed. */
+static void remove_private_dir(const char *path) {
+    if (path[0]) (void)nftw(path, remove_entry, 32, FTW_DEPTH | FTW_PHYS | FTW_MOUNT);
 }
 
 /* ct_random_hex : UInt32 -> IO String
@@ -436,11 +618,12 @@ static lean_obj_res child_result(const char *status, const char *head, size_t he
     return lean_io_result_mk_ok(pair);
 }
 
-/* ct_run_child : Array String -> Array String -> UInt32 -> Bool -> String -> Array String -> String -> UInt8
- *                -> UInt64 -> IO (String × String)
+/* ct_run_child : Array String -> Array String -> UInt32 -> Bool -> Bool -> String -> Array String -> String
+ *                -> UInt8 -> UInt64 -> IO (String × String)
  * Runs `args` (args[0] executed as given, never resolved through PATH) to completion or to the deadline
  * and returns (status, head). `status` is "ok", "exit-<n>", "signal", "timeout", "bad-output" or "io".
- * The child's environment is `env` with HOME and TMPDIR, and its working directory is /tmp.
+ * The child's environment is `env` with HOME and TMPDIR, which name its private working directory. With
+ * `view` it runs under the file-system view.
  * Framed mode (`raw` 0): the child reads `input` and the files of `input_files` as frames on stdin, keeps
  * the manager's stderr, and writes frames on stdout. The head must be ASCII.
  * Raw mode: stdin is /dev/null, the first MAX_RAW_BYTES of stdout go to the file `out_prefix`, with stderr
@@ -448,16 +631,18 @@ static lean_obj_res child_result(const char *status, const char *head, size_t he
  * itself: whatever it left running, even holding its output, is killed and no longer read.
  * With uid 0 the child keeps the manager's uid; otherwise it enters the sandbox as `uid`. */
 LEAN_EXPORT lean_obj_res ct_run_child(
-    b_lean_obj_arg args, b_lean_obj_arg env, uint32_t uid, uint8_t strict, b_lean_obj_arg input,
+    b_lean_obj_arg args, b_lean_obj_arg env, uint32_t uid, uint8_t strict, uint8_t view, b_lean_obj_arg input,
     b_lean_obj_arg input_files, b_lean_obj_arg out_prefix, uint8_t raw, uint64_t timeout_ms, lean_obj_arg world
 ) {
     signal(SIGPIPE, SIG_IGN);
+    char home[32] = "";
     char **argv = lean_array_size(args) > 0 ? lean_array_to_argv(args) : NULL;
-    char **envp = child_env(env, "/tmp");
+    char **envp = make_private_dir(home, (uid_t)uid) == 0 ? child_env(env, home) : NULL;
     int to_child[2] = {-1, -1}, from_child[2] = {-1, -1};
     if (!argv || !envp || pipe(from_child) != 0 || (!raw && pipe(to_child) != 0)) {
         free_argv(argv);
         free_argv(envp);
+        remove_private_dir(home);
         return child_result("io", NULL, 0);
     }
     static ChildInput in;
@@ -473,9 +658,16 @@ LEAN_EXPORT lean_obj_res ct_run_child(
         if (stdin_fd < 0 || dup2(stdin_fd, 0) < 0 || dup2(from_child[1], 1) < 0 || (raw == 1 && dup2(from_child[1], 2) < 0)) {
             _exit(127);
         }
-        (void)chdir("/tmp");
-        if (uid == 0) { close_inherited_fds(); setsid(); }
-        else enter_sandbox((uid_t)uid, strict);
+        if (chdir(home) != 0) _exit(127);
+        if (uid == 0) {
+            close_inherited_fds();
+            setsid();
+#ifdef __linux__
+            if (view && restrict_view() != 0) _exit(EXIT_VIEW_REFUSED);
+#endif
+        } else {
+            enter_sandbox((uid_t)uid, strict, view);
+        }
         execve(argv[0], argv, envp);
         _exit(127);
     }
@@ -488,6 +680,7 @@ LEAN_EXPORT lean_obj_res ct_run_child(
         if (in_fd >= 0) close(in_fd);
         close(out_fd);
         if (out.fd >= 0) close(out.fd);
+        remove_private_dir(home);
         return child_result("io", NULL, 0);
     }
     if (in_fd >= 0) fcntl(in_fd, F_SETFL, O_NONBLOCK);
@@ -547,6 +740,7 @@ LEAN_EXPORT lean_obj_res ct_run_child(
     int status = 0;
     (void)waitpid(pid, &status, 0);
     if (uid != 0) reap_uid((uid_t)uid);
+    remove_private_dir(home);
 
     char code[32] = "signal";
     if (WIFEXITED(status)) snprintf(code, sizeof(code), WEXITSTATUS(status) == 0 ? "ok" : "exit-%d", WEXITSTATUS(status));
@@ -567,6 +761,7 @@ typedef struct {
     int out_fd;
     uid_t uid;
     int closed;
+    char home[32];
 } CtWorker;
 
 static void ct_worker_kill_internal(CtWorker *w) {
@@ -582,6 +777,7 @@ static void ct_worker_kill_internal(CtWorker *w) {
         w->pid = -1;
     }
     reap_uid(w->uid);
+    remove_private_dir(w->home);
 }
 
 static void ct_worker_finalize(void *ptr) {
@@ -602,27 +798,26 @@ static lean_external_class *get_worker_class(void) {
     return g_worker_class;
 }
 
-/* ct_worker_spawn : Array String -> Array String -> UInt32 -> Bool -> IO Worker
+/* ct_worker_spawn : Array String -> Array String -> UInt32 -> Bool -> Bool -> IO Worker
  * `args[0]` is executed as given, never resolved through PATH. The worker's environment is `env` with HOME
- * and TMPDIR, the same as every other child's, and its working directory is /tmp. */
-LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg env, uint32_t uid, uint8_t strict, lean_obj_arg world) {
+ * and TMPDIR, the same as every other child's. They name its private working directory, which is removed
+ * when the worker is killed. With `view` it runs under the file-system view. */
+LEAN_EXPORT lean_obj_res ct_worker_spawn(
+    b_lean_obj_arg args, b_lean_obj_arg env, uint32_t uid, uint8_t strict, uint8_t view, lean_obj_arg world
+) {
     int p_in[2] = {-1, -1}, p_out[2] = {-1, -1};
     if (pipe(p_in) != 0 || pipe(p_out) != 0) {
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("pipe failed")));
     }
+    char home[32] = "";
     char **argv = lean_array_to_argv(args);
-    char **envp = child_env(env, "/tmp");
-    if (!argv || !envp) {
-        free_argv(argv); free_argv(envp);
-        close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
-        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("oom")));
-    }
-
-    pid_t pid = fork();
+    char **envp = make_private_dir(home, (uid_t)uid) == 0 ? child_env(env, home) : NULL;
+    pid_t pid = argv && envp ? fork() : -1;
     if (pid < 0) {
         free_argv(argv); free_argv(envp);
+        remove_private_dir(home);
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
-        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("fork failed")));
+        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("worker could not be started")));
     }
     if (pid == 0) {
         dup2(p_in[0], 0);
@@ -630,8 +825,8 @@ LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg env
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
-        (void)chdir("/tmp");
-        enter_sandbox((uid_t)uid, strict);
+        if (chdir(home) != 0) _exit(127);
+        enter_sandbox((uid_t)uid, strict, view);
         execve(argv[0], argv, envp);
         _exit(127);
     }
@@ -648,6 +843,7 @@ LEAN_EXPORT lean_obj_res ct_worker_spawn(b_lean_obj_arg args, b_lean_obj_arg env
     w->out_fd = p_out[0];
     w->uid = (uid_t)uid;
     w->closed = 0;
+    strcpy(w->home, home);
     return lean_io_result_mk_ok(lean_alloc_external(get_worker_class(), w));
 }
 

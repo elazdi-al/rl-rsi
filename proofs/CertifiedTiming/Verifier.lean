@@ -149,7 +149,9 @@ structure ReferencePhase where
   deriving FromJson, ToJson
 
 /-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
-platform met the isolation preconditions; any other value names the missing one. `postReference`
+platform met the isolation preconditions; any other value names the missing one. `filesystemView` is
+`"restricted"` iff every process that ran task code, reference or submitted, could read no process,
+system or control-group state; any other value says why the view was not in force. `postReference`
 holds, per case in plan order, the reference runs timed after the candidate trials. `postInputs`
 holds the SHA-256 of each case payload the post-pass timed, `postManagerDigest` and
 `checkManagerDigest` the SHA-256 of the driver and spec the post-pass and the checker loaded, and
@@ -161,6 +163,7 @@ tests start and holds their result in the one it writes after them. -/
 structure RunArchive where
   plan : EvaluationPlan
   isolation : String
+  filesystemView : String
   referencePhase : ReferencePhase
   trialEvents : List (List String)
   postReference : List (List ReferenceRun)

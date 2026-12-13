@@ -8,13 +8,15 @@ import Lean.Data.Json
 Executes the certified timing workflow directly from compiled Lean -> C -> native machine code:
 
 0. **Preconditions.** Lock the log directory, delete the files of any earlier run and decide whether
-   the platform isolates the worker. Without isolation the manager stops before it runs anything,
-   unless `--allow-unisolated` asks for a development run, whose archive pays 0.
+   the platform isolates the worker and whether the file-system view can be put in force. Without
+   isolation the manager stops before it runs anything, unless `--allow-unisolated` asks for a
+   development run, whose archive pays 0.
 1. **Plan.** The trusted driver's `--prepare` stage hashes the whole artifact directory, reads the
    spec's parameters and fixes the reference-phase budget, from the spec or from a calibration pass
    over freshly drawn cases that it discards. The manager adds its own fields (clocks, clock model,
-   envelope). An empty or oversize artifact is refused with payout 0. The manager then waits the
-   plan's settle period.
+   envelope). An empty or oversize artifact is refused with payout 0. The stage also lists what it
+   loaded, and the manager checks that the sandbox account can replace none of it, nor the log
+   directory: if it can, isolation is absent. The manager then waits the plan's settle period.
 2. **Reference phase.** The `--reference` stage draws the cases, with a seed the driver draws now
    when the spec's generator takes one, and times the reference before any candidate code is
    imported. It hands the case payloads and reference outputs to the manager, which keeps the
@@ -39,9 +41,12 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
 Every driver stage reads its inputs from the manager on stdin and returns its results on stdout
 (`Platform.runChild`). Every child, trusted stage, worker and veto alike, starts with the environment
 the manager constructs (`childEnvironment` in the plan, then `HOME` and `TMPDIR`) and inherits no
-variable, so the reference runs and the workers cannot differ in one. The resource envelope is read at the start and at the end of the reference
-phase, of every trial and of the post-pass. A reading that differs from the first, or that does not
-meet the envelope the spec declares, withholds the payout.
+variable, so the reference runs and the workers cannot differ in one. Each has a private working
+directory that is removed after it, and where the kernel offers Landlock each runs under the same
+file-system view, without process, system or control-group state. The archive records whether it
+did. The resource envelope is read at the start and at the end of the reference phase, of every
+trial and of the post-pass. A reading that differs from the first, or that does not meet the
+envelope the spec declares, withholds the payout.
 -/
 
 namespace CertifiedTiming.Runner
@@ -60,9 +65,11 @@ def prepareTimeoutMs : Nat := 3600000
 def clampUInt32 (n : Nat) : UInt32 := (min n 0xFFFFFFFF).toUInt32
 def clampUInt64 (n : Nat) : UInt64 := (min n 0xFFFFFFFFFFFFFFFF).toUInt64
 
-/-- Head emitted by `python_driver.py --prepare`: the draft plan, without the manager's fields. -/
+/-- Head emitted by `python_driver.py --prepare`: the draft plan, without the manager's fields, and
+every path the stage loaded code from. -/
 structure PrepareStage where
   plan : Json
+  paths : List String
   deriving FromJson
 
 /-- Head emitted by `python_driver.py --reference` after timing the clean reference. `payloads` holds
@@ -124,13 +131,16 @@ private def readCpuFrequency : IO String := do
       parts := parts.push s!"{name}={" ".intercalate value}"
   return if parts.isEmpty then "unreadable" else " ".intercalate parts.toList
 
+/-- The hardware query. It is a fixed system program that runs no task code and reads no worker
+bytes, so it keeps the manager's account and sees the whole file system. -/
+def gpuQuery : String := "/usr/bin/nvidia-smi"
+
 private def readGpu (logsDir : String) (env : Array String) (timeoutMs : Nat) : IO String := do
-  let query : System.FilePath := "/usr/bin/nvidia-smi"
-  if !(← query.pathExists) then return "unreadable"
+  if !(← (System.FilePath.mk gpuQuery).pathExists) then return "unreadable"
   let out := System.FilePath.mk logsDir / "gpu-query.txt"
-  let (status, _) ← runChild #[query.toString,
+  let (status, _) ← runChild #[gpuQuery,
     "--query-gpu=index,power.limit,enforced.power.limit,clocks.max.graphics,clocks.max.memory",
-    "--format=csv,noheader"] env 0 false "" #[] out.toString 2 (clampUInt64 timeoutMs)
+    "--format=csv,noheader"] env 0 false false "" #[] out.toString 2 (clampUInt64 timeoutMs)
   let values := (← readWords out).getD []
   return if status == "ok" && !values.isEmpty then " ".intercalate values else "unreadable"
 
@@ -180,6 +190,9 @@ structure RunConfig where
   vetoCmd : Array String := #[]
   /-- The environment of every child, without `HOME` and `TMPDIR`. Set by `runWorkflow`. -/
   childEnv : Array String := #[]
+  /-- Whether every child that runs task code is put under the file-system view. Set by `runWorkflow`
+  from its probe. -/
+  restrictView : Bool := false
 
 /-- Runs one trusted driver stage. `request` and then the files of `inputFiles` reach it as frames on
 stdin, the first frame of its stdout is decoded as `α`, and later frames are stored as
@@ -187,8 +200,9 @@ stdin, the first frame of its stdout is decoded as `α`, and later frames are st
 def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
     (request : List (String × Json)) (timeoutMs : Nat) (inputFiles : Array String := #[])
     (outPrefix : String := "") : IO (Except String α) := do
-  let (status, head) ← runChild (#[cfg.python, "-I", "-B", cfg.driverPath] ++ mode) cfg.childEnv trustedUid false
-    (Json.mkObj request).compress inputFiles outPrefix 0 (clampUInt64 timeoutMs)
+  let (status, head) ← runChild (#[cfg.python, "-I", "-B", cfg.driverPath] ++ mode) cfg.childEnv
+    trustedUid false cfg.restrictView (Json.mkObj request).compress inputFiles outPrefix 0
+    (clampUInt64 timeoutMs)
   if status != "ok" then return .error status
   return match decodeJson head α with
     | some value => .ok value
@@ -217,7 +231,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
           pure (PlatformReply.value (ascii tc.input))
         | .bind =>
           let w ← workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir]
-            cfg.childEnv unprivilegedUid strict
+            cfg.childEnv unprivilegedUid strict cfg.restrictView
           workerOpt := some w
           let _ ← workerWrite w (workerInit ++ "\n") (clampUInt32 plan.readyTimeoutMs)
           pure (PlatformReply.value (ascii plan.candidateArtifact))
@@ -363,11 +377,13 @@ def finish (cfg : RunConfig) (plan : EvaluationPlan) (archive : RunArchive) (vet
 
 /-- Stops before any trial with payout 0: writes the plan without cases and an archive without
 records, which `verifyRun` pays 0. -/
-def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation reason : String) : IO UInt32 := do
+def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation filesystemView reason : String) :
+    IO UInt32 := do
   let plan := { plan with cases := [] }
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
   finish cfg plan (veto := "not run") (note := s!"refused, {reason}") {
-    plan, isolation, referencePhase := ⟨0, 0, 0⟩, trialEvents := [], postReference := [], postInputs := []
+    plan, isolation, filesystemView, referencePhase := ⟨0, 0, 0⟩, trialEvents := [], postReference := []
+    postInputs := []
     postManagerDigest := "", checkManagerDigest := "", checkArtifact := "", environment := []
     verdicts := [], vetoTestsPassed := false
   }
@@ -402,6 +418,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
       With --allow-unisolated the run proceeds for development and pays 0."
     return 1
   let strict := isolation == "ok"
+  let filesystemView ← filesystemView unprivilegedUid
+  let cfg := { cfg with restrictView := filesystemView == "restricted" }
   let specSource ← IO.FS.readFile cfg.specPath
 
   -- Step 1: the driver hashes the artifact and reads the spec's parameters; the manager's own fields
@@ -416,17 +434,26 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     ("envelope", toJson (⟨"unreadable", "unreadable", "unreadable", "unreadable", "unreadable"⟩ : EnvReading))]
   let prepared ← runStage cfg PrepareStage #["--prepare", cfg.appDir, (← IO.appPath).toString]
     [("spec", toJson specSource)] prepareTimeoutMs
-  let draft ← match prepared with
+  let (draft, loaded) ← match prepared with
     | .ok stage => match fromJson? (α := EvaluationPlan) (stage.plan.mergeObj managerFields) with
-      | .ok plan => pure { plan with cases := [], referenceVersion := "" }
+      | .ok plan => pure ({ plan with cases := [], referenceVersion := "" }, stage.paths)
       | .error reason =>
         IO.eprintln s!"certified timing verifier failed closed: could not decode the draft plan: {reason}"
         return 1
     | .error reason =>
       IO.eprintln s!"certified timing verifier failed closed: prepare stage failed ({reason})"
       return 1
+  -- Whatever a trusted process loads or executes later, and the log directory, must be out of the
+  -- sandbox account's reach, or a worker could have the manager's side run its bytes.
+  let replaceable ← writeProbe (loaded ++ [cfg.logsDir, cfg.driverPath, cfg.python,
+    (← IO.appPath).toString, gpuQuery]).toArray unprivilegedUid
+  let isolation := if isolation == "ok" && replaceable != "" then s!"writable:{replaceable}" else isolation
+  if isolation != "ok" && !cfg.allowUnisolated then
+    IO.eprintln s!"certified timing verifier stopped: isolation absent ({isolation}), no submitted code \
+      was run. With --allow-unisolated the run proceeds for development and pays 0."
+    return 1
   if !isDigest draft.candidateArtifact then
-    return ← refuse cfg draft isolation draft.candidateArtifact
+    return ← refuse cfg draft isolation filesystemView draft.candidateArtifact
   IO.FS.writeFile (logs / "evaluation-plan.json") (toJson draft).compress
   IO.sleep (clampUInt32 draft.settleMs)
 
@@ -441,7 +468,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
       draft.referenceBudgetMs #[] (logs / "reference-").toString with
     | .ok stage => pure stage
     | .error "timeout" =>
-      return ← refuse cfg draft isolation s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
+      return ← refuse cfg draft isolation filesystemView
+        s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
     | .error reason =>
       IO.eprintln s!"certified timing verifier failed closed: clean reference failed ({reason})"
       return 1
@@ -456,7 +484,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   IO.FS.writeFile (logs / "evaluation-plan.json") (toJson plan).compress
   let done := (← clockBoottimeNs).toNat
   if done > deadline then
-    return ← refuse cfg draft isolation s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
+    return ← refuse cfg draft isolation filesystemView
+      s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
   -- The reading that ends the phase is taken inside the wait, so the budget covers no hardware query.
   let mut environment := [← readEnv]
   let mut now := (← clockBoottimeNs).toNat
@@ -483,7 +512,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
 
   -- The veto tests run last. While they run, the archive on disk has the veto bit unset and pays 0.
   let archive : RunArchive := {
-    plan, isolation, referencePhase, trialEvents, verdicts
+    plan, isolation, filesystemView, referencePhase, trialEvents, verdicts
     postReference := post.runs, postInputs := post.inputs, postManagerDigest := post.managerDigest
     checkManagerDigest := check.managerDigest, checkArtifact := check.artifact
     environment, vetoTestsPassed := false
@@ -491,8 +520,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   if cfg.vetoCmd.isEmpty then
     return ← finish cfg plan { archive with vetoTestsPassed := true } "none"
   IO.FS.writeFile (logs / "run-archive.json") (toJson archive).compress
-  let (status, _) ← runChild cfg.vetoCmd cfg.childEnv unprivilegedUid strict "" #[] (logs / "veto.log").toString 1
-    (clampUInt64 plan.vetoTimeoutMs)
+  let (status, _) ← runChild cfg.vetoCmd cfg.childEnv unprivilegedUid strict cfg.restrictView "" #[]
+    (logs / "veto.log").toString 1 (clampUInt64 plan.vetoTimeoutMs)
   finish cfg plan { archive with vetoTestsPassed := status == "ok" }
     (if status == "ok" then "passed" else s!"failed ({status}), output in veto.log")
 

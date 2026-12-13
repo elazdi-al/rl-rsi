@@ -26,7 +26,10 @@ field is readable and equal to it.
 Every stage and every worker starts with the environment the manager constructs, recorded in the plan as
 childEnvironment (PATH), plus HOME and TMPDIR. Nothing is inherited from whatever launched the verifier, so the
 reference and the candidate never differ in a variable. A spec that needs one sets it in os.environ at its top,
-before it imports a library: both sides execute the spec.
+before it imports a library: both sides execute the spec. HOME and TMPDIR name the process's working directory,
+a fresh private directory that is removed when the process ends. Where the kernel offers Landlock, every stage
+and worker reads nothing under /proc but its own entry and nothing under /sys, and writes only under /tmp and
+/dev.
 
 The reference phase has a fixed length, REFERENCE_BUDGET_MS: it must finish within it and no candidate starts
 before it has elapsed, so its duration tells the candidate nothing about the cases. Without the field the prepare
@@ -39,11 +42,12 @@ never opens the log directory: the manager hands it the spec source, the case pa
 Each stage reports the SHA-256 of what it loaded, and the verifier compares those digests with the plan.
 
 Modes:
-  --prepare <app_dir> <verifier_bin>        in: {spec}        out: {plan}
+  --prepare <app_dir> <verifier_bin>        in: {spec}        out: {plan, paths}
       Reads the spec's parameters, hashes every entry of the artifact directory without following symbolic
       links and fixes the reference budget. `plan` is the draft plan without cases and without the manager's own
       fields. An empty artifact, or one above MAX_ARTIFACT_BYTES, is refused: `candidateArtifact` then reads
-      "refused: <reason>".
+      "refused: <reason>". `paths` lists what this stage loaded code from, the reference module included. The
+      manager stops the run if the sandbox account could replace any of it.
 
   --reference                               in: {spec}        out: {cases, referenceVersion, payloads, workerInit},
                                                                    then one frame per case: the reference output
@@ -238,6 +242,18 @@ def hash_artifact(app_dir: Path, limit: int) -> str:
     return h.hexdigest() if files else "refused: empty artifact"
 
 
+def loaded_paths() -> list[str]:
+    """Where this process loads code from: the interpreter, the import path, and every loaded module with its
+    directory and bytecode cache. Each as named and with links resolved."""
+    paths = {sys.executable, *filter(None, sys.path)}
+    for module in list(sys.modules.values()):
+        origin = getattr(module, "__file__", None)
+        if origin:
+            folder = os.path.dirname(os.path.abspath(origin))
+            paths.update((os.path.abspath(origin), folder, os.path.join(folder, "__pycache__")))
+    return sorted(p for p in paths | set(map(os.path.realpath, paths)) if os.path.lexists(p))
+
+
 ENVELOPE_FIELDS = ("cpuSet", "cgroupCpuMax", "cgroupMemoryMax", "cpuFrequency", "gpu")
 
 
@@ -288,7 +304,8 @@ def run_prepare(app_dir_str: str, verifier_bin: str) -> None:
     # A refused artifact stops the run, so nothing is calibrated for it.
     if not plan["candidateArtifact"].startswith("refused"):
         plan["referenceBudgetMs"] = reference_budget_ms(spec)
-    emit(out, dict(plan=plan))
+        importlib.import_module(spec.REFERENCE_MODULE)
+    emit(out, dict(plan=plan, paths=loaded_paths()))
 
 
 def run_reference() -> None:
