@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate min-cost max-flow computation on directed capacitated networks beyond NetworkX.",
     "metric": "speedup_ratio",
-    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 9.20x to 9.94x end to end on Modal x86-64, so the previous target is kept. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 9.04x to 10.52x end to end and an unoptimized reference copy 0.84x to 0.88x on Modal x86-64 (4 CPUs, 5 runs each), so the bank target is kept. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "networkx.max_flow_min_cost (AlgoTuneTasks/max_flow_min_cost)",
     "language": "Python / Cython / C++"
   },
@@ -35,13 +35,13 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean reference timed before candidate code is imported",
-      "External host clock in task manager immune to in-process timer patching",
-      "Unprivileged isolated worker per batch prevents reference tampering"
+      "Protocol v2 validity on the full timed output: is_solution (finite, non-negative, antisymmetric support, conservation, value >= stored reference value - 1e-5, cost <= stored reference cost + 1e-5) AND flow <= capacity + 1e-5 on every arc. The capacity test is added: upstream never compares the flow with the capacities, so one huge flow on the absent arc s->t passes upstream for every instance",
+      "Blind answers, per sub-instance: <= max_v P(max flow = v): a flow within the capacities that reaches the reference value has exactly the maximum-flow value of the instance. `delta` measured 0.050 (v = 24, 20000 instances), at most 0.056 with four standard errors, so 6 per batch gives 3.1e-8 < 2^-20. Not covered: solving 5 of the 6 and guessing one flow succeeds with probability up to 0.056. 6 sub-instances per timed batch, all of which must be valid. The 2^-20 bound is reached by batching only: it covers a blind answer to a whole batch, not a partial guess",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "CPU thread/affinity and clock-frequency constraints require cgroup/hardware attestation",
-      "Exact numerical tolerance checks must be encoded in the task verifier"
+      "Partial guessing is not covered: solving 5 of the 6 flows in a batch and guessing the sixth succeeds with probability up to 0.056 and saves a sixth of the work",
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {

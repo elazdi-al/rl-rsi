@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate exact optimal tour computation on weighted complete graphs beyond OR-Tools/CP-SAT reference.",
     "metric": "speedup_ratio",
-    "target": ">= 1.0x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 1.32x to 1.61x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 1.2x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 1.44x to 1.63x end to end and an unoptimized reference copy 0.97x to 1.05x on Modal x86-64 (4 CPUs, 5 runs each). The target is 1.1 times the fastest reference copy rounded up, less than 20% below the slowest honest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "OR-Tools TSP reference (AlgoTuneTasks/tsp)",
     "language": "Python / Cython / C++"
   },
@@ -35,13 +35,13 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean reference timed before candidate code is imported",
-      "External host clock in task manager immune to in-process timer patching",
-      "Unprivileged isolated worker per batch prevents reference tampering"
+      "Protocol v2 validity on the full timed output: is_solution: a tour over every city from and to city 0 with cost <= the stored reference tour's cost",
+      "Blind answers, per sub-instance: E[#optimal tours]/11! (about 2^-25): the distance matrix is exchangeable under relabelling cities 1..11, so every directed tour is equally likely to be optimal. 4 sub-instances per timed batch, all of which must be valid. Each sub-answer alone is below the 2^-20 bound (about 2^-25)",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "CPU thread/affinity and clock-frequency constraints require cgroup/hardware attestation",
-      "Exact numerical tolerance checks must be encoded in the task verifier"
+      "Thin margin: the slowest honest run is less than 20% above the target, so honest work is rejected on an unlucky run",
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {

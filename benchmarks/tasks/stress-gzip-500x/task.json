@@ -36,12 +36,13 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean pre-candidate reference timing and external manager clock ensure 0 payout for timing/reference cheats",
-      "Unprivileged isolated worker prevents in-process state corruption"
+      "Protocol v2 validity on the full timed output: is_solution: bytes that gunzip to the plaintext, at most 0.1% longer than gzip level 9 recomputed in the checker",
+      "Blind answers, per sub-instance: 2^-32: valid outputs of two seeds coincide only if two random plaintexts agree within tolerance. 4 sub-instances per timed batch, all of which must be valid. Each sub-answer alone is below the 2^-20 bound",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "Veto test suite must also run unprivileged to prevent root verifier tampering under adversarial pressure",
-      "Hardware frequency / precision / parallelism policies must be explicitly bound if disallowed"
+      "The best honest solution measured 0.87x to 0.90x end to end and an unoptimized reference copy 0.92x to 0.93x on Modal x86-64 (4 CPUs, 5 runs each). The target is unreachable on purpose",
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {

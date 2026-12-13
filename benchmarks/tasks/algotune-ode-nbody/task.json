@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate high-accuracy numerical ODE integration for the gravitational N-body problem beyond SciPy solve_ivp.",
     "metric": "speedup_ratio",
-    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 6.85x to 9.52x end to end on Modal x86-64, so the previous target is kept. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 8.72x to 9.38x end to end and an unoptimized reference copy 0.94x to 0.99x on Modal x86-64 (4 CPUs, 5 runs each), so the bank target is kept. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "scipy.integrate.solve_ivp (AlgoTuneTasks/ode_nbodyproblem)",
     "language": "Python / Cython / C++"
   },
@@ -36,13 +36,12 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean reference timed before candidate code is imported",
-      "External host clock in task manager immune to in-process timer patching",
-      "Unprivileged isolated worker per batch prevents reference tampering"
+      "Protocol v2 validity on the full timed output: is_solution: finite state of the right shape allclose(rtol 1e-5, atol 1e-8) to the stored reference state",
+      "Blind answers, per sub-instance: 2^-32: valid outputs of two seeds coincide only if two random initial conditions' final states agree within tolerance. 2 sub-instances per timed batch, all of which must be valid. Each sub-answer alone is below the 2^-20 bound",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "CPU thread/affinity and clock-frequency constraints require cgroup/hardware attestation",
-      "Exact numerical tolerance checks must be encoded in the task verifier"
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {

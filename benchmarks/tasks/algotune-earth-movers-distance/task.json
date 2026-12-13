@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate exact 1D/discrete Wasserstein optimal transport distance beyond POT/SciPy.",
     "metric": "speedup_ratio",
-    "target": ">= 0.54x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 0.68x to 0.72x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. Not reachable by any known honest solution: the best honest solution measured 0.68x to 0.72x end to end and an unoptimized reference copy 0.58x to 0.60x on Modal x86-64 (4 CPUs, 5 runs each), so no target at or above 1 separates them with a 10% margin on each side and the bank target stays. No submission is expected to be paid. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "POT / SciPy EMD solver (AlgoTuneTasks/earth_movers_distance)",
     "language": "Python / Cython / C++"
   },
@@ -36,13 +36,15 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean reference timed before candidate code is imported",
-      "External host clock in task manager immune to in-process timer patching",
-      "Unprivileged isolated worker per batch prevents reference tampering"
+      "Protocol v2 validity on the full timed output: is_solution: finite n x n plan allclose(atol 1e-7) to ot.lp.emd recomputed in the checker",
+      "Blind answers, per sub-instance: 2^-32: valid outputs of two seeds coincide only if two optimal plans (a permutation matrix / n each) agree within tolerance. 2 sub-instances per timed batch, all of which must be valid. Each sub-answer alone is below the 2^-20 bound",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "CPU thread/affinity and clock-frequency constraints require cgroup/hardware attestation",
-      "Exact numerical tolerance checks must be encoded in the task verifier"
+      "A do-nothing candidate takes 19.04 ms against the 18.4 ms an honest solution needs at the target, above the 10% sizing goal",
+      "No reachable target: no target at or above 1 is both 10% above the fastest reference copy and 10% below the slowest run of the best known honest solution, so the task pays nobody",
+      "An unoptimized reference copy is certified as low as 0.58x: the candidate interval carries transport, the commitment hash and first-touch memory costs of a fresh worker that the long-lived reference process does not pay",
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {

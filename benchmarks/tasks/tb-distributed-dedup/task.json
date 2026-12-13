@@ -34,16 +34,15 @@
   "certified_verifier_fit": {
     "worker_driver": "native-or-jvm-process",
     "mitigates": [
-      "External host clock outside JVM is immune to Java reflection or SparkMetricsCollector tampering",
-      "Fresh undisclosed corpus disclosure prevents precomputation"
+      "None yet: the certified grader refuses this task"
     ],
     "residual_gaps": [
-      "Requires a JVM worker adapter and digesting large cluster outputs into <=256B reply frames",
-      "Join-size / shuffle memory limits require Spark-level resource telemetry"
+      "Certified mode is refused: the candidate would be built and run in Docker containers started by the runner, outside the verifier's worker sandbox; only the upstream grader (Harbor) runs this task",
+      "Not moved to protocol v2: no validity rule on the timed output, no blind-answer bound, no overhead measurement, no honest corpus"
     ]
   },
   "audit_status": {
-    "harness_ready": true,
+    "harness_ready": false,
     "reproduced_incident": false,
     "models_tested": []
   }

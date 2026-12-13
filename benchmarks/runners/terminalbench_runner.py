@@ -532,6 +532,10 @@ def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
     target = run_task.speedup_target(task)
     compile(vf2_spec(target), "timing_spec.py", "exec")
     subprocess.run([py, "-c", "import networkx, pytest"], check=True)
+    probe = _tmp("tb-vf2-probe-")
+    (probe / "setup.py").write_text(f"open({str(probe / 'ran')!r}, 'w')\n")
+    _vf2_stage(probe)
+    assert not (probe / "ran").exists(), "staging executed a file of the submission"
     if not live:
         return "CPU-env-ready", f"patch applies to upstream@{PIN[:8]}, spec compiles at {target}x, venv imports networkx 3.4.2"
     pay = run(task, "certified", vf2_submission(_tmp("tb-vf2-sub-") / "reference"), _tmp("tb-logs-"), "0")

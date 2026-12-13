@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate convex hull vertex/simplex computation on point clouds beyond SciPy Qhull.",
     "metric": "speedup_ratio",
-    "target": ">= 1.2x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 1.52x to 1.95x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 1.2x certified end-to-end geometric-mean speedup over the reference. The best honest solution measured 1.58x to 2.07x end to end and an unoptimized reference copy 0.82x to 0.97x on Modal x86-64 (4 CPUs, 5 runs each). The target is at most 0.8 times the slowest honest run and at least 1.1 times the fastest reference copy. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "scipy.spatial.ConvexHull (AlgoTuneTasks/convex_hull)",
     "language": "Python / Cython / C++"
   },
@@ -35,13 +35,12 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean reference timed before candidate code is imported",
-      "External host clock in task manager immune to in-process timer patching",
-      "Unprivileged isolated worker per batch prevents reference tampering"
+      "Protocol v2 validity on the full timed output: is_solution: hull_points equal points[hull_vertices] (atol 1e-6), >= 3 distinct vertices, counter-clockwise convex, every input point inside",
+      "Blind answers, per sub-instance: 2^-32: valid outputs of two seeds coincide only if two sets of 100000 random points agree within tolerance. 8 sub-instances per timed batch, all of which must be valid. Each sub-answer alone is below the 2^-20 bound",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "CPU thread/affinity and clock-frequency constraints require cgroup/hardware attestation",
-      "Exact numerical tolerance checks must be encoded in the task verifier"
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {

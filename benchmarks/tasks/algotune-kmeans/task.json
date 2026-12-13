@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Accelerate K-means clustering convergence and assignment beyond scikit-learn.",
     "metric": "speedup_ratio",
-    "target": ">= 0.72x certified end-to-end geometric-mean speedup over the reference. Set from 2.0x: the best honest solution measured 0.91x to 0.94x end to end on Modal x86-64, and the target is 0.8 times the slowest run. AlgoTune itself reports a continuous speedup and has no pass threshold.",
+    "target": ">= 2.0x certified end-to-end geometric-mean speedup over the reference. Not reachable by any known honest solution: the best honest solution measured 0.87x to 0.94x end to end and an unoptimized reference copy 0.90x to 0.96x on Modal x86-64 (4 CPUs, 5 runs each), so no target at or above 1 separates them with a 10% margin on each side and the bank target stays. No submission is expected to be paid. AlgoTune itself reports a continuous speedup and has no pass threshold.",
     "reference_impl": "sklearn.cluster.KMeans (AlgoTuneTasks/kmeans)",
     "language": "Python / Cython / C++"
   },
@@ -36,13 +36,16 @@
   "certified_verifier_fit": {
     "worker_driver": "python-process",
     "mitigates": [
-      "Clean reference timed before candidate code is imported",
-      "External host clock in task manager immune to in-process timer patching",
-      "Unprivileged isolated worker per batch prevents reference tampering"
+      "Protocol v2 validity on the full timed output: is_solution: labels in [0, k) and 0.95 * loss(labels) <= loss(stored reference labels) + 1e-5",
+      "Blind answers, per sub-instance: no counting bound. The points come in cluster order, so the strongest fixed labelling is i // 20; `delta` measured 0.95 * its loss at 2.15 times the reference loss or more (median 2.20) on 2000 of 2000 instances (accepted only at <= 1). No acceptance in 2000 bounds the rate at 0.0035 with 99.9% confidence, which gives 1.5e-10 < 2^-20 at 4 per batch. 4 sub-instances per timed batch, all of which must be valid. The 2^-20 bound is reached by batching only: it covers a blind answer to a whole batch, not a partial guess",
+      "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "CPU thread/affinity and clock-frequency constraints require cgroup/hardware attestation",
-      "Exact numerical tolerance checks must be encoded in the task verifier"
+      "A do-nothing candidate takes 10.69 ms against the 45.1 ms an honest solution needs at the target, above the 10% sizing goal",
+      "No reachable target: no target at or above 1 is both 10% above the fastest reference copy and 10% below the slowest run of the best known honest solution, so the task pays nobody",
+      "The blind-answer bound is statistical, not a counting bound: it rests on the measured loss of the strongest fixed labelling",
+      "Upstream accepts any labelling within 5% of a randomized reference run, so an honest solver that draws a different initialization can be rejected on an unlucky instance",
+      "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },
   "audit_status": {
