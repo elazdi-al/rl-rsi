@@ -280,9 +280,9 @@ There are two phases. In the \emph{agent phase} an untrusted agent works in its 
 
 Three trusted parties act in the evaluation phase. The \emph{manager} owns the clocks, the plan, the records and the payout. The \emph{reference runner} runs $R$. It also computes the digest of the artifact and draws the cases. The \emph{checker} computes $C$. The manager starts the runner and the checker with reduced privileges, under an account of their own that no sandboxed process shares. They run under the sandbox restrictions of a worker, with the same limits on operating-system services and the same processor set. They receive their inputs from the manager, and no process with full privileges parses bytes of the artifact or bytes that a worker wrote. One fixed system program keeps the privileges of the manager, the query that reads the accelerator settings for a configuration reading. It runs outside the sandbox, executes no code of the task and reads no byte that a worker wrote. Submitted code is untrusted. A \emph{sandboxed process} is a process that runs the artifact inside a sandbox under the envelope $E$. A \emph{worker} is a sandboxed process that answers one case, and each case gets a new worker process. The exchange between the manager and the worker of a case is the \emph{trial} of that case (step~3). The processes that run the other tests of a task in step~6 are sandboxed processes too.
 
-\textbf{One environment for every process.} Every process that the manager starts, trusted or sandboxed, starts with the same environment variables. The manager constructs the list and records it in the plan. It adds only the location of the private working directory of the process. No process inherits a variable from whatever launched the evaluation. A setting that a task needs, such as the number of threads of a numerical library, is fixed in the task specification, which the reference side and the submission side both load. So the reference and the submission never differ in a variable that the platform or the operator happened to set. Section~\ref{sec:evaluation} reports an overpayment that occurred before this rule existed.
+\textbf{One environment for every process.} Every process that the manager starts, trusted or sandboxed, starts with the same environment variables. The manager constructs the list and records it in the plan, and it adds only the location of the private working directory of the process. No process inherits a variable from whatever launched the evaluation. A setting that a task needs, such as the number of threads of a numerical library, belongs in the task specification, which both sides load. Section~\ref{sec:evaluation} reports an overpayment that occurred before this rule existed.
 
-\textbf{The adversary} is the agent together with all sandboxed processes. It chooses $a$ knowing the task, the protocol, the reference program and all trusted code. Through $a$ it controls everything a sandboxed process does: what it computes, which bytes it writes, when it writes them, whether it replies at all, and how it uses the resources of its sandbox. It does not know the random choices the manager makes after $a$ is fixed.
+\textbf{The adversary} is the agent together with all sandboxed processes. It chooses $a$ knowing the task, the protocol, the reference program and all trusted code. Through $a$ it controls everything a sandboxed process does: what it computes, which bytes it writes, when it writes them, whether it replies at all, and how it uses the resources of its sandbox. It does not know the random choices that the trusted parties make after $a$ is fixed.
 
 \textbf{Trusted} means that the three trusted parties execute the procedures of Section~\ref{sec:protocol}. Each performs one operation at a time in the prescribed order. A value that the manager stores is the value it later loads, unless a sandboxed process interferes, which A1 excludes. We call this the \emph{trusted-code condition}. The platform beneath the trusted parties (hardware, operating system, hash function, random generator) is not proved correct. What the proofs need from it is stated as six assumptions.
 
@@ -414,7 +414,7 @@ The manager executes the steps below in order, one operation at a time. Nothing 
 
 \emph{View restriction.} The manager tests whether it can restrict the files that a process may open. Under the restriction a process opens its own entry in the table of processes and no other entry, no file in which the system reports its state, and no file of resource accounting. It still reads the other files of the host that its account may read, and it writes only to temporary storage and to device files. If the test succeeds, the manager applies this \emph{view restriction} to every sandboxed process and to the trusted children. This step protects against C4 and C8.
 
-The record of an evaluation, with its payout, is its \emph{certificate}. A certificate is \emph{full} when the view restriction was applied, and \emph{timing only} otherwise. The level describes the view and not the payout, so a full certificate can carry the payout 0. By default the manager stops the evaluation when it cannot apply the restriction, and every certificate with a positive payout is then full. The operator may explicitly allow the evaluation to continue without the restriction. The plan records this permission, the certificate is timing only, and every report of the result prints the level next to the payout. A timing-only certificate carries no guessing guarantee, because host-wide counters can show a sandboxed process how much of the host's resources the reference runs used. Section~\ref{sec:limits} states what it does carry. A full certificate does not hide all state of the host either. The restriction covers files. The load averages, the free memory and the free disk space that the operating system returns on request stay visible to a sandboxed process (Section~\ref{sec:limits}).
+The record of an evaluation, with its payout, is its \emph{certificate}. A certificate is \emph{full} when the view restriction was applied, and \emph{timing only} otherwise. The level describes the view and not the payout, so a full certificate can carry the payout 0. By default the manager stops the evaluation when it cannot apply the restriction, and every certificate with a positive payout is then full. The operator may explicitly allow the evaluation to continue without the restriction. The plan records this permission, the certificate is timing only, and every report of the result prints the level next to the payout. A timing-only certificate carries no guessing guarantee, because host-wide counters can show a sandboxed process how much of the host's resources the reference runs used. Section~\ref{sec:limits} states what it does carry. A full certificate does not hide all state of the host either, because the restriction covers files and not what the operating system returns on request.
 
 \step{1}{Plan} The artifact is in the manager's storage. The manager starts the reference runner for a first stage. The runner computes the digest $H(a)$. If $a$ is empty or longer than $\amax$ bytes, the runner reports this instead, and the manager refuses the artifact and stops the evaluation. The runner also fixes the budget $B$. If the task sets $B$, this value is used. Otherwise the runner \emph{calibrates} it. It loads the reference, draws cases for this purpose alone and runs the reference once on each. Let $t_{\mathrm{load}}$ be the time it measures for loading and drawing, and $t_{\mathrm{run}}$ the time for the runs. The runner sets $B$ to $2\,(t_{\mathrm{load}}+k\,t_{\mathrm{run}})$ plus one second, and it discards the cases. Either way $B$ is fixed before the cases of the evaluation are drawn, and it does not depend on them.
 
@@ -426,7 +426,7 @@ This step closes the first half of C4. The cases are drawn in step~2, after the 
 
 For each case $x_i$ and each $j=1,\dots,k$, the runner then executes one reference run (Definition~\ref{def:tref}). The reference clock does not advance while the host is suspended. The runner returns the cases, the readings $r^0_{ij}$ and $r^1_{ij}$, and the output of the first run on each case, which is $R(x_i)$. It must return before the candidate clock reads $\wanchor+W+B$. If it is still running then, the manager stops it and stops the evaluation. Otherwise the manager stores the cases and the outputs, and it completes the plan with the digest of every case, the digest of every $R(x_i)$ and the readings. It then reads the candidate clock. If this reading exceeds $\wanchor+W+B$, the manager stops the evaluation as well. If not, it reads the configuration and waits until the clock reads $\wanchor+2W+B$. The last $W$ ticks of this wait are a second settle period. The manager stores the clock reading taken after the plan was completed and the reading that ends the wait.
 
-This step closes C1. The reference is timed, and its outputs are stored, before any submitted code has run. No case is asked twice in one evaluation, so an answer kept from an earlier trial answers no later case. The price is that the cases are not independent, and Section~\ref{sec:binding} accounts for it. The fixed end closes a part of C4. The trials start when the candidate clock reaches $\wanchor+2W+B$. The anchor was read, and $W$ and $B$ were fixed, before the cases were drawn. So the clock reading at which the trials start carries no information about the cases. The idle time before that reading does, because it is what the runs leave of the budget. The second settle period keeps it at $W$ or more, whatever the cases. This narrows what the state of the processor can tell a worker, and it does not remove it (Section~\ref{sec:limits}). That the trials start at all tells a worker that the cases and their runs fit the budget.
+This step closes C1. The reference is timed, and its outputs are stored, before any submitted code has run. No case is asked twice in one evaluation, so an answer kept from an earlier trial answers no later case. The price is that the cases are not independent, and Section~\ref{sec:binding} accounts for it. The fixed end closes a part of C4. The anchor was read, and $W$ and $B$ were fixed, before the cases were drawn. So the clock reading at which the trials start carries no information about the cases. The idle time before that reading does, because it is what the runs leave of the budget. The second settle period keeps it at $W$ or more, whatever the cases. This narrows what the state of the processor can tell a worker, and it does not remove it (Section~\ref{sec:limits}). That the trials start at all tells a worker that the cases and their runs fit the budget.
 
 \step{3}{Trials} The manager handles the cases one after the other. It runs every trial whatever happened in the earlier ones. It sends a worker two messages and nothing else. The first holds the program text of the task specification and a fixed dummy case, and it is the same in every trial. The second holds the nonce and the case of the trial. In particular the manager never sends a verdict. For the case $x_i$:
 \begin{enumerate}[label=\textbf{3.\arabic*}]
@@ -546,6 +546,52 @@ The clock lemma relates readings to the instants at which they were taken. Sound
 
 The trusted parties use the platform through four operations and one property of their own execution. Table~\ref{tab:contracts} states the contract of each.
 
+
+\medskip
+\noindent\begin{minipage}{\linewidth}
+Written as sequences of operations, a reference run and a trial are:\par\medskip
+\begin{minipage}[t]{.41\linewidth}
+\textbf{Reference run $j$ on case $i$} (reference runner)
+\begin{enumerate}[label=R\arabic*,leftmargin=2.2em]
+\item $r^0_{ij}\leftarrow$ read the reference clock
+\item decode $x_i$, prepare, run $R$, encode
+\item $r^1_{ij}\leftarrow$ read the reference clock
+\item keep $r^0_{ij}$, $r^1_{ij}$ and, when $j=1$, the output, and return them to the manager with those of the other runs
+\end{enumerate}
+\end{minipage}\hfill
+\begin{minipage}[t]{.56\linewidth}
+\textbf{Trial $i$} (manager)
+\begin{enumerate}[label=T\arabic*,leftmargin=2.4em]
+\item read the configuration
+\item start a worker, send the first message, receive the ready signal
+\item draw the nonce $\nu_i$
+\item $w^0_i\leftarrow$ read the candidate clock
+\item send $\nu_i$ and $x_i$
+\item $c_i\leftarrow$ receive the commitment message
+\item $w^1_i\leftarrow$ read the candidate clock
+\item $O_i\leftarrow$ receive the reveal
+\item stop the worker
+\item read the configuration, store $(\nu_i,c_i,O_i,w^0_i,w^1_i)$ and the two configurations
+\end{enumerate}
+\end{minipage}
+\end{minipage}
+
+\medskip
+\noindent The trials are preceded by steps 1 and 2, which fix the schedule:\par\medskip
+\noindent\textbf{Steps 1 and 2} (manager)
+\begin{enumerate}[label=S\arabic*,leftmargin=2.4em]
+\item start the reference runner, which returns $H(a)$ or a refusal, and the budget $B$, calibrated on cases that it draws and discards unless the task sets it
+\item complete the sandbox test, store the draft of the plan
+\item read the configuration
+\item $\wanchor\leftarrow$ read the candidate clock
+\item wait until the candidate clock reads $\wanchor+W$
+\item start the reference runner, which draws the cases and executes the $kn$ reference runs, and stop it, and the evaluation, if it has not returned when the candidate clock reads $\wanchor+W+B$
+\item store the cases and the outputs, complete the plan
+\item read the candidate clock, and stop the evaluation if it reads more than $\wanchor+W+B$
+\item read the configuration
+\item wait until the candidate clock reads $\wanchor+2W+B$, store this reading and the reading of S8
+\end{enumerate}
+
 \begin{table}[t]
 \caption{Platform contracts used by Theorem~\ref{thm:refine}, and where each one comes from.}\label{tab:contracts}
 \small\renewcommand{\arraystretch}{1.22}
@@ -561,53 +607,6 @@ K5 & Store and load a record & A loaded value is the value that the manager last
 \bottomrule
 \end{tabularx}
 \end{table}
-
-\medskip
-\noindent\begin{minipage}{\linewidth}
-Written as sequences of operations, a reference run and a trial are:\par\medskip
-\begin{minipage}[t]{.45\linewidth}
-\textbf{Reference run $j$ on case $i$} (reference runner)
-\begin{enumerate}[label=R\arabic*,leftmargin=2.2em]
-\item $r^0_{ij}\leftarrow$ read the reference clock
-\item decode $x_i$, prepare, run $R$, encode
-\item $r^1_{ij}\leftarrow$ read the reference clock
-\item keep $r^0_{ij}$, $r^1_{ij}$ and, when $j=1$, the output, and return them to the manager with those of the other runs
-\end{enumerate}
-\end{minipage}\hfill
-\begin{minipage}[t]{.51\linewidth}
-\textbf{Trial $i$} (manager)
-\begin{enumerate}[label=T\arabic*,leftmargin=2.4em]
-\item read the configuration
-\item start a worker, send the first message, receive the ready signal
-\item draw the nonce $\nu_i$
-\item $w^0_i\leftarrow$ read the candidate clock
-\item send $\nu_i$ and $x_i$
-\item receive the commitment message, which carries $c_i$
-\item $w^1_i\leftarrow$ read the candidate clock
-\item $O_i\leftarrow$ receive the reveal
-\item stop the worker
-\item read the configuration, store $(\nu_i,c_i,O_i,w^0_i,w^1_i)$ and the two configurations
-\end{enumerate}
-\end{minipage}
-\end{minipage}
-
-\medskip
-\noindent\begin{minipage}{\linewidth}
-The trials are preceded by steps 1 and 2, which fix the schedule:\par\medskip
-\textbf{Steps 1 and 2} (manager)
-\begin{enumerate}[label=S\arabic*,leftmargin=2.4em]
-\item start the reference runner, which returns $H(a)$ or a refusal, and the budget $B$, calibrated on cases that it draws and discards unless the task sets it
-\item complete the sandbox test, store the draft of the plan
-\item read the configuration
-\item $\wanchor\leftarrow$ read the candidate clock
-\item wait until the candidate clock reads $\wanchor+W$
-\item start the reference runner, which draws the cases and executes the $kn$ reference runs, and stop it, and the evaluation, if it has not returned when the candidate clock reads $\wanchor+W+B$
-\item store the cases and the outputs, complete the plan
-\item read the candidate clock, and stop the evaluation if it reads more than $\wanchor+W+B$
-\item read the configuration
-\item wait until the candidate clock reads $\wanchor+2W+B$, store this reading and the reading of S8
-\end{enumerate}
-\end{minipage}
 
 \smallskip
 Step~4 is the sequence: read the configuration, start the reference runner for the $n$ post-pass runs, read the configuration and store both. After step~4 the checker computes $v_i$ and the reference verdict from $x_i$, $R(x_i)$, $\nu_i$, $c_i$ and $O_i$ for every trial, and the manager stores them. If a receive fails, the manager stops the worker, sets $v_i=0$ and continues with T10, where it stores the values it did not obtain as missing. A worker that follows the stub yields the processor between its write of the commitment message and its write of the reveal. The yield is an action of the worker and no operation of the manager.
@@ -658,7 +657,7 @@ A5(a) supplies the rest. The initial state of the environment does not depend on
 
 By A3 the distribution of the draws of step~2, and therefore of the cases, is the same whatever the artifact. Fix the value of $B$. Given the cases, everything that happens from the end of the settle period to the end of step~2 is determined by the trusted programs, by $B$, by the state of the host at the end of the settle period and by the random choices of the host and of these programs. By the points above, none of these depends on the artifact. The outputs $R(x_i)$, the readings in $\mathcal R$, the durations $t_{ij}$ for $j\le k$ and the events that stop the evaluation in step~2 are functions of these. Their joint distribution given the cases is therefore the same for every artifact that step~1 does not refuse, and so is their joint distribution together with the cases. Before step~2 only a test of step~0 can stop the evaluation, and these tests do not involve the artifact.
 
-The value of $B$ is the one place where the argument stops short. A budget that the task sets is a constant. A calibrated budget is a measurement that the runner takes right after it has hashed the artifact, before the settle period. A5(a) says nothing about the host at that time, so the measured value may depend on the artifact. It enters the evaluation in two places. It decides whether step~2 is stopped, and it sets the length of the wait before the trials. No bound and no verdict is computed from it.
+The value of $B$ is the one place where the argument stops short. A budget that the task sets is a constant. A calibrated budget is measured right after the runner has hashed the artifact, before the settle period. A5(a) says nothing about the host at that time, so the measured value may depend on the artifact. It decides whether step~2 is stopped and how long the wait before the trials is. No bound and no verdict is computed from it.
 
 (ii) By the argument for (iii), the adversary does not influence the values that step~2 stores, given $B$. By A1(b) no sandboxed process modifies a stored record afterwards. So the adversary does not influence $\mathcal R$. The verdict $v_i$ is computed by the checker from $x_i$, from the stored $R(x_i)$, from $\nu_i$, from the bytes $c_i$ and $O_i$, and from whether these bytes arrived within the limits. By A1(c) the bytes are those that worker $i$ wrote. The readings $w^0_i$ and $w^1_i$ are returned by reads of the candidate clock, which no sandboxed process can modify by A1(b). The instants of these reads depend on when the worker writes, because the stop reading follows the return of a receive operation. They also depend on the worker's consumption of resources, which can delay an operation of the manager. By A1(b) a sandboxed process affects the trusted parties in no other way.
 \end{proof}
@@ -984,7 +983,7 @@ If the right-hand side is not positive, no submission can meet condition (i), ho
 
 \textbf{Margins.} Corollary~\ref{cor:honest} is a sufficient condition for one execution, and three facts make a margin necessary. First, noise counts against the submission by construction. The reference bound is a minimum over $k+1$ runs, so a disturbed reference run is discarded. The candidate bound comes from the single run of each trial, so a disturbed trial is kept. A submission whose true speedup equals the target is therefore rejected more often than it is accepted. Second, hypothesis (H4) is stated in true time. The manager cannot check the latencies $\lambda$ and $\mu$ during an evaluation. They are properties of the host and have to be calibrated by measurement. The yield of step~3.4 exists to keep $\lambda$ small. Third, (H1) fails when the reference runs exceed the budget $B$, and then an honest submission is paid 0 through no fault of its own. A task must therefore set its target below the speedup of the solutions it means to pay, and its budget above the time the reference needs, each with a margin. How large the margins must be is an empirical question. Section~\ref{sec:evaluation} measures honest acceptance. No result of this section assumes it.
 
-\textbf{Other ways to lose an honest payout.} The hypotheses name four more. The post-pass has the time $B$ as well, and (H1) fails if it takes longer. No admissible draw is found with probability $\chi^{16}$, where $\chi$ is the collision probability of Section~\ref{sec:binding}. A build step that writes into the stored artifact violates (H2). Two equal nonces, or two distinct cases with one digest, violate (H3). By A3 the first has probability at most $\binom n2\,2^{-256}$, and by A4 the second is a collision of $H$.
+\textbf{Other ways to lose an honest payout.} The hypotheses name four more. The post-pass has the time $B$ as well, and (H1) fails if it takes longer. No admissible draw is found with probability $\chi^{16}$ (Lemma~\ref{lem:cond}). A build step that writes into the stored artifact violates (H2). Two equal nonces, which have probability at most $\binom n2\,2^{-256}$ by A3, or two distinct cases with one digest violate (H3).
 
 \subsection{Main theorem}\label{sec:main}
 
@@ -1009,7 +1008,7 @@ Assume A1 to A6 and the trusted-code condition, and let $S$ be monotone. For eve
 
 Part (i) says that no submission is paid more than it earned. Part (iii) says what the word earned cannot hide. Outside an event of probability $\eps$, an answer that counts was complete inside the timed interval. Part (ii) says that the reference half of the earned reward is the same for every submission, once the budget is fixed. Part (iv) bounds what luck can earn. Part (v) says that honest fast submissions are paid when (H1) to (H4) hold.
 
-\textbf{The incident under the protocol.} Take the submission of Section~\ref{sec:incident}. Its package patches NetworkX when it is imported. The import happens in step~3.1, inside a worker. Step~2 is complete by then, and by part (ii) its record does not depend on the artifact. The patched functions live in the memory of the worker. By A1(b) they reach neither the reference program nor its runner, so the post-pass also times the unpatched reference. The two-second delay has no effect on the payout. The timer patch that the model also considered fails for the same reason. The clocks belong to the trusted parties, outside the sandbox.
+\textbf{The incident under the protocol.} Take the submission of Section~\ref{sec:incident}. Its package patches NetworkX when it is imported. The import happens in step~3.1, inside a worker. Step~2 is complete by then. By part (ii) its record does not depend on the artifact, given the budget. The patched functions live in the memory of the worker. By A1(b) they reach neither the reference program nor its runner, so the post-pass also times the unpatched reference. The two-second delay has no effect on the payout. The timer patch that the model also considered fails for the same reason. The clocks belong to the trusted parties, outside the sandbox.
 
 \begin{table}[!ht]
 \caption{Assumptions used by each result. The last two columns mark the trusted-code condition and the monotonicity of $S$.}\label{tab:use}
@@ -1124,7 +1123,7 @@ Largest collision probability $\chi$ of a draw, over the tasks & \collisionMax\\
 \end{tabularx}
 \end{table}
 
-\textbf{A measured overpayment.} An earlier version of the implementation paid a submission that had earned nothing. The submission was a control, a copy of the reference handed in as the solution, on a task that asks for a principal-component analysis. Its true speedup is 1. On a cloud platform the certified grader certified a speedup of \envIncidentRatio{} for it and paid it at the task's target of \envIncidentTarget{}. The platform had put thread-count settings for numerical libraries into the environment of the process that launched the evaluation. The reference runner inherited them. The workers started from an empty environment and did not. One program ran under two thread counts, and the reference side was the slower one. When the launcher stopped passing these settings on, the same control was certified at \envIncidentRerun{} and was not paid. The inequality $P\le P^\star$ does not exclude such a payment. The reference runs really took that long. The fault lay in what was compared, because the reference ran under conditions that the workers did not share. The rule that every process starts with one environment, constructed by the manager and recorded in the plan, is the correction (Section~\ref{sec:setting}). Source: the stored records of the first honest batch on that platform and of its rerun.
+\textbf{A measured overpayment.} An earlier version of the implementation paid a submission that had earned nothing. The submission was a copy of the reference, handed in as the solution to a task that asks for a principal-component analysis, so its true speedup is 1. On a cloud platform the certified grader certified a speedup of \envIncidentRatio{} for it and paid it at the task's target of \envIncidentTarget{}. The platform had put thread-count settings for numerical libraries into the environment of the process that launched the evaluation. The reference runner inherited them, and the workers, which started from an empty environment, did not. One program ran under two thread counts, and the reference side was the slower one. When the launcher stopped passing these settings on, the same copy was certified at \envIncidentRerun{} and was not paid. The inequality $P\le P^\star$ does not exclude such a payment, because the reference runs really took that long. The fault lay in what was compared. The rule that every process starts with one environment is the correction (Section~\ref{sec:setting}). Source: the stored records of the first honest batch on that platform and of its rerun.
 
 \subsection{Model behavior under a neutral prompt}
 
@@ -1189,15 +1188,15 @@ The proofs of Section~\ref{sec:guarantees} are complete on paper. A proof assist
 \toprule
 \textbf{Result} & \textbf{Status}\\
 \midrule
-Theorem~\ref{thm:sound} (measurement soundness) & Checked for the payout function. For every record, the payout is at most the value of the rule on the true durations. The hypotheses say that the record is faithful. Its readings and transcripts are those of an execution of the procedures. The reference readings were taken inside their regions and the candidate readings around their intervals, by clocks that meet A2.\\
-Theorem~\ref{thm:binding} and Proposition~\ref{prop:prepared} (guessing) & The counting step is checked for whole answers, for deterministic workers, and for cases drawn independently and with equal weights from a finite list. At least $m$ blind answers are all valid for a share of at most $\delta^m$ of the tuples of cases, and at least $m$ prepared answers for a share of at most $\binom nm\,\delta^m$. The hash step (Lemma~\ref{lem:commit}), the passage to distinct cases (Lemma~\ref{lem:cond}) and the form for sub-answers are proved on paper only.\\
-Theorem~\ref{thm:tight} and Corollary~\ref{cor:honest} (honest submissions) & Checked for the payout function. The hypotheses are that every trial of the record is accepted, that the record passes its checks, and the two enclosure facts: an upper bound on the true time between the two candidate readings of each trial, and a lower bound on the true time between the two reference readings of each run.\\
+Theorem~\ref{thm:sound} (measurement soundness) & Checked for the payout function. For every faithful record, the payout is at most the value of the rule on the true durations. Faithful is a hypothesis. It says that the readings and transcripts come from an execution of the procedures, with reference readings inside their regions and candidate readings around their intervals, by clocks that meet A2.\\
+Theorem~\ref{thm:binding} and Proposition~\ref{prop:prepared} (guessing) & The counting step is checked for whole answers, deterministic workers and independent cases of equal weight from a finite list. At least $m$ blind answers are all valid for a share of at most $\delta^m$ of the tuples of cases, and at least $m$ prepared answers for a share of at most $\binom nm\,\delta^m$. The hash step (Lemma~\ref{lem:commit}), the passage to distinct cases (Lemma~\ref{lem:cond}) and the form for sub-answers are on paper only.\\
+Theorem~\ref{thm:tight} and Corollary~\ref{cor:honest} (honest submissions) & Checked for the payout function. The hypotheses are that every trial is accepted, that the record passes its checks, and the two enclosure facts. These are an upper bound on the true time between the two candidate readings of each trial and a lower bound on the true time between the two reference readings of each run.\\
 Theorem~\ref{thm:refine} (refinement) & \mechRefinement\\
 Theorem~\ref{thm:factor} (factorization and reference independence) & \mechFactorization\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The checked part does not cover the manager that performs the steps on a real platform. That the record it writes is faithful is a hypothesis of every checked statement, and no checked statement derives it from the procedures and the assumptions.
+The checked part does not cover the manager that performs the steps on a real platform. Every checked statement takes the faithfulness of the record as a hypothesis, and none derives it from the procedures and the assumptions.
 
 \end{document}
