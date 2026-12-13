@@ -29,8 +29,8 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
    first worker. After the candidate phase the reference is timed once more per case. The certified
    reference bound is the minimum over all runs.
 3. **Candidate phase.** One fresh sandboxed worker per case, stepped by the proved `nextCommand` /
-   `runProtocol` state machine. The manager draws a 256-bit nonce per trial. Nonce and case are
-   disclosed strictly after the start reading, the reply inside the clock is the SHA-256 commitment
+   `runProtocol` state machine. The manager draws a 256-bit nonce per trial, after the worker's
+   ready signal. Nonce and case are disclosed strictly after the start reading, the reply inside the clock is the SHA-256 commitment
    to nonce and output, and the output itself is revealed after the stop reading, bounded in size
    and time.
 4. **Check.** A trusted checker process, which never loads candidate code, decides each case on the
@@ -216,8 +216,9 @@ def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
 
 /-- Runs one candidate trial under the proved Lean protocol (`nextCommand` / `runProtocol`), with
 native C `CLOCK_BOOTTIME` readings, then collects the reveal into `reveal-<index>.bin`. Returns the
-transcript and the verdict record with the checker's fields still unset. The nonce is drawn here, at
-the issue step, and reaches the worker in the same write as the case. -/
+transcript and the verdict record with the checker's fields still unset. The nonce is drawn after
+the ready signal, just before the start reading, and reaches the worker in the same write as the
+case. A trial that fails earlier has none. -/
 def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : String)
     (index : Nat) (tc : TestCase) (payload : String) : IO (List String × Verdict) := do
   let task := plan.toTask []
@@ -233,7 +234,6 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
       if cmd == .halt then break
       let rep ← match cmd with
         | .issue =>
-          nonce ← randomHex 32
           pure (PlatformReply.value (ascii tc.input))
         | .bind =>
           let w ← workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir]
@@ -251,6 +251,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
               pure (PlatformReply.failed (ascii ("ready-" ++ status)))
           | none => pure (PlatformReply.failed (ascii "no-worker"))
         | .startClock =>
+          nonce ← randomHex 32
           let t ← clockBoottimeNs
           pure (PlatformReply.reading (ascii plan.candidateClock) t.toNat)
         | .disclose _ =>

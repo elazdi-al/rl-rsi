@@ -678,7 +678,10 @@ class CertifiedVerifierTests(unittest.TestCase):
             return score, [events[-1] for events in self.archive["trialEvents"]]
 
         self.assertEqual(stalled("ready"), (0, ["failed ready-timeout"] * 2))
+        # The nonce is drawn after the ready signal: a worker that never gets there has none.
+        self.assertEqual([v["nonce"] for v in self.archive["verdicts"]], ["", ""])
         self.assertEqual(stalled("reply"), (0, ["failed reply-timeout"] * 2))
+        self.assertTrue(all(len(v["nonce"]) == 64 for v in self.archive["verdicts"]), self.archive["verdicts"])
 
     def test_plan_limits_above_the_native_range_do_not_wrap(self) -> None:
         patient = self._write_spec("patient_spec.py", run_body="return lib.square(box)", extra="""
