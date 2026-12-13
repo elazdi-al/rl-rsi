@@ -41,7 +41,7 @@
       "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "The best honest solution measured 0.87x to 0.90x end to end and an unoptimized reference copy 0.92x to 0.93x on Modal x86-64 (4 CPUs, 5 runs each). The target is unreachable on purpose",
+      "The best honest solution measured 0.87x to 0.91x end to end and an unoptimized reference copy 0.89x to 0.93x on Modal x86-64 (4 CPUs, 10 and 10 certified runs). The target is unreachable on purpose",
       "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
     ]
   },

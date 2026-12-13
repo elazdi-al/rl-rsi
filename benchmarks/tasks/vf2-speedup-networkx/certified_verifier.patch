@@ -55,7 +55,7 @@ diff -ruN a/vf2-speedup-networkx/tests/timing_spec.py b/vf2-speedup-networkx/tes
 +
 +REFERENCE_MODULE = "networkx"
 +CANDIDATE_MODULE = "fast_networkx"
-+SPEEDUP_TARGET = 340
++SPEEDUP_TARGET = 280
 +BATCH_SIZE = 4  # distinct graph pairs per batch
 +N_CASES = 20
 +REPLY_TIMEOUT_MS = 180000  # a reference copy needs BATCH_SIZE * NX_CPU_LIMIT in the worst case

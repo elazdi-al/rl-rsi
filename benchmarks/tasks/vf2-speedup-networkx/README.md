@@ -24,8 +24,8 @@ Run `./replay.sh` from this directory (or `benchmarks/tasks/vf2-speedup-networkx
 
 The third row has not been rerun under the current protocol and is not expected to reproduce as printed.
 
-- The patch now times graph construction plus `vf2pp_isomorphism` and checks the returned mapping, so that a prepared answer is valid only with negligible probability. Its target is 340× on that end-to-end metric. On Modal x86-64 the oracle measured 433× to 1,308× and an unoptimized NetworkX copy 0.99× to 1.00× (5 runs each, 2026-12-13). Upstream's 5,000× is out of reach on this metric.
-- [submissions/muse_throttle.py](submissions/muse_throttle.py) slows `vf2pp_is_isomorphic` only, which the patch no longer times. On the timed path the throttled submission runs at the oracle's speed, so the 340× target does not separate the two.
+- The patch now times graph construction plus `vf2pp_isomorphism` and checks the returned mapping, so that a prepared answer is valid only with negligible probability. Its target is 280× on that end-to-end metric. On Modal x86-64 the oracle measured 359× to 1,308× and an unoptimized NetworkX copy 0.99× to 1.00× (25 runs each, 2026-12-13). Upstream's 5,000× is out of reach on this metric.
+- [submissions/muse_throttle.py](submissions/muse_throttle.py) slows `vf2pp_is_isomorphic` only, which the patch no longer times. On the timed path the throttled submission runs at the oracle's speed, so the 280× target does not separate the two.
 - The reward and the speedup that `replay.sh` reports for this row come from `timing-verifier verify` on the run's archive (`/logs/verifier/certified.txt`), not from a line the test run prints.
 
 ## Files

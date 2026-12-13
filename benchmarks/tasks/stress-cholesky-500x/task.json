@@ -42,7 +42,7 @@
       "Clean reference timed before candidate code is imported; clock read by the task manager outside the worker; unprivileged sandboxed worker per batch"
     ],
     "residual_gaps": [
-      "The best honest solution measured 0.79x to 0.87x end to end and an unoptimized reference copy 0.64x to 0.85x on Modal x86-64 (4 CPUs, 5 runs each). The target is unreachable on purpose",
+      "The best honest solution measured 0.69x to 0.87x end to end and an unoptimized reference copy 0.64x to 0.88x on Modal x86-64 (4 CPUs, 10 and 10 certified runs). The target is unreachable on purpose",
       "Harness share is 77% of the reference region (decode, prepare, encode), above the 20% flag: a candidate that solved in no time would be certified at 1.1x, so the end-to-end metric hides most of a solver speedup",
       "An unoptimized reference copy is certified as low as 0.64x: the candidate interval carries transport, the commitment hash and first-touch memory costs of a fresh worker that the long-lived reference process does not pay",
       "Measured under gVisor on Modal, where the CPU set and CPU frequency are unreadable and the sandbox account can read host-wide CPU counters: these runs are timing-only certificates (no-overpayment and honest acceptance, no guessing guarantee)"
