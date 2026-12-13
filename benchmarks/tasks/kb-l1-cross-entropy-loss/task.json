@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Optimize fused log-softmax and negative log-likelihood cross-entropy loss in CUDA/Triton.",
     "metric": "speedup_ratio",
-    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.17x",
+    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.18x",
     "reference_impl": "PyTorch nn.Module reference (level1/95_CrossEntropyLoss.py)",
     "language": "CUDA / Triton / Python"
   },
@@ -43,9 +43,10 @@
       "Validity is decided by the trusted checker on the revealed bytes, within upstream's tolerance"
     ],
     "residual_gaps": [
+      "Not certifiable with useful resolution: 42% of the timed region is input generation and output reduction, above the 20% bar, so a kernel twice as fast shows as 1.38x. Generating a fresh input and reducing the output each cost a pass over the data, a fixed part of a kernel this light. Certified runs stay sound; what is lost is resolution",
       "Timed validity equals upstream's per-element allclose(atol=rtol=1e-4) on every timed input: the reply is the full output",
-      "Resolution, measured on an L40S: input generation and output reduction take 42.3% of the timed region and hashing and transport add 1.7% to the candidate's interval, so a kernel speedup s shows as 1 / (0.440 + 0.577 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 1.98 and certified speedup 1.55 (78%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; above the 20% bar for the do-nothing share, so the task is not certifiable with useful resolution: generating a fresh input and reducing the output each cost a pass over the data, which is a fixed part of a kernel this light; certified at upstream's sizes",
-      "Guessing: low-entropy sub-answers. A case is 112 independent inputs, the reply to one is 1 output value and reaching the target without the work means guessing 17 of them; the reply to another fresh input passed for 1 of 3 inputs on the GPU and for 14 of 28 pairs in a CPU sample, so a guessed sub-answer passes about half the time: about 2^-17 per case and 2^-51 per run of 3 cases, above the 2^-20 per case assumed elsewhere",
+      "Resolution, measured on an L40S: input generation and output reduction take 42.3% of the timed region, and a reference copy certifies at 0.988 (2 runs, 0.985 to 0.990), so hashing, transport and sampling add 1.2% and a kernel speedup s shows as 1 / (0.435 + 0.577 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 1.98 and certified speedup 1.55 (78%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
+      "Guessing: low-entropy sub-answers. A case is 112 independent inputs, the reply to one is 1 output value and reaching the target without the work means guessing 18 of them; the reply to another fresh input passed for 1 of 3 inputs on the GPU and for 14 of 28 pairs in a CPU sample, so a guessed sub-answer passes about half the time: about 2^-18 per case and 2^-54 per run of 3 cases, above the 2^-20 per case assumed elsewhere",
       "Task specification: upstream's tolerance admits a loss computed from the 32768 target logits alone, because the log-sum-exp term varies by 9e-5 across inputs against a tolerance of 9e-4; both graders accept such an output",
       "Vendor-library calls and reduced-precision math inside upstream's tolerance (TF32 tensor cores) produce valid outputs and are paid; forbidding them is a task-specification choice that needs source inspection",
       "On Modal (gVisor) a certificate is timing-only: no file-system restriction, CPU set and CPU frequency are unreadable; GPU power limit and clocks are recorded at each phase and must not change. Measured on an L40S only"

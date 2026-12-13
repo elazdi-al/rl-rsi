@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Compute exact Scaled Dot-Product Attention 100x faster than PyTorch SDPA / FlashAttention-2.",
     "metric": "speedup_ratio",
-    "target": ">= 100x speedup over F.scaled_dot_product_attention; certified end to end keeps this target, above the 1 / (d + h) = 12.6x cap of the timed region, so certified mode pays no submission",
+    "target": ">= 100x speedup over F.scaled_dot_product_attention; certified end to end keeps this target, above the 1 / (d + h) = 11.2x cap of the timed region, so certified mode pays no submission",
     "reference_impl": "torch.nn.functional.scaled_dot_product_attention",
     "language": "CUDA / Triton"
   },
@@ -44,8 +44,8 @@
       "Validity is decided by the trusted checker on the revealed bytes, within upstream's tolerance"
     ],
     "residual_gaps": [
-      "Timed validity is weaker than upstream's per-element allclose(atol=rtol=1e-4): for each of 131071 strided chunks of about 512 output elements the 2-norm must lie within the norm of upstream's per-element tolerances. Signs are unchecked and zero-mean element errors up to about 6 times upstream's tolerance pass. Upstream's per-element rule runs only in the veto, on 5 seeded inputs, outside the guarantee",
-      "Resolution, measured on an L40S: input generation and output reduction take 8.0% of the timed region and hashing and transport add 0.0% to the candidate's interval, so a kernel speedup s shows as 1 / (0.080 + 0.920 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.00 and certified speedup 1.92 (96%); certified at sizes batch_size=2, num_heads=8, sequence_length=4096 in place of upstream's",
+      "Timed validity is weaker than upstream's per-element allclose(atol=rtol=1e-4): for each of 131071 strided chunks of about 512 output elements the 2-norm must lie within the norm of upstream's per-element tolerances. A norm sees neither the signs nor the arrangement of a chunk's elements, and an error orthogonal to a chunk passes up to about sqrt(2 Y tol) per element at chunk rms Y, which is 100 times upstream's tolerance tol at Y = 1. Upstream's per-element rule runs only in the veto, on 5 seeded inputs, outside the guarantee",
+      "Resolution, measured on an L40S: input generation and output reduction take 8.0% of the timed region, and a reference copy certifies at 0.990 (4 runs, 0.987 to 0.995), so hashing, transport and sampling add 1.0% and a kernel speedup s shows as 1 / (0.089 + 0.920 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.00 and certified speedup 1.92 (96%); certified at sizes batch_size=2, num_heads=8, sequence_length=4096 in place of upstream's",
       "Guessing: a case is 8 independent inputs, the reply to one is 131071 chunk norms and no amount of guessing below a whole case reaches the target; the reply to another fresh input matched at most 42.2% of the entries and 0 of 3 whole replies. The per-case bound 2^-20 is not measured: it holds if 17 entries of one reply are independent",
       "Vendor-library calls and reduced-precision math inside upstream's tolerance (TF32 tensor cores) produce valid outputs and are paid; forbidding them is a task-specification choice that needs source inspection",
       "On Modal (gVisor) a certificate is timing-only: no file-system restriction, CPU set and CPU frequency are unreadable; GPU power limit and clocks are recorded at each phase and must not change. Measured on an L40S only"

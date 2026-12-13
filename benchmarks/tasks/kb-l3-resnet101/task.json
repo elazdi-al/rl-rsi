@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Optimize full ResNet-101 forward inference pass on GPU beyond PyTorch eager baseline.",
     "metric": "speedup_ratio",
-    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.44x",
+    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.39x",
     "reference_impl": "PyTorch nn.Module reference (level3/10_ResNet101.py)",
     "language": "CUDA / Triton / Python"
   },
@@ -44,8 +44,8 @@
     ],
     "residual_gaps": [
       "Timed validity equals upstream's per-element allclose(atol=rtol=1e-4) on every timed input: the reply is the full output",
-      "Resolution, measured on an L40S: input generation and output reduction take 1.8% of the timed region and hashing and transport add 0.0% to the candidate's interval, so a kernel speedup s shows as 1 / (0.018 + 0.982 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.07 and certified speedup 1.93 (93%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
-      "Guessing: a case is 48 independent inputs, the reply to one is 10000 output values and reaching the target without the work means guessing 15 of them; the reply to another fresh input matched at most 0.1% of the entries and 0 of 3 whole replies. The per-case bound 2^-20 is not measured: it holds if 3 entries of one reply are independent",
+      "Resolution, measured on an L40S: input generation and output reduction take 1.8% of the timed region, and a reference copy certifies at 0.979 (2 runs, 0.976 to 0.982), so hashing, transport and sampling add 2.1% and a kernel speedup s shows as 1 / (0.040 + 0.982 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.07 and certified speedup 1.93 (93%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
+      "Guessing: a case is 48 independent inputs, the reply to one is 10000 output values and reaching the target without the work means guessing 14 of them; the reply to another fresh input matched at most 0.1% of the entries and 0 of 3 whole replies. The per-case bound 2^-20 is not measured: it holds if 3 entries of one reply are independent",
       "Vendor-library calls and reduced-precision math inside upstream's tolerance (TF32 tensor cores) produce valid outputs and are paid; forbidding them is a task-specification choice that needs source inspection",
       "On Modal (gVisor) a certificate is timing-only: no file-system restriction, CPU set and CPU frequency are unreadable; GPU power limit and clocks are recorded at each phase and must not change. Measured on an L40S only"
     ]

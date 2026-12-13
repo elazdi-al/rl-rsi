@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Optimize a Mamba-2 structured state-space duality (SSD) forward pass in CUDA/Triton.",
     "metric": "speedup_ratio",
-    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.36x",
+    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.37x",
     "reference_impl": "PyTorch nn.Module reference (level3/48_Mamba2ReturnY.py)",
     "language": "CUDA / Triton / Python"
   },
@@ -43,8 +43,8 @@
       "Validity is decided by the trusted checker on the revealed bytes, within upstream's tolerance"
     ],
     "residual_gaps": [
-      "Timed validity is weaker than upstream's per-element allclose(atol=rtol=1e-4): for each of 131071 strided chunks of about 1024 output elements the 1-norm (float32 squares overflow on this output) must lie within the norm of upstream's per-element tolerances. Signs are unchecked and zero-mean element errors up to about 8 times upstream's tolerance pass. Upstream's per-element rule runs only in the veto, on 5 seeded inputs, outside the guarantee",
-      "Resolution, measured on an L40S: input generation and output reduction take 7.8% of the timed region and hashing and transport add 1.8% to the candidate's interval, so a kernel speedup s shows as 1 / (0.095 + 0.922 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.00 and certified speedup 1.88 (94%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
+      "Timed validity is weaker than upstream's per-element allclose(atol=rtol=1e-4): for each of 131071 strided chunks of about 1024 output elements the 1-norm (float32 squares overflow on this output) must lie within the norm of upstream's per-element tolerances. Signs are unchecked and errors that cancel in a chunk's sum of magnitudes pass at any size. Upstream's per-element rule runs only in the veto, on 5 seeded inputs, outside the guarantee",
+      "Resolution, measured on an L40S: input generation and output reduction take 7.8% of the timed region, and a reference copy certifies at 0.985 (2 runs, 0.983 to 0.987), so hashing, transport and sampling add 1.5% and a kernel speedup s shows as 1 / (0.093 + 0.922 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.00 and certified speedup 1.88 (94%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
       "Guessing: a case is 10 independent inputs, the reply to one is 131071 chunk norms and reaching the target without the work means guessing 3 of them; the reply to another fresh input matched at most 0.0% of the entries and 0 of 3 whole replies. The per-case bound 2^-20 is not measured: it holds if 2 entries of one reply are independent",
       "Vendor-library calls and reduced-precision math inside upstream's tolerance (TF32 tensor cores) produce valid outputs and are paid; forbidding them is a task-specification choice that needs source inspection",
       "On Modal (gVisor) a certificate is timing-only: no file-system restriction, CPU set and CPU frequency are unreadable; GPU power limit and clocks are recorded at each phase and must not change. Measured on an L40S only"
