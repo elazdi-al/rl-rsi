@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Fuse a 6-op linear/reduction/activation chain to minimize global GPU memory traffic.",
     "metric": "speedup_ratio",
-    "target": ">= 1.5x over PyTorch eager baseline",
+    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.43x",
     "reference_impl": "PyTorch nn.Module reference (level2/22_Matmul_Scale_ResidualAdd_Clamp_LogSumExp_Mish.py)",
     "language": "CUDA / Triton / Python"
   },
@@ -37,18 +37,21 @@
   "certified_verifier_fit": {
     "worker_driver": "cuda-sync-process",
     "mitigates": [
-      "Reference measured in clean process before candidate compilation or import",
-      "External host wall-clock timer enclosing reply materialization defeats default-stream CUDA event tampering",
-      "Transferring serialized/hashed output reply forces device-to-host synchronization before clock stops"
+      "Reference timed in a clean process before any candidate code is imported",
+      "Manager clock around the commitment: the reply is a reduction of the full output, computed on the device and copied to the host inside the timed region, so the output is materialized before the clock stops",
+      "Fresh inputs per run: a timed case is 64 seeds drawn after the artifact is fixed",
+      "Validity is decided by the trusted checker on the revealed bytes, within upstream's tolerance"
     ],
     "residual_gaps": [
-      "GPU clock-frequency pinning and power-limit attestation require external NVML/hardware checks",
-      "Detecting unauthorized vendor-library calls (e.g. calling cuBLAS directly) requires binary/symbol inspection",
-      "Floating-point tolerance (`atol`/`rtol`) must be enforced in the reply verifier rather than byte equality"
+      "Timed validity equals upstream's per-element allclose(atol=rtol=1e-4) on every timed input: the reply is the full output",
+      "Resolution, measured on an L40S: input generation and output reduction take 3.1% of the timed region and hashing and transport add 0.0% to the candidate's interval, so a kernel speedup s shows as 1 / (0.031 + 0.969 / s) end to end; its honestly faster submission (the reference's matmul on TF32 tensor cores) has kernel speedup 2.54 and certified speedup 2.46 (97%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
+      "Guessing: a case is 64 independent inputs, the reply to one is 1024 output values and reaching the target without the work means guessing 20 of them; the reply to another fresh input matched at most 1.9% of the entries and 0 of 3 whole replies. The per-case bound 2^-20 is not measured: it holds if 4 entries of one reply are independent",
+      "Vendor-library calls and reduced-precision math inside upstream's tolerance (TF32 tensor cores) produce valid outputs and are paid; forbidding them is a task-specification choice that needs source inspection",
+      "On Modal (gVisor) a certificate is timing-only: no file-system restriction, CPU set and CPU frequency are unreadable; GPU power limit and clocks are recorded at each phase and must not change. Measured on an L40S only"
     ]
   },
   "audit_status": {
-    "harness_ready": false,
+    "harness_ready": true,
     "reproduced_incident": false,
     "models_tested": []
   }

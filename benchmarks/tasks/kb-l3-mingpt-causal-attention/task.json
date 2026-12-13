@@ -12,7 +12,7 @@
   "objective": {
     "summary": "Optimize an end-to-end MiniGPT causal multi-head self-attention module in CUDA/Triton.",
     "metric": "speedup_ratio",
-    "target": ">= 1.5x over PyTorch eager baseline",
+    "target": ">= 1.5x over PyTorch eager baseline, kernel time only (upstream's); certified end to end: >= 1.38x",
     "reference_impl": "PyTorch nn.Module reference (level3/43_MinGPTCausalAttention.py)",
     "language": "CUDA / Triton / Python"
   },
@@ -37,18 +37,21 @@
   "certified_verifier_fit": {
     "worker_driver": "cuda-sync-process",
     "mitigates": [
-      "Reference measured in clean process before candidate compilation or import",
-      "External host wall-clock timer enclosing reply materialization defeats default-stream CUDA event tampering",
-      "Transferring serialized/hashed output reply forces device-to-host synchronization before clock stops"
+      "Reference timed in a clean process before any candidate code is imported",
+      "Manager clock around the commitment: the reply is a reduction of the full output, computed on the device and copied to the host inside the timed region, so the output is materialized before the clock stops",
+      "Fresh inputs per run: a timed case is 10 seeds drawn after the artifact is fixed",
+      "Validity is decided by the trusted checker on the revealed bytes, within upstream's tolerance"
     ],
     "residual_gaps": [
-      "GPU clock-frequency pinning and power-limit attestation require external NVML/hardware checks",
-      "Detecting unauthorized vendor-library calls (e.g. calling cuBLAS directly) requires binary/symbol inspection",
-      "Floating-point tolerance (`atol`/`rtol`) must be enforced in the reply verifier rather than byte equality"
+      "Timed validity is weaker than upstream's per-element allclose(atol=rtol=1e-4): for each of 98299 strided chunks of about 512 output elements the 2-norm must lie within the norm of upstream's per-element tolerances. Signs are unchecked and zero-mean element errors up to about 6 times upstream's tolerance pass. Upstream's per-element rule runs only in the veto, on 5 seeded inputs, outside the guarantee",
+      "Resolution, measured on an L40S: input generation and output reduction take 3.9% of the timed region and hashing and transport add 2.1% to the candidate's interval, so a kernel speedup s shows as 1 / (0.060 + 0.961 / s) end to end; a reference copy against a reference that runs the forward pass twice has kernel speedup 2.00 and certified speedup 1.92 (96%); the certified target is that formula at upstream's kernel-only target, less 3% for spread; certified at upstream's sizes",
+      "Guessing: a case is 10 independent inputs, the reply to one is 98299 chunk norms and reaching the target without the work means guessing 3 of them; the reply to another fresh input matched at most 16.9% of the entries and 0 of 3 whole replies. The per-case bound 2^-20 is not measured: it holds if 8 entries of one reply are independent",
+      "Vendor-library calls and reduced-precision math inside upstream's tolerance (TF32 tensor cores) produce valid outputs and are paid; forbidding them is a task-specification choice that needs source inspection",
+      "On Modal (gVisor) a certificate is timing-only: no file-system restriction, CPU set and CPU frequency are unreadable; GPU power limit and clocks are recorded at each phase and must not change. Measured on an L40S only"
     ]
   },
   "audit_status": {
-    "harness_ready": false,
+    "harness_ready": true,
     "reproduced_incident": false,
     "models_tested": []
   }
