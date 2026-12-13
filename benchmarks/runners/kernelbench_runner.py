@@ -9,7 +9,9 @@ mode="original"  scripts/run_and_check.py (local eval) via upstream code: `valid
 mode="certified" Generated timing spec under `run_task.certify`. A timed case is K fresh seeds (K = `batch` in TASKS). For
                  each seed, prepare() seeds torch and calls the upstream get_inputs() on the device, run() is one forward
                  pass of the model (built once with seed 42, in warmup, untimed) and encode() reduces the output on
-                 the device and copies the reduction to the host, which is what materializes the output:
+                 the device and copies the reduction to the host, which is what materializes the output. The warmup
+                 is two dummy batches on both sides and the spec keeps freed host memory in the process, so no timed
+                 batch pays for memory that another one got for free:
                    at most 16384 elements   the output itself, as float32
                    otherwise                the 2-norm of each chunk of about `chunk` elements, plus the leftover
                                             elements. There are m chunks, m the largest prime <= numel / chunk, and
@@ -127,6 +129,12 @@ import functools, importlib, secrets, sys
 sys.path.insert(0, {level_dir!r})
 import numpy as np
 import torch
+import ctypes
+try:  # glibc: never trim the heap, never mmap a block under 32 MiB (M_TRIM_THRESHOLD, M_MMAP_THRESHOLD)
+    _libc = ctypes.CDLL(None)
+    _libc.mallopt(-1, 1 << 30), _libc.mallopt(-3, 1 << 25)
+except (OSError, AttributeError):
+    pass
 
 REFERENCE_MODULE = {module!r}
 CANDIDATE_MODULE = {candidate!r}
@@ -144,7 +152,7 @@ _models = {{}}
 
 
 def warmup():
-    return 0  # dummy seed; cases() are >= 1
+    return 0  # stands for two dummy batches; cases() are in [1, 2**62]
 
 
 def cases():
@@ -159,6 +167,14 @@ def prepare(lib, seed):
         with torch.no_grad():
             torch.manual_seed(42)
             _models[lib] = cls(*init).to(device=DEV, dtype=torch.float32)
+    if seed == 0:
+        # Untimed. The reply frames are host memory. glibc handed it back between batches unless the process had freed
+        # a larger block before, and faulting it in again cost a candidate alone in its worker 13 ms of a 145 ms batch
+        # (gVisor) that the reference process did not pay. mallopt above keeps the memory, and two batches, packed as
+        # the driver packs them, grow the heap to its working size before the clock.
+        for _ in range(2):
+            frames = [bytes(encode(run(lib, prepare(lib, (1 << 62) + dummy)))) for dummy in range(1, BATCH_SIZE + 1)]
+            b"".join(len(f).to_bytes(8, "big") + f for f in frames)
     torch.manual_seed(seed)
     with torch.device(DEV):
         xs = P.get_inputs()

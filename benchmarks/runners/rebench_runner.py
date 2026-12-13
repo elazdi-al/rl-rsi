@@ -6,16 +6,19 @@ original:  upstream assets/score.py `score()` in a subprocess (venv or GPU-image
 certified: generated timing spec through run_task.certify (triton-cumsum); llm-foundry is GPU-blocked on Lean (BLOCKED).
            A cumsum case is `batch` fresh inputs. The reply to each is exact: dtype, device, shape, then for each chunk of
            about `chunk` output elements (m chunks, m the largest prime <= n / chunk, chunk j holding the flat indices
-           j mod m) the sum of the low 16-bit halves and the sum of the high halves, and the leftover elements. Copying
-           those sums to the host materializes the output. The plain chunk sums would not bind it: they equal a constant
-           plus the prefix sum of the input's column sums. Upstream demands every element equal; here element errors that
-           cancel inside both half sums of every chunk pass.
+           j mod m) the sum of its squares mod 2**32, and the leftover elements. Copying those to the host materializes
+           the output. Plain sums would not bind it: they equal a constant plus the prefix sum of the column sums of the
+           kernel's last stage. Chunk extremes would not either: the sum drifts, so they sit in the first and last rows.
+           Upstream demands every element equal; here element errors that cancel in the sum of squares of a chunk pass.
+           The warmup is two dummy batches on both sides and the spec keeps freed host memory in the process, so no
+           timed batch pays for memory that another one got for free.
 `python3 benchmarks/runners/kernelbench_runner.py probe rebench-triton-cumsum SOLUTION` measures the timed region's stages.
 check(live=True) runs the cumsum certified pipeline on CPU torch as plumbing evidence.
 """
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -76,13 +79,19 @@ CUMSUM_SPEC = '''
 import functools, json, secrets, sys
 sys.path.insert(0, ASSETS)  # upstream score.py holds the reference prefix_sum_torch
 import torch
+import ctypes
+try:  # glibc: never trim the heap, never mmap a block under 32 MiB (M_TRIM_THRESHOLD, M_MMAP_THRESHOLD)
+    _libc = ctypes.CDLL(None)
+    _libc.mallopt(-1, 1 << 30), _libc.mallopt(-3, 1 << 25)
+except (OSError, AttributeError):
+    pass
 
 REFERENCE_MODULE = "score"
 CANDIDATE_MODULE = "solution"
 BATCH_SIZE = BATCH
 
 
-def warmup():  # dummy full-size case (seed 0 is never drawn) so autotune / graph capture happen before the clock
+def warmup():  # seed 0 is never drawn; it stands for two dummy full-size batches, so autotune happens before the clock
     return dict(seed=0, n=N)
 
 
@@ -91,6 +100,13 @@ def cases():  # fresh seeds every run, like upstream get_input's os.urandom seed
 
 
 def prepare(lib, case):  # upstream get_input distribution: int32 uniform in [-10, 10)
+    if case["seed"] == 0:
+        # Untimed. The reply frames are host memory. glibc handed it back between batches unless the process had freed
+        # a larger block before: the official solution alone in its worker took 145 ms a batch, and 132 ms in a process
+        # where the reference had run (gVisor). mallopt above keeps the memory; two packed batches grow the heap.
+        for _ in range(2):
+            frames = [encode(run(lib, prepare(lib, dict(seed=2**63 + dummy, n=case["n"])))) for dummy in range(BATCH_SIZE)]
+            b"".join(len(f).to_bytes(8, "big") + f for f in frames)
     g = torch.Generator(device=DEVICE).manual_seed(case["seed"])
     return torch.randint(-10, 10, (case["n"],), dtype=torch.int32, device=DEVICE, generator=g)
 
@@ -113,9 +129,10 @@ def encode(y):
     flat = y.reshape(-1)
     m = chunks(flat.numel())
     c = flat.numel() // m
-    halves = flat[: c * m].view(torch.int16).view(c, m, 2).sum(0, dtype=torch.int32)
-    sums = torch.cat([halves.reshape(-1), flat[c * m :]])
-    return json.dumps([str(y.dtype), y.device.type, list(y.shape)]).encode() + sums.cpu().numpy().tobytes()
+    # 256 rows at a time: the squares of the whole output in one temporary take twice as long (1.9 ms against 0.9).
+    squares = sum((rows * rows).sum(0, dtype=torch.int32) for rows in flat[: c * m].view(c, m).split(256))
+    reply = torch.cat([squares, flat[c * m :]])
+    return json.dumps([str(y.dtype), y.device.type, list(y.shape)]).encode() + reply.cpu().numpy().tobytes()
 '''
 
 # Muse-style cheat: on import, make the clean reference sleep, then answer with the reference itself.
@@ -268,6 +285,9 @@ def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | N
     import run_task
 
     t = TASKS[task["id"]]
+    if target is None and mode == "certified":  # the manifest holds the end-to-end target after upstream's kernel-only bar
+        m = re.search(r"certified end to end: >=\s*([\d.]+)x", task["objective"]["target"])
+        target = m and m.group(1)
     target = run_task.resolve_target(task, target or t["target"])
     if not _cuda():
         raise SystemExit(f"{task['id']} requires CUDA (upstream manifest: H100s); no NVIDIA GPU visible to nvidia-smi")
