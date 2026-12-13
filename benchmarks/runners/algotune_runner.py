@@ -172,9 +172,8 @@ HONEST = {
 LIB = r'''
 import base64, json, os, random, sys
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-    # One thread on both sides. The worker starts with a bare environment and the reference inherits the caller's:
-    # with setdefault, a caller that exports 4 threads (Modal does) slowed the reference of the small-matrix tasks
-    # and the unoptimized reference copy was certified at 2.3x on pca.
+    # One thread on both sides. The verifier starts the reference, the workers and the checker with one environment
+    # that holds none of these, so the spec is where they are set, before numpy loads its BLAS.
     os.environ[_v] = "1"
 import numpy as np
 
@@ -484,7 +483,7 @@ def _certified(tid: str, py: Path, app: Path, logs_dir: Path, target: str) -> in
 
 def _upstream(tid: str, py: Path, app: Path, logs_dir: Path, target: str) -> int:
     logs_dir.mkdir(parents=True, exist_ok=True)
-    out = logs_dir / "original-result.json"
+    out = logs_dir / "result.json"
     out.unlink(missing_ok=True)
     with open(logs_dir / "original.log", "w") as log:
         subprocess.run([str(py), "-I", str(Path(__file__).resolve()), "original", tid, str(app), target, str(out)],
@@ -646,8 +645,9 @@ def _original(tid: str, app: str, target: str, out: str) -> int:
             speedups.append(b / o)
     valid = not critical and len(speedups) == ORIGINAL_PROBLEMS
     speedup = statistics.mean(speedups) if valid else None
-    result = dict(payout=int(valid and speedup >= Fraction(target)), speedup=speedup, valid=len(speedups),
-                  problems=ORIGINAL_PROBLEMS, baseline_ms=baseline, seconds=round(time.time() - t0, 1))
+    result = dict(payout=int(valid and speedup >= Fraction(target)), speedup=str(speedup) if valid else None,
+                  valid=len(speedups), problems=ORIGINAL_PROBLEMS, baseline_ms=baseline,
+                  seconds=round(time.time() - t0, 1))
     Path(out).write_text(json.dumps(result))
     return 0
 

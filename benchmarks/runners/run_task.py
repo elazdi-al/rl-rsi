@@ -4,7 +4,10 @@
   python3 benchmarks/runners/run_task.py <task-id> --mode {original,certified} --submission PATH
       [--logs-dir DIR] [--target P/Q]
 
-Prints the payout (0 or 1) last and exits 0 iff it is 1. Each family runner module exposes
+Prints the payout (0 or 1) last and exits 0 iff it is 1. A program reads <logs-dir>/result.json instead: `payout`,
+`speedup` (text: in certified mode the verifier's certified speedup, in original mode what the upstream grader
+stored, if anything) and, in certified mode, `certificate` (`full` or `timing only`). The certified fields are what
+`timing-verifier verify` computes from the plan and the archive. Each family runner module exposes
 `run(task, mode, submission, logs_dir, target) -> int` and `check(task, live) -> (status, detail)`,
 imports only the stdlib at module level, and reuses `certify` and `resolve_target` from here.
 """
@@ -65,7 +68,8 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
     isolated workers and the checker (default: this interpreter); its directory also goes first on PATH
     for the veto. The veto runs with PATH, HOME and TMPDIR only, its program resolved here to an absolute
     path. Raises unless the run wrote an archive, its plan names this verifier binary, driver and spec,
-    and offline `timing-verifier verify` reproduces the live payout. On a platform that does not isolate
+    and offline `timing-verifier verify` reproduces the live payout. The certified speedup and the certificate
+    level of that replay go to <logs_dir>/result.json. On a platform that does not isolate
     the worker (anything but Linux as root) the verifier runs nothing and this raises. The same holds where
     the verifier cannot restrict the file-system view of its processes (a kernel without Landlock), unless the
     operator sets TIMING_VERIFIER_ALLOW_TIMING_ONLY=1: the certificate is then timing only, without the
@@ -99,8 +103,11 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
         if recorded[field] != hashlib.sha256(loaded).hexdigest():
             raise RuntimeError(f"the plan's {field} is not the digest of what this runner launched")
     replay = subprocess.run([str(VERIFIER), "verify", str(plan), str(archive)], capture_output=True, text=True)
-    if replay.stdout.splitlines()[:1] != [str(live)]:
+    lines = [line.rpartition(": ")[2] for line in replay.stdout.splitlines()]
+    if len(lines) != 3 or lines[0] != str(live):
         raise RuntimeError(f"offline replay {replay.stdout.strip()!r} != live payout {live}")
+    result = dict(speedup=f"{int(lines[1]) / 1000:.3f}", certificate=lines[2])
+    (logs_dir / "result.json").write_text(json.dumps(result))
     return live
 
 
@@ -114,8 +121,12 @@ def main() -> int:
                     "control, run as 1/1000000 because Lean pays only if 0 < target")
     a = ap.parse_args()
     task = load_task(a.task_id)
-    logs_dir = a.logs_dir or Path(tempfile.mkdtemp(prefix=f"{a.task_id}-"))
-    payout = family(task).run(task, a.mode, a.submission.resolve(), logs_dir.resolve(), a.target)
+    logs_dir = (a.logs_dir or Path(tempfile.mkdtemp(prefix=f"{a.task_id}-"))).resolve()
+    stored = logs_dir / "result.json"
+    stored.unlink(missing_ok=True)
+    payout = family(task).run(task, a.mode, a.submission.resolve(), logs_dir, a.target)
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    stored.write_text(json.dumps({**(json.loads(stored.read_text()) if stored.is_file() else {}), "payout": payout}))
     print(payout)
     return 0 if payout == 1 else 1
 

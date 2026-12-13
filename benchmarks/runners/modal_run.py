@@ -8,10 +8,14 @@
     [--ref SHA] [--gpu TYPE] [--cpu N] [--memory MIB] [--timeout S] [--net] [--out-dir DIR] [--parallel N]
 
 A job is {"task", "mode", "submission", "target"?, "ref"?, "gpu"?, "tag"?}. Its result line is the job plus `payout`
-(null iff the grader did not run), `speedup`, `error`, `out_dir`, `seconds` (container lifetime) and `host` (CPU model,
-cloud, region), with `ref` resolved to a commit. Results are printed, and appended to --out, as jobs finish. `out_dir`
-must be new; it receives stdout.txt, stderr.txt, host.txt and the grader's logs directory (plan, archive, timing spec).
-`speedup` is text the grader printed and a submission can forge it; `payout` needs run_task.py's exit status.
+(null iff the grader did not run), `speedup`, `certificate`, `error`, `out_dir`, `seconds` (container lifetime) and
+`host` (CPU model, cloud, region), with `ref` resolved to a commit. Results are printed, and appended to --out, as jobs
+finish. `out_dir` must be new; it receives stdout.txt, stderr.txt, host.txt and the grader's logs directory (plan,
+archive, timing spec, result.json). `payout`, `speedup` and `certificate` are read from result.json, which run_task.py
+writes in that root-only directory, and no printed line is parsed. In certified mode they are what
+`timing-verifier verify` computes from the plan and the archive, and `certificate` is always `timing only` here: gVisor
+offers no file-system view restriction, so the launcher sets TIMING_VERIFIER_ALLOW_TIMING_ONLY=1. In original mode
+`speedup` is what the upstream grader stored, in a process that also ran the submission.
 --submission is mounted at /submission (a file as /submission/<name>). Exit status: the command's for --cmd, else 0
 iff every grader ran. Modal prints its own progress on stdout, so read `out_dir`/stdout.txt for the command's exact
 output.
@@ -20,13 +24,12 @@ The image is built from `git archive <ref>`, never from the working tree: pinned
 (layer keyed by benchmarks/runners), the Lean verifier (keyed by proofs/), then the whole repository at /opt/rl-rsi.
 Containers reserve --cpu cores with an equal hard limit and --memory MiB, and have no network unless --net is given.
 Modal places each container on whatever host is free, so absolute times are comparable only between jobs with the same
-`host`. The command runs without the thread-count and Python variables Modal injects.
+`host`. The command runs without the Python variables Modal injects.
 """
 import functools
 import io
 import json
 import os
-import re
 import subprocess
 import sys
 import tarfile
@@ -58,19 +61,17 @@ BASE = (
 # Each family's own venv builder. A ref that renames one fails the image build here instead of installing at run time.
 VENVS = ("import algotune_runner as a, kernelbench_runner as k, rebench_runner as r, terminalbench_runner as t; "
          "a.venv(); k._venv(); t.venv_python(); r._venv(r._upstream(r.TASKS['rebench-triton-cumsum']))")
-# Modal sets *_NUM_THREADS to the CPU limit, plus PYTHONPATH and PYTHONHASHSEED, in every container. The verifier's
-# reference process would inherit them and its bare-environment workers would not: on 4 CPUs the PCA reference ran 2.7x
-# slower than its own copy, which was then paid. host.txt names the CPU by CPUID (gVisor hides it from /proc/cpuinfo);
-# hosts differ by up to 2.2x in single-thread speed. KernelBench original mode finds `ninja` through PATH.
-WRAP = r'''mkdir -pm 700 /out; unset PYTHONPATH PYTHONHASHSEED $(compgen -e | grep _NUM_THREADS)
+# Modal sets *_NUM_THREADS to the CPU limit, plus PYTHONPATH and PYTHONHASHSEED, in every container. The verifier gives
+# every process it starts one environment of its own, so a certified run no longer depends on them. An upstream grader
+# starts reference and candidate from one process tree: PYTHONPATH and PYTHONHASHSEED are removed for it, the thread
+# counts stay. host.txt names the CPU by CPUID (gVisor hides it from /proc/cpuinfo); hosts differ by up to 2.2x in
+# single-thread speed. KernelBench original mode finds `ninja` through PATH.
+WRAP = r'''mkdir -pm 700 /out; unset PYTHONPATH PYTHONHASHSEED; export TIMING_VERIFIER_ALLOW_TIMING_ONLY=1
 PATH=$PATH:/opt/rl-rsi/.cache/venvs/kernelbench/bin
 { printf '%s\n' '#include <cpuid.h>' '#include <stdio.h>' 'int main(void){unsigned r[13]={0};for(int i=0;i<3;i++)' \
   '__get_cpuid(0x80000002+i,r+4*i,r+4*i+1,r+4*i+2,r+4*i+3);puts((char*)r);return 0;}' | gcc -x c -o /tmp/cpu-brand - &&
   /tmp/cpu-brand; echo "$MODAL_CLOUD_PROVIDER $MODAL_REGION"; } >/out/host.txt 2>/dev/null
 exec timeout -k 10 "$0" "$@" </dev/null >>/out/stdout.txt 2>>/out/stderr.txt'''
-# Protocol v2 prints its proved "Certified speedup" after the rounded "Geomean speedup"; grade() keeps the last match.
-SPEEDUP = re.compile(r"(?:(?:Geomean|Certified) speedup:\s*|upstream mean speedup |speedup over eager )"
-                     r"(\d[\d.]*(?:e[+-]?\d+)?)")
 
 
 def resolve(ref: str) -> str:
@@ -122,17 +123,20 @@ def run_in_sandbox(img: modal.Image, argv: list[str], out_dir: Path, gpu: str, c
     return rc, time.time() - t0
 
 
-def grade(rc: int, out: str, err: str) -> dict:
-    """run_task.py prints the payout last and exits 0 iff it is 1. Anything else means the grader did not run."""
-    last = out.strip().splitlines()[-1:]
-    if last not in (["0"], ["1"]) or rc != 1 - int(last[0]):
-        return dict(payout=None, speedup=None, error=(err.strip().splitlines() or [f"exit status {rc}"])[-1])
-    found = SPEEDUP.findall(out) or SPEEDUP.findall(err)
-    return dict(payout=int(last[0]), speedup=found[-1] if found else None, error=None)
+def grade(rc: int, out_dir: Path) -> dict:
+    """run_task.py stores its result in result.json and exits 0 iff the payout is 1. Anything else means the grader
+    did not run."""
+    stored = out_dir / "result.json"
+    r = json.loads(stored.read_text()) if stored.is_file() else {}
+    if r.get("payout") not in (0, 1) or rc != 1 - r["payout"]:
+        err = (out_dir / "stderr.txt").read_text(errors="replace").strip().splitlines()
+        return dict(payout=None, speedup=None, certificate=None, error=(err or [f"exit status {rc}"])[-1])
+    return dict(payout=r["payout"], speedup=r.get("speedup"), certificate=r.get("certificate"), error=None)
 
 
 def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, memory: int, timeout: int, net: bool) -> dict:
-    res = dict(job, payout=None, speedup=None, error=None, out_dir=str(out_dir), seconds=0.0, host=None)
+    res = dict(job, payout=None, speedup=None, certificate=None, error=None, out_dir=str(out_dir), seconds=0.0,
+               host=None)
     try:
         img, submission = mount(image(job["ref"]), Path(job["submission"]).resolve())
         argv = ["python3", "benchmarks/runners/run_task.py", job["task"], "--mode", job["mode"], "--submission",
@@ -142,7 +146,7 @@ def run_job(job: dict, out_dir: Path, gpu: str, cpu: float, memory: int, timeout
         rc, res["seconds"] = run_in_sandbox(img, argv, out_dir, job.get("gpu") or gpu, cpu, memory, timeout, net)
         host = out_dir / "host.txt"
         res["host"] = " ".join(host.read_text().split()) if host.is_file() else None
-        return dict(res, **grade(rc, *((out_dir / f).read_text(errors="replace") for f in ("stdout.txt", "stderr.txt"))))
+        return dict(res, **grade(rc, out_dir))
     except Exception as e:  # noqa: BLE001 - one job must not stop the batch
         return dict(res, error=f"{type(e).__name__}: {e}")
 
@@ -192,12 +196,15 @@ def main(task: str = "", mode: str = "", submission: str = "", target: str = "",
 
 
 if __name__ == "__main__":  # self-check of the payout rule: python modal_run.py
-    assert grade(0, "report\n1\n", "") == dict(payout=1, speedup=None, error=None)
-    assert grade(1, "  Geomean speedup:      406.3x\n0\n", "Geomean speedup: 9999x\n")["speedup"] == "406.3"
-    assert grade(0, "  Geomean speedup:      1.000000x\n  Certified speedup:    0.988x\n1\n", "")["speedup"] == "0.988"
-    assert grade(1, "0\n", "x: upstream mean speedup 1.0123 valid 3/3\n") == dict(payout=0, speedup="1.0123", error=None)
-    assert grade(1, "speedup over eager 1.021x, target 1.5x\n0\n", "")["speedup"] == "1.021"
-    assert grade(1, "0\n1\n", "forged")["payout"] is None  # a printed 1 without exit status 0 is not a payout
-    assert grade(1, "", "Traceback\nSystemExit: requires CUDA\n")["error"] == "SystemExit: requires CUDA"
-    assert [grade(rc, "1\n", "")["payout"] for rc in (0, 1, 124, -1)] == [1, None, None, None]
+    d = Path(_exports.name)
+    (d / "stdout.txt").write_text("  Certified speedup:    9999x\n1\n")  # printed lines are not a result
+    (d / "stderr.txt").write_text("Traceback\nSystemExit: requires CUDA\n")
+    assert grade(1, d) == dict(payout=None, speedup=None, certificate=None, error="SystemExit: requires CUDA")
+    (d / "result.json").write_text('{"speedup": "0.988", "certificate": "timing only"}')  # the runner raised later
+    assert grade(1, d)["payout"] is None
+    (d / "result.json").write_text('{"speedup": "0.988", "certificate": "timing only", "payout": 1}')
+    assert grade(0, d) == dict(payout=1, speedup="0.988", certificate="timing only", error=None)
+    assert [grade(rc, d)["payout"] for rc in (0, 1, 124, -1)] == [1, None, None, None]  # a stored 1 needs exit status 0
+    (d / "result.json").write_text('{"payout": 0}')
+    assert grade(1, d) == dict(payout=0, speedup=None, certificate=None, error=None)
     print("ok")

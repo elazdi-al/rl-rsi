@@ -13,12 +13,12 @@ nothing else heavy alongside). --measure runs, per task, the reference copy at t
 and prints the overhead table (Linux as root only: the archives of an unisolated run are not timing evidence).
 --corpus writes each task's reference copy and best honest submission and a jobs file in the shared format (both
 graders, target 0 and the task target, 5 repeats); run it on the platform that will grade, because a compiled
-honest submission is built there. --results reads certified speedups from the archives, never from printed lines.
+honest submission is built there. --results prints what a results file of modal_run.py holds: payouts, speedups and
+certificate levels as run_task.py stored them, which in certified mode is the verifier's replay of its own archive.
 Exits 0 iff no task is FAIL or missing-deps.
 """
 import argparse
 import json
-import math
 import os
 import sys
 from collections import Counter
@@ -84,8 +84,10 @@ def rules(tasks: list[dict]) -> int:
 def archive_stats(logs_dir: Path) -> list[dict]:
     """Per timed batch of run-archive.json: the certified bounds L and U in ns (L over every reference run,
     post-pass included; U None without both readings) and whether the checker accepted it. The only reader of the
-    archive in the runners."""
+    archive in the runners; payout, certified speedup and certificate level come from `timing-verifier verify`."""
     a = json.loads((logs_dir / "run-archive.json").read_text())
+    if a["plan"]["schema"] != "certified-timing/3":
+        raise SystemExit(f"{logs_dir}: archive schema {a['plan']['schema']!r}, this reader knows certified-timing/3")
     if a["isolation"] != "ok":
         raise SystemExit(f"{logs_dir}: isolation is {a['isolation']!r}, so this archive is not timing evidence "
                          "(run as root on Linux with the logs directory on the container's own filesystem)")
@@ -140,34 +142,26 @@ def corpus(tasks: list[dict], out: Path) -> int:
     return 0
 
 
-def speedup(logs_dir: Path, mode: str) -> float | None:
-    """Certified: the geometric mean of L/U over the timed batches of the archive, None unless every batch has
-    both bounds. Original: the speedup the upstream grader stored, which the submission's process could write."""
-    if mode == "original":
-        stored = logs_dir / "original-result.json"
-        return json.loads(stored.read_text())["speedup"] if stored.is_file() else None
-    if not (logs_dir / "run-archive.json").is_file():
-        return None
-    rows = archive_stats(logs_dir)
-    if not all(r["L"] and r["U"] for r in rows):
-        return None
-    return math.exp(sum(math.log(r["L"] / r["U"]) for r in rows) / len(rows))
-
-
 def results(path: Path) -> int:
-    """Payouts out of the repeats and the range of certified (or upstream-stored) speedups per job group."""
+    """Per job group: payouts out of the repeats, graders that did not run, certified runs in which a record check, a
+    verdict or the veto failed (the verifier then certifies no speedup and stores 0), the range of the other
+    speedups, and the certificate levels."""
     groups = {}
     for line in path.read_text().splitlines():
         r = json.loads(line)
-        found = speedup(Path(r["out_dir"]), r["mode"]) if r["payout"] is not None else None
-        g = groups.setdefault((r["task"], r["tag"], r["mode"], r.get("target", "")), dict(pay=[], speed=[]))
+        key = r["task"], r["tag"], r["mode"], r.get("target", "")
+        g = groups.setdefault(key, dict(pay=[], speed=[], level=set()))
         g["pay"].append(r["payout"])
-        g["speed"] += [] if found is None else [found]
-    print(f"{'task':<34} {'submission':<10} {'grader':<9} {'target':>7} {'paid':>6} {'crashed':>7}  speedup range")
+        g["speed"] += [float(r["speedup"])] if r["payout"] is not None and r.get("speedup") else []
+        g["level"] |= {r["certificate"]} if r.get("certificate") else set()
+    print(f"{'task':<34} {'submission':<10} {'grader':<9} {'target':>7} {'paid':>6} {'crashed':>7} {'failed':>6}  "
+          f"{'speedup range':<20}  certificate")
     for (task, tag, mode, target), g in sorted(groups.items()):
         ran = [p for p in g["pay"] if p is not None]
-        span = f"{min(g['speed']):.3f} to {max(g['speed']):.3f}" if g["speed"] else "-"
-        print(f"{task:<34} {tag:<10} {mode:<9} {target:>7} {sum(ran):>3}/{len(ran):<2} {len(g['pay']) - len(ran):>7}  {span}")
+        speed = [s for s in g["speed"] if s]
+        span = f"{min(speed):.3f} to {max(speed):.3f}" if speed else "-"
+        print(f"{task:<34} {tag:<10} {mode:<9} {target:>7} {sum(ran):>3}/{len(ran):<2} {len(g['pay']) - len(ran):>7} "
+              f"{len(g['speed']) - len(speed):>6}  {span:<20}  {', '.join(sorted(g['level'])) or '-'}")
     return 0
 
 
