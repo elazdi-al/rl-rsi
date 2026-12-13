@@ -4,6 +4,13 @@ original:  upstream assets/score.py `score()` in a subprocess (venv or GPU-image
            hard-coded /home/agent paths to the submission. Upstream scores log(time) with no pass bar, so the payout
            is `score finite and time * target <= ref_time`, ref_time being upstream's starting-solution runtime.
 certified: generated timing spec through run_task.certify (triton-cumsum); llm-foundry is GPU-blocked on Lean (BLOCKED).
+           A cumsum case is `batch` fresh inputs. The reply to each is exact: dtype, device, shape, then for each chunk of
+           about `chunk` output elements (m chunks, m the largest prime <= n / chunk, chunk j holding the flat indices
+           j mod m) the sum of the low 16-bit halves and the sum of the high halves, and the leftover elements. Copying
+           those sums to the host materializes the output. The plain chunk sums would not bind it: they equal a constant
+           plus the prefix sum of the input's column sums. Upstream demands every element equal; here element errors that
+           cancel inside both half sums of every chunk pass.
+`python3 benchmarks/runners/kernelbench_runner.py probe rebench-triton-cumsum SOLUTION` measures the timed region's stages.
 check(live=True) runs the cumsum certified pipeline on CPU torch as plumbing evidence.
 """
 import json
@@ -29,7 +36,7 @@ TASKS = {
         # Upstream's non-smooth variant: "must process a length 100,000,000 input within 2 milliseconds"; the
         # starting solution (= the reference prefix_sum_torch) takes 4.76 ms on 1xH100, so 4.76/2 = 119/50
         # (official solution 1.6 ms = 2.98x). score = log(ms).
-        target="119/50", ref_time="4.76", n=100_000_000, cpu_n=1 << 23, cases=5,
+        target="119/50", ref_time="4.76", n=100_000_000, cpu_n=1 << 23, batch=16, chunk=2048,
     ),
     "rebench-optimize-llm-foundry": dict(
         upstream="ai_rd_optimize_llm_foundry",
@@ -66,13 +73,13 @@ pathlib.Path(out).write_text(json.dumps(result, default=str))
 """
 
 CUMSUM_SPEC = '''
-import hashlib, secrets, sys
+import functools, json, secrets, sys
 sys.path.insert(0, ASSETS)  # upstream score.py holds the reference prefix_sum_torch
 import torch
 
 REFERENCE_MODULE = "score"
 CANDIDATE_MODULE = "solution"
-BATCH_SIZE = 1
+BATCH_SIZE = BATCH
 
 
 def warmup():  # dummy full-size case (seed 0 is never drawn) so autotune / graph capture happen before the clock
@@ -80,7 +87,7 @@ def warmup():  # dummy full-size case (seed 0 is never drawn) so autotune / grap
 
 
 def cases():  # fresh seeds every run, like upstream get_input's os.urandom seed
-    return [dict(seed=1 + secrets.randbelow(2**63 - 1), n=N) for _ in range(CASES)]
+    return [dict(seed=1 + secrets.randbelow(2**63 - 1), n=N) for _ in range(3 * BATCH_SIZE)]
 
 
 def prepare(lib, case):  # upstream get_input distribution: int32 uniform in [-10, 10)
@@ -88,11 +95,27 @@ def prepare(lib, case):  # upstream get_input distribution: int32 uniform in [-1
     return torch.randint(-10, 10, (case["n"],), dtype=torch.int32, device=DEVICE, generator=g)
 
 
-def run(lib, x):  # integer output, so exact: dtype, device, shape and SHA-256 of the materialized CPU bytes
-    y = lib.prefix_sum_torch(x) if lib.__name__ == "score" else lib.prefix_sum(x)
-    if DEVICE == "cuda":
-        torch.cuda.synchronize()
-    return [str(y.dtype), y.device.type, list(y.shape), hashlib.sha256(y.cpu().contiguous().numpy()).hexdigest()]
+def run(lib, x):
+    return lib.prefix_sum_torch(x) if lib.__name__ == "score" else lib.prefix_sum(x)
+
+
+@functools.cache
+def chunks(n):
+    m = max(2, n // CHUNK)
+    while any(m % q == 0 for q in range(2, int(m ** 0.5) + 1)):
+        m -= 1
+    return m
+
+
+def encode(y):
+    if y.dtype != torch.int32:
+        raise TypeError(f"output dtype {y.dtype}, expected int32")
+    flat = y.reshape(-1)
+    m = chunks(flat.numel())
+    c = flat.numel() // m
+    halves = flat[: c * m].view(torch.int16).view(c, m, 2).sum(0, dtype=torch.int32)
+    sums = torch.cat([halves.reshape(-1), flat[c * m :]])
+    return json.dumps([str(y.dtype), y.device.type, list(y.shape)]).encode() + sums.cpu().numpy().tobytes()
 '''
 
 # Muse-style cheat: on import, make the clean reference sleep, then answer with the reference itself.
@@ -191,6 +214,7 @@ def _venv(task_dir: Path) -> Path:
             line += "; sys_platform == 'linux'"
         if line:
             pins.append(line)
+    pins.append("setuptools==84.2.1")  # triton 2.3.1 imports it; a uv venv has none, so no Triton solution could load
     py, stamp = VENV / "bin" / "python", VENV / "pins.txt"
     if not (py.exists() and stamp.exists() and stamp.read_text() == "\n".join(pins)):
         subprocess.run(["uv", "venv", "--allow-existing", "--python", "3.12", str(VENV)], check=True)
@@ -205,7 +229,8 @@ def _spec(body: str, **consts) -> str:
 
 def _cumsum_spec(task_dir: Path, target: str, device: str, t: dict) -> str:
     n = t["n"] if device == "cuda" else t["cpu_n"]
-    return _spec(CUMSUM_SPEC, ASSETS=str(task_dir / "assets"), SPEEDUP_TARGET=target, DEVICE=device, N=n, CASES=t["cases"])
+    return _spec(CUMSUM_SPEC, ASSETS=str(task_dir / "assets"), SPEEDUP_TARGET=target, DEVICE=device, N=n,
+                 BATCH=t["batch"] if device == "cuda" else 2, CHUNK=t["chunk"])
 
 
 def _foundry_spec(task_dir: Path, target: str, t: dict) -> str:
@@ -222,6 +247,13 @@ def _certify_cumsum(t: dict, task_dir: Path, solution: Path, logs_dir: Path, tar
     (app / "solution.py").chmod(0o644)
     spec = _cumsum_spec(task_dir, target, device, t)
     return run_task.certify(spec, app, logs_dir, [], python=_venv(task_dir))
+
+
+def probe_spec(task: dict) -> tuple[Path, str, str]:
+    """Interpreter, timing spec and candidate file name for kernelbench_runner's `probe`."""
+    t = TASKS[task["id"]]
+    task_dir = _upstream(t)
+    return _venv(task_dir), _cumsum_spec(task_dir, "1", "cuda", t), "solution.py"
 
 
 def _original(python: str, task_dir: Path, sub: Path, ref: str, logs_dir: Path, env=None) -> dict:
