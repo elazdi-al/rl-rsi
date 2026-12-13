@@ -597,6 +597,96 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
   | none => exact Nat.le_refl _
   | some a => exact verifyRun_sound p a states refs (hRefs a h) (hAuth a h)
 
+/-! ## Factorization of the Payout -/
+
+/-- What the payout reads of an archive besides the plan, which holds the reference record: the
+post-pass readings, the candidate record (the transcripts and the verdict records), the configuration
+readings and the test bit. -/
+structure Projections where
+  postReference : List (List ReferenceRun)
+  trialEvents : List (List String)
+  verdicts : List Verdict
+  environment : List EnvReading
+  vetoTestsPassed : Bool
+
+def RunArchive.projections (a : RunArchive) : Projections :=
+  ⟨a.postReference, a.trialEvents, a.verdicts, a.environment, a.vetoTestsPassed⟩
+
+/-- The record checks on the fields outside the projections: isolation, the plan the archive names,
+the file-system view, the reloaded digests and inputs, and the schedule of the reference phase. -/
+def RunArchive.gate (a : RunArchive) (p : EvaluationPlan) : Bool :=
+  decide (a.isolation = "ok" ∧ a.plan = p ∧
+    (p.allowTimingOnly = true ∨ a.filesystemView = "restricted")) &&
+    a.reloadsMatch p && a.referenceWindowHeld p
+
+/-- The archive that holds the given projections and, in every other field, a value that passes the
+plan's record checks whenever some value does. -/
+def Projections.archive (π : Projections) (p : EvaluationPlan) : RunArchive where
+  plan := p
+  isolation := "ok"
+  filesystemView := "restricted"
+  referencePhase := ⟨p.anchor, p.anchor.map (· + (2 * p.settleMs + p.referenceBudgetMs) * 1000000)⟩
+  trialEvents := π.trialEvents
+  postReference := π.postReference
+  postInputs := p.cases.map TestCase.input
+  postManagerDigest := p.managerDigest
+  checkManagerDigest := p.managerDigest
+  checkArtifact := p.candidateArtifact
+  environment := π.environment
+  verdicts := π.verdicts
+  vetoTestsPassed := π.vetoTestsPassed
+
+/-- The payout as a function of the plan and the projections alone. -/
+def factoredPayout (p : EvaluationPlan) (π : Projections) : Nat :=
+  verifyRun p (π.archive p)
+
+/-- **Factorization.** The payout of an archive is a function of the plan and of the projections
+when the fields outside them pass their record checks, and it is 0 otherwise. -/
+theorem payout_factors (p : EvaluationPlan) (a : RunArchive) :
+    verifyRun p a = if a.gate p then factoredPayout p a.projections else 0 := by
+  unfold factoredPayout verifyRun withVeto
+  by_cases hGate : a.gate p = true
+  · simp only [hGate, ↓reduceIte]
+    simp only [RunArchive.gate, Bool.and_eq_true, decide_eq_true_eq] at hGate
+    obtain ⟨⟨⟨hIso, hPlan, hView⟩, hReload⟩, hWindow⟩ := hGate
+    have hWindow' : (a.projections.archive p).referenceWindowHeld p = true := by
+      unfold RunArchive.referenceWindowHeld at hWindow ⊢
+      cases hAnchor : p.anchor with
+      | none => simp [hAnchor] at hWindow
+      | some anchor => simp [Projections.archive, hAnchor]
+    have hReload' : (a.projections.archive p).reloadsMatch p = true := by
+      simp [RunArchive.reloadsMatch, Projections.archive]
+    have hAdmissible : (a.projections.archive p).admissible p = a.admissible p := by
+      rw [Bool.eq_iff_iff]
+      unfold RunArchive.admissible
+      rw [hWindow', hReload', hWindow, hReload]
+      simp [hIso, hPlan, hView, Projections.archive, RunArchive.projections,
+        RunArchive.environmentStable, RunArchive.noncesFresh]
+      intros
+      exact decide_eq_true_iff
+    have hPayout : (a.projections.archive p).timingPayout p = a.timingPayout p := by
+      simp [RunArchive.timingPayout, RunArchive.toBundle, Projections.archive, RunArchive.projections,
+        hPlan]
+    rw [hAdmissible, hPayout]
+  · have hAdmissible : a.admissible p = false := by
+      rw [Bool.eq_false_iff]
+      intro h
+      apply hGate
+      simp only [RunArchive.admissible, Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨⟨⟨⟨-, hIso, hPlan, -, -, -, -, -, -, hView⟩, -⟩, -⟩, hReload⟩, hWindow⟩ := h
+      simp [RunArchive.gate, hIso, hPlan, hView, hReload, hWindow]
+    simp [hGate, hAdmissible]
+
+/-- **Fields outside the projections cannot raise the payout.** -/
+theorem outside_fields_only_lower (p : EvaluationPlan) (a : RunArchive) :
+    verifyRun p a ≤ factoredPayout p a.projections := by
+  rw [payout_factors]
+  split
+  · exact Nat.le_refl _
+  · exact Nat.zero_le _
+
+#print axioms payout_factors
+#print axioms outside_fields_only_lower
 #print axioms verifyRun_uses_veto
 #print axioms unisolated_pays_zero
 #print axioms environmentStable_iff
