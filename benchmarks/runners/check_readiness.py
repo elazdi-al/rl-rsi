@@ -10,7 +10,8 @@
 The readiness table prints index, id, family, status and a one-line detail, then the count per status. Runner and
 Lean output goes to stderr. --live runs each runner's positive control, the reference copy at target 0 (run
 nothing else heavy alongside). --measure runs, per task, the reference copy at target 0 and the do-nothing probe
-and prints the overhead table (Linux as root only: the archives of an unisolated run are not timing evidence).
+and prints the overhead table (Linux as root only: the archives of an unisolated run are not timing evidence; DIR
+must not lie under a directory the sandbox account can write, such as /tmp, or the verifier stops before it runs).
 --corpus writes each task's reference copy and best honest submission and a jobs file in the shared format (both
 graders, target 0 and the task target, 5 repeats); run it on the platform that will grade, because a compiled
 honest submission is built there. --results prints what a results file of modal_run.py holds: payouts, speedups and
