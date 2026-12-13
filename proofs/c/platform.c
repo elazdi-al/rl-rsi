@@ -427,8 +427,8 @@ static lean_obj_res child_result(const char *status, const char *head, size_t he
  * and returns (status, head). `status` is "ok", "exit-<n>", "signal", "timeout", "bad-output" or "io".
  * Framed mode (`raw` false): the child reads `input` and the files of `input_files` as frames on stdin,
  * keeps the manager's stderr and environment, and writes frames on stdout. The head must be ASCII.
- * Raw mode: stdin is /dev/null, the first MAX_RAW_BYTES of stdout and stderr go to the file `out_prefix`,
- * the environment is PATH, HOME and TMPDIR only, and the child is complete when it exits itself: whatever
+ * Raw mode: stdin is /dev/null, the first MAX_RAW_BYTES of stdout go to the file `out_prefix`, with stderr
+ * when `raw` is 1 (with `raw` 2 stderr stays the manager's), the environment is PATH, HOME and TMPDIR only, and the child is complete when it exits itself: whatever
  * it left running, even holding its output, is killed and no longer read.
  * With uid 0 the child keeps the manager's uid; otherwise it enters the sandbox as `uid`. */
 LEAN_EXPORT lean_obj_res ct_run_child(
@@ -456,7 +456,7 @@ LEAN_EXPORT lean_obj_res ct_run_child(
     pid_t pid = fork();
     if (pid == 0) {
         int stdin_fd = raw ? open("/dev/null", O_RDONLY) : to_child[0];
-        if (stdin_fd < 0 || dup2(stdin_fd, 0) < 0 || dup2(from_child[1], 1) < 0 || (raw && dup2(from_child[1], 2) < 0)) {
+        if (stdin_fd < 0 || dup2(stdin_fd, 0) < 0 || dup2(from_child[1], 1) < 0 || (raw == 1 && dup2(from_child[1], 2) < 0)) {
             _exit(127);
         }
         if (raw) {

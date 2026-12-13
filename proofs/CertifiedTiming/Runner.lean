@@ -37,8 +37,9 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
 6. **Payout.** `verifyRun`, the function proved sound in `Verifier.lean`, evaluated in-process.
 
 Every driver stage reads its inputs from the manager on stdin and returns its results on stdout
-(`Platform.runChild`). The resource envelope is read before and after every phase; a recorded change
-withholds the payout.
+(`Platform.runChild`). The resource envelope is read at the start and at the end of the reference
+phase, of every trial and of the post-pass. A reading that differs from the first, or that does not
+meet the envelope the spec declares, withholds the payout.
 -/
 
 namespace CertifiedTiming.Runner
@@ -127,13 +128,13 @@ private def readGpu (logsDir : String) (timeoutMs : Nat) : IO String := do
   let out := System.FilePath.mk logsDir / "gpu-query.txt"
   let (status, _) ← runChild #[query.toString,
     "--query-gpu=index,power.limit,enforced.power.limit,clocks.max.graphics,clocks.max.memory",
-    "--format=csv,noheader"] 0 false "" #[] out.toString true (clampUInt64 timeoutMs)
+    "--format=csv,noheader"] 0 false "" #[] out.toString 2 (clampUInt64 timeoutMs)
   let values := (← readWords out).getD []
   return if status == "ok" && !values.isEmpty then " ".intercalate values else "unreadable"
 
 /-- Reads the resource envelope of this process, which its children inherit. Every source is
 readable without extra privilege where the platform exposes it. The GPU query writes to the log
-directory and is bounded by `queryTimeoutMs`. -/
+directory and is bounded by `queryTimeoutMs`. Only its stdout is read. -/
 def readEnvironment (logsDir : String) (queryTimeoutMs : Nat) : IO EnvReading := do
   let status := (← readWords "/proc/self/status").getD []
   let cpuSet := match status.dropWhile (· ≠ "Cpus_allowed_list:") with
@@ -183,7 +184,7 @@ def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
     (request : List (String × Json)) (timeoutMs : Nat) (inputFiles : Array String := #[])
     (outPrefix : String := "") : IO (Except String α) := do
   let (status, head) ← runChild (#[cfg.python, "-I", "-B", cfg.driverPath] ++ mode) trustedUid false
-    (Json.mkObj request).compress inputFiles outPrefix false (clampUInt64 timeoutMs)
+    (Json.mkObj request).compress inputFiles outPrefix 0 (clampUInt64 timeoutMs)
   if status != "ok" then return .error status
   return match decodeJson head α with
     | some value => .ok value
@@ -341,7 +342,8 @@ def printReport (plan : EvaluationPlan) (archive : RunArchive) (veto note : Stri
   if note != "" then
     IO.println s!"  Note:                 {note}"
   if !archive.environmentStable plan then
-    IO.println "  Environment:          changed during the run (payout withheld)"
+    let met := (plan.envelope :: archive.environment).all plan.declared.meets
+    IO.println s!"  Environment:          {if met then "changed during the run" else "declared envelope not met"} (payout withheld)"
   if archive.isolation == "ok" then
     let verdict := if reward == 1 then "PASS" else "FAIL"
     IO.println s!"  Result:               {verdict} (Lean payout {reward})"
@@ -446,11 +448,12 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     IO.FS.writeFile (logs / s!"case-{index}.json") payload
     index := index + 1
   IO.FS.writeFile (logs / "evaluation-plan.json") (toJson plan).compress
-  let afterReference ← readEnv
   let done := (← clockBoottimeNs).toNat
   if done > deadline then
     return ← refuse cfg draft isolation s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
-  let mut now := done
+  -- The reading that ends the phase is taken inside the wait, so the budget covers no hardware query.
+  let mut environment := [← readEnv]
+  let mut now := (← clockBoottimeNs).toNat
   while now < deadline do
     IO.sleep (clampUInt32 ((deadline - now) / 1000000 + 1))
     now := (← clockBoottimeNs).toNat
@@ -460,14 +463,16 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   let mut pending : List Verdict := []
   index := 0
   for (tc, payload) in plan.cases.zip stage.payloads do
+    let before ← readEnv
     let (lines, verdict) ← runIsolatedTrial plan cfg stage.workerInit strict index tc payload
+    environment := environment ++ [before, ← readEnv]
     trialEvents := trialEvents ++ [lines]
     pending := pending ++ [verdict]
     index := index + 1
 
-  let afterTrials ← readEnv
+  let beforePostPass ← readEnv
   let post ← runPostPass cfg plan specSource stage.payloads
-  let afterPostPass ← readEnv
+  environment := environment ++ [beforePostPass, ← readEnv]
   let (check, verdicts) ← runChecker cfg plan specSource stage.payloads pending
 
   -- The veto tests run last. While they run, the archive on disk has the veto bit unset and pays 0.
@@ -475,13 +480,12 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     plan, isolation, referencePhase, trialEvents, verdicts
     postReference := post.runs, postInputs := post.inputs, postManagerDigest := post.managerDigest
     checkManagerDigest := check.managerDigest, checkArtifact := check.artifact
-    environment := [afterReference, afterTrials, afterPostPass]
-    vetoTestsPassed := false
+    environment, vetoTestsPassed := false
   }
   if cfg.vetoCmd.isEmpty then
     return ← finish cfg plan { archive with vetoTestsPassed := true } "none"
   IO.FS.writeFile (logs / "run-archive.json") (toJson archive).compress
-  let (status, _) ← runChild cfg.vetoCmd unprivilegedUid strict "" #[] (logs / "veto.log").toString true
+  let (status, _) ← runChild cfg.vetoCmd unprivilegedUid strict "" #[] (logs / "veto.log").toString 1
     (clampUInt64 plan.vetoTimeoutMs)
   finish cfg plan { archive with vetoTestsPassed := status == "ok" }
     (if status == "ok" then "passed" else s!"failed ({status}), output in veto.log")

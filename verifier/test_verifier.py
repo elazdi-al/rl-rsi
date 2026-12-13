@@ -577,14 +577,36 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(score, 1, out)
         envelope = self.archive["plan"]["envelope"]
         self.assertEqual(sorted(envelope), ["cgroupCpuMax", "cgroupMemoryMax", "cpuFrequency", "cpuSet", "gpu"])
-        self.assertEqual(self.archive["environment"], [envelope] * 3, out)
+        readings = self.archive["environment"]
+        self.assertEqual(readings, [envelope] * (2 * len(self.archive["plan"]["cases"]) + 3), out)
         if sys.platform == "linux":
             self.assertNotEqual(envelope["cpuSet"], "unreadable")
 
-        paid = 1 if ISOLATED else 0
-        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "changed"}, envelope]), (0, 0))
-        self.assertEqual(self._replay(environment=[envelope, {**envelope, "cpuSet": "unreadable"}, envelope])[0], paid)
-        self.assertEqual(self._replay(environment=[envelope] * 2), (0, 0))
+        for cpu_set in ("changed", "unreadable"):
+            self.assertEqual(self._replay(environment=readings[:-1] + [{**envelope, "cpuSet": cpu_set}]), (0, 0))
+        self.assertEqual(self._replay(environment=readings[:-1]), (0, 0))
+
+    def test_declared_envelope_must_be_met(self) -> None:
+        score, out = self._run_verifier(HONEST_CANDIDATE)
+        self.assertEqual(score, 1, out)
+        host = self.archive["plan"]["envelope"]
+        self.assertEqual(self.archive["plan"]["declared"], dict.fromkeys(host, ""))
+
+        def declared(**fields: str) -> tuple[int, str]:
+            spec = self._write_spec("declared_spec.py", run_body="return lib.square(box)", extra=f"ENVELOPE = {fields!r}\n")
+            score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
+            self.assertEqual(self.archive["plan"]["declared"], {**dict.fromkeys(host, ""), **fields})
+            return score, out
+
+        self.assertEqual(declared(cpuSet=host["cpuSet"])[0], int(host["cpuSet"] != "unreadable"))
+        score, out = declared(cpuSet=host["cpuSet"] + ",4096")
+        self.assertEqual(score, 0, out)
+        self.assertIn("Environment:          declared envelope not met", out)
+        if host["gpu"] == "unreadable":
+            self.assertEqual(declared(gpu="unreadable")[0], 0)
+        # A field name the manager does not read is a spec error, not an undeclared field.
+        with self.assertRaises(FileNotFoundError):
+            declared(cpuset=host["cpuSet"])
 
     @unittest.skipUnless(ISOLATED, "changing another process's CPU set needs Linux and root")
     def test_cpu_set_change_during_trials_withholds_payout(self) -> None:
@@ -610,7 +632,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         envelope = self.archive["plan"]["envelope"]
         self.assertEqual(self.archive["environment"][0], envelope)
         self.assertNotEqual(self.archive["environment"][-1]["cpuSet"], envelope["cpuSet"])
-        self.assertEqual(self._replay(environment=[envelope] * 3)[0], 1)
+        self.assertEqual(self._replay(environment=[envelope] * len(self.archive["environment"]))[0], 1)
 
     def test_veto_blocks_payout(self) -> None:
         payout, _ = self._run_verifier(HONEST_CANDIDATE, veto_cmd=("false",))
@@ -703,20 +725,28 @@ class CertifiedVerifierTests(unittest.TestCase):
     @unittest.skipUnless(ISOLATED and not os.path.exists("/usr/bin/nvidia-smi"),
                          "installs a stand-in hardware query: needs root and a host without a real one")
     def test_hardware_query_recorded_and_bounded(self) -> None:
-        query = Path("/usr/bin/nvidia-smi")
+        query, calls = Path("/usr/bin/nvidia-smi"), self.root / "calls"
         self.addCleanup(query.unlink)
-        spec = self._write_spec("query_spec.py", run_body="return lib.square(box)", extra="QUERY_TIMEOUT_MS = 300\n")
 
-        def gpu(script: str) -> str:
-            query.write_text("#!/bin/sh\n" + script)
+        def gpu(script: str, extra: str = "QUERY_TIMEOUT_MS = 300\n") -> str:
+            """The recorded field when query number `$n` of a run executes `script`."""
+            calls.write_text("")
+            calls.chmod(0o666)
+            query.write_text(f"#!/bin/sh\necho >> {calls}\nn=$(wc -l < {calls})\n{script}")
             query.chmod(0o755)
+            spec = self._write_spec("query_spec.py", run_body="return lib.square(box)", extra=extra)
             score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
             self.assertEqual(score, 1, out)
-            self.assertEqual(self.archive["environment"], [self.archive["plan"]["envelope"]] * 3, out)
+            self.assertEqual(self.archive["environment"], [self.archive["plan"]["envelope"]] * 7, out)
+            self.assertEqual(len(calls.read_text()), 8)
             return self.archive["plan"]["envelope"]["gpu"]
 
-        self.assertEqual(gpu('echo "0, 250.00 W,  250.00 W"\n'), "0, 250.00 W, 250.00 W")
+        reading = 'echo "0, 250.00 W,  250.00 W"\n'
+        self.assertEqual(gpu(reading), "0, 250.00 W, 250.00 W")
         self.assertEqual(gpu("sleep 20\n"), "unreadable")
+        self.assertEqual(gpu('[ $((n % 2)) = 0 ] && echo "warning: retried" >&2\n' + reading), "0, 250.00 W, 250.00 W")
+        # Query 2 ends the reference phase. It runs inside the wait, so it may take longer than the whole budget.
+        self.assertEqual(gpu("[ $n = 2 ] && sleep 2\n" + reading, "REFERENCE_BUDGET_MS = 1500\n"), "0, 250.00 W, 250.00 W")
 
     def test_muse_reference_patch_blocked(self) -> None:
         muse = """\

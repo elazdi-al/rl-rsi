@@ -5,8 +5,8 @@ and exactly one rule: SPEEDUP_TARGET (geometric-mean speedup, an integer, decima
 (every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (2),
 READY_TIMEOUT_MS (120000), REPLY_TIMEOUT_MS (60000, or the deadline plus one second), REVEAL_TIMEOUT_MS (60000),
 MAX_REVEAL_BYTES (64 MiB), MAX_ARTIFACT_BYTES (1 GiB), SETTLE_MS (200), REFERENCE_BUDGET_MS (calibrated),
-CHECK_TIMEOUT_MS (600000), VETO_TIMEOUT_MS (3600000), QUERY_TIMEOUT_MS (10000), `warmup()`, and two correctness
-hooks:
+CHECK_TIMEOUT_MS (600000), VETO_TIMEOUT_MS (3600000), QUERY_TIMEOUT_MS (10000), ENVELOPE ({}), `warmup()`, and
+two correctness hooks:
 
   encode(output) -> bytes                                   default: compact JSON
   check(case, reference_bytes, candidate_bytes) -> bool     default: byte equality
@@ -17,6 +17,11 @@ candidate bytes with a safe decoder (no pickle, no eval).
 `cases` may take one parameter. It then receives a 256-bit integer that the driver draws in the reference stage,
 after the artifact digest is recorded, and must derive every case from it. Without the parameter the spec draws
 its own randomness and the plan records that.
+
+ENVELOPE declares the resource envelope the task is defined on: a dict from the manager's envelope fields
+(cpuSet, cgroupCpuMax, cgroupMemoryMax, cpuFrequency, gpu) to the exact text the manager must read there, for
+example {"cpuSet": "0-3", "cgroupCpuMax": "400000 100000"}. A run pays only if every reading of every declared
+field is readable and equal to it.
 
 The reference phase has a fixed length, REFERENCE_BUDGET_MS: it must finish within it and no candidate starts
 before it has elapsed, so its duration tells the candidate nothing about the cases. Without the field the prepare
@@ -228,6 +233,9 @@ def hash_artifact(app_dir: Path, limit: int) -> str:
     return h.hexdigest() if files else "refused: empty artifact"
 
 
+ENVELOPE_FIELDS = ("cpuSet", "cgroupCpuMax", "cgroupMemoryMax", "cpuFrequency", "gpu")
+
+
 def artifact_limit(spec) -> int:
     return int(getattr(spec, "MAX_ARTIFACT_BYTES", 1 << 30))
 
@@ -243,6 +251,9 @@ def run_prepare(app_dir_str: str, verifier_bin: str) -> None:
     # with no float rounding.
     target = Fraction(0) if has_deadline else Fraction(str(spec.SPEEDUP_TARGET))
     deadline_ns = int(spec.DEADLINE_NS) if has_deadline else 0
+    declared = dict(getattr(spec, "ENVELOPE", {}))
+    if not set(declared) <= set(ENVELOPE_FIELDS):
+        raise ValueError(f"ENVELOPE names unknown fields {sorted(set(declared) - set(ENVELOPE_FIELDS))}")
     plan = dict(
         schema="certified-timing/3",
         runId=secrets.token_hex(16),
@@ -266,6 +277,7 @@ def run_prepare(app_dir_str: str, verifier_bin: str) -> None:
         checkTimeoutMs=int(getattr(spec, "CHECK_TIMEOUT_MS", 600_000)),
         vetoTimeoutMs=int(getattr(spec, "VETO_TIMEOUT_MS", 3_600_000)),
         queryTimeoutMs=int(getattr(spec, "QUERY_TIMEOUT_MS", 10_000)),
+        declared={field: str(declared.get(field, "")) for field in ENVELOPE_FIELDS},
         cases=[],
     )
     # A refused artifact stops the run, so nothing is calibrated for it.

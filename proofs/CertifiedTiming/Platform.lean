@@ -51,18 +51,20 @@ opaque randomHex (nbytes : UInt32) : IO String
 
 /-- Runs a child to completion or to the deadline and returns `(status, head)`. A frame is an 8-byte
 big-endian length followed by that many bytes.
-* Framed mode (`raw = false`): the child reads `input` as frame 0 of its stdin, then one frame per
+* Framed mode (`raw = 0`): the child reads `input` as frame 0 of its stdin, then one frame per
   file of `inputFiles`. Frame 0 of its stdout is returned as `head` (ASCII only) and frame `j ≥ 1` is
   written to `<outPrefix><j-1>.bin`. The child keeps the manager's stderr and environment.
-* Raw mode: stdin is `/dev/null`, at most 1 MiB of stdout and stderr goes to the file `outPrefix`, the
+* Raw mode: stdin is `/dev/null`, at most 1 MiB of output goes to the file `outPrefix`, the
   environment is `PATH`, `HOME` and `TMPDIR` only and the working directory is `/tmp`. The child is
   complete when it exits itself. Whatever it left running is killed, even if it holds the output.
+  With `raw = 1` the output is stdout and stderr together. With `raw = 2` it is stdout alone and
+  stderr stays the manager's, so a diagnostic never becomes part of what the manager reads back.
 * `status` is `"ok"` iff the child exited 0 before the deadline with well-formed output; otherwise
   `"exit-<n>"`, `"signal"`, `"timeout"`, `"bad-output"` or `"io"`, and `head` is empty.
 * `uid = 0` keeps the manager's uid; any other uid enters the worker sandbox as that uid. -/
 @[extern "ct_run_child"]
 opaque runChild (args : @& Array String) (uid : UInt32) (strict : Bool) (input : @& String)
-    (inputFiles : @& Array String) (outPrefix : @& String) (raw : Bool) (timeoutMs : UInt64) :
+    (inputFiles : @& Array String) (outPrefix : @& String) (raw : UInt8) (timeoutMs : UInt64) :
     IO (String × String)
 
 @[extern "ct_worker_spawn"]

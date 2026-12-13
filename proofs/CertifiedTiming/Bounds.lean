@@ -1124,6 +1124,7 @@ private def demoPlan (rule : String) : EvaluationPlan where
   vetoTimeoutMs := 1000
   queryTimeoutMs := 1000
   envelope := ⟨"0-3", "max", "max", "unreadable", "unreadable"⟩
+  declared := ⟨"0-3", "", "", "", ""⟩
   cases := [⟨"x1", "d1", [⟨0, 50000000⟩, ⟨0, 50001000⟩]⟩,
     ⟨"x2", "d2", [⟨0, 80000000⟩, ⟨0, 80000500⟩]⟩]
 
@@ -1150,7 +1151,7 @@ private def demoArchive (rule : String) : RunArchive where
   postManagerDigest := "m"
   checkManagerDigest := "m"
   checkArtifact := "a1"
-  environment := List.replicate 3 (demoPlan rule).envelope
+  environment := List.replicate 7 (demoPlan rule).envelope
   verdicts := demoRecords.map (·.verdict)
   vetoTestsPassed := true
 

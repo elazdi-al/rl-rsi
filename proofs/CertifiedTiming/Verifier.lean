@@ -58,10 +58,11 @@ structure EnvReading where
 def EnvReading.fields (e : EnvReading) : List String :=
   [e.cpuSet, e.cgroupCpuMax, e.cgroupMemoryMax, e.cpuFrequency, e.gpu]
 
-/-- Two readings agree iff every field readable in both holds the same value. An unreadable field
-carries no information and does not veto. -/
-def EnvReading.agrees (a b : EnvReading) : Bool :=
-  (a.fields.zip b.fields).all fun (x, y) => x == y || x == "unreadable" || y == "unreadable"
+/-- A reading meets a declaration iff every declared field holds exactly the declared value and was
+readable. A field declared as `""` is undeclared. An unreadable field never meets a declaration:
+it carries no evidence that the declared limit was in force. -/
+def EnvReading.meets (declared reading : EnvReading) : Bool :=
+  (declared.fields.zip reading.fields).all fun (d, r) => d == "" || (r == d && r != "unreadable")
 
 /-- Full evaluation plan committed in `evaluation-plan.json`.
 * `clockRatePpm` and `clockGranularityNs` are the interval clock model assumed for both clocks: the
@@ -80,7 +81,9 @@ def EnvReading.agrees (a b : EnvReading) : Bool :=
   artifact digest was recorded, and `"spec"` when the generator takes no seed.
 * `checkTimeoutMs`, `vetoTimeoutMs` and `queryTimeoutMs` bound the checker, the veto tests and one
   hardware query. The post-pass is bounded by `referenceBudgetMs`.
-* `envelope` is the resource envelope read before the reference phase. -/
+* `envelope` is the resource envelope read at the start of the reference phase.
+* `declared` is the envelope the task declares (spec hook `ENVELOPE`), `""` in every undeclared
+  field. -/
 structure EvaluationPlan where
   schema : String
   runId : String
@@ -109,6 +112,7 @@ structure EvaluationPlan where
   vetoTimeoutMs : Nat
   queryTimeoutMs : Nat
   envelope : EnvReading
+  declared : EnvReading
   cases : List TestCase
   deriving FromJson, ToJson, DecidableEq
 
@@ -146,9 +150,9 @@ holds, per case in plan order, the reference runs timed after the candidate tria
 holds the SHA-256 of each case payload the post-pass timed, `postManagerDigest` and
 `checkManagerDigest` the SHA-256 of the driver and spec the post-pass and the checker loaded, and
 `checkArtifact` the artifact digest the checker recomputed after the trials. `environment`
-holds the envelope read after the reference phase, after the candidate trials and after the
-post-pass; with `plan.envelope`, read before the reference phase, that is one reading before and
-one after each phase. `vetoTestsPassed` is false in the archive the manager writes before the veto
+holds, for `n` cases, the `2n + 3` envelope readings that follow `plan.envelope`: at the end of the
+reference phase, at the start and at the end of every trial, and at the start and at the end of the
+post-pass. `vetoTestsPassed` is false in the archive the manager writes before the veto
 tests start and holds their result in the one it writes after them. -/
 structure RunArchive where
   plan : EvaluationPlan
@@ -233,11 +237,22 @@ def RunArchive.toBundle (a : RunArchive) (p : EvaluationPlan) : EvaluationBundle
 def RunArchive.timingPayout (a : RunArchive) (p : EvaluationPlan) : Nat :=
   payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p)
 
-/-- The hardware-constraint check: the archive holds its three envelope readings and they agree
-pairwise with each other and with the plan's. -/
+/-- The hardware-constraint check: the archive holds its `2n + 3` envelope readings, every one equals
+the plan's field by field, unreadable fields included, and every reading meets the declared envelope. -/
 def RunArchive.environmentStable (a : RunArchive) (p : EvaluationPlan) : Bool :=
-  let readings := p.envelope :: a.environment
-  a.environment.length == 3 && readings.all fun x => readings.all x.agrees
+  a.environment.length == 2 * p.cases.length + 3 &&
+    (p.envelope :: a.environment).all fun r => r == p.envelope && p.declared.meets r
+
+/-- `environmentStable` holds exactly when no reading is missing or extra, every reading equals the
+plan's, and the plan's reading and every later one meet the declaration. -/
+theorem environmentStable_iff (p : EvaluationPlan) (a : RunArchive) :
+    a.environmentStable p = true ↔
+      a.environment.length = 2 * p.cases.length + 3 ∧ (∀ r ∈ a.environment, r = p.envelope) ∧
+        ∀ r ∈ p.envelope :: a.environment, p.declared.meets r = true := by
+  simp only [RunArchive.environmentStable, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+    List.mem_cons, forall_eq_or_imp, true_and]
+  exact ⟨fun ⟨hLen, hPlan, hAll⟩ => ⟨hLen, fun r hr => (hAll r hr).1, hPlan, fun r hr => (hAll r hr).2⟩,
+    fun ⟨hLen, hEq, hPlan, hMeets⟩ => ⟨hLen, hPlan, fun r hr => ⟨hEq r hr, hMeets r hr⟩⟩⟩
 
 /-- Every trial has its own well-formed nonce: no commitment can be reused across trials. -/
 def RunArchive.noncesFresh (a : RunArchive) : Bool :=
@@ -260,7 +275,7 @@ def RunArchive.referenceWindowHeld (a : RunArchive) (p : EvaluationPlan) : Bool 
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
 platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
 rule, case inputs are distinct, every case has a reference run timed after the trials, the
-resource envelope did not change, every trial has a fresh nonce, every reloaded input matches
+resource envelope did not change and met its declaration, every trial has a fresh nonce, every reloaded input matches
 the plan, and the reference phase kept its window. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
@@ -311,10 +326,35 @@ theorem unisolated_pays_zero (p : EvaluationPlan) (a : RunArchive) (h : a.isolat
     verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
 
-/-- A recorded change of the resource envelope pays 0, whatever else the archive contains. -/
+/-- A recorded change of the resource envelope pays 0, whatever else the archive contains: a missing
+or extra reading, or one reading that differs from the plan's in any field. -/
 theorem changed_environment_pays_zero (p : EvaluationPlan) (a : RunArchive)
-    (h : a.environmentStable p = false) : verifyRun p a = 0 := by
-  simp [verifyRun, withVeto, RunArchive.admissible, h]
+    (h : a.environment.length ≠ 2 * p.cases.length + 3 ∨ ∃ r ∈ a.environment, r ≠ p.envelope) :
+    verifyRun p a = 0 := by
+  have hStable : a.environmentStable p = false := by
+    cases hs : a.environmentStable p with
+    | false => rfl
+    | true =>
+      obtain ⟨hLen, hEq, _⟩ := (environmentStable_iff p a).mp hs
+      exact h.elim (fun hne => absurd hLen hne) fun ⟨r, hr, hne⟩ => absurd (hEq r hr) hne
+  simp [verifyRun, withVeto, RunArchive.admissible, hStable]
+
+/-- **Declared envelope (D1):** if any reading of the run, the plan's included, holds in a declared
+field a value other than the declared one, or `"unreadable"`, the archive pays 0. -/
+theorem unmet_declaration_pays_zero (p : EvaluationPlan) (a : RunArchive) (r : EnvReading)
+    (hr : r ∈ p.envelope :: a.environment) (declared read : String)
+    (hField : (declared, read) ∈ p.declared.fields.zip r.fields) (hDeclared : declared ≠ "")
+    (hUnmet : read ≠ declared ∨ read = "unreadable") : verifyRun p a = 0 := by
+  have hStable : a.environmentStable p = false := by
+    cases hs : a.environmentStable p with
+    | false => rfl
+    | true =>
+      have hMeets := ((environmentStable_iff p a).mp hs).2.2 r hr
+      simp only [EnvReading.meets, List.all_eq_true] at hMeets
+      have := hMeets _ hField
+      simp [hDeclared] at this
+      exact hUnmet.elim (fun hne => absurd this.1 hne) fun he => absurd he this.2
+  simp [verifyRun, withVeto, RunArchive.admissible, hStable]
 
 /-- **Nonce per trial (M1):** an archive in which two trials share a nonce, or a nonce is not 64 hex
 digits, pays 0. -/
@@ -395,12 +435,14 @@ theorem verifyRun_sound (p : EvaluationPlan) (a : RunArchive)
   · exact Nat.zero_le _
 
 /-- **Soundness inside the recorded envelope.** The environment record enters the payout through the
-hardware-constraint veto (`withHardwareConstraint_sound`): if agreement of the recorded readings
-implies the envelope really was `unchanged`, `verifyRun` pays at most the reward earned in an
-unchanged envelope, and 0 otherwise. -/
+hardware-constraint veto (`withHardwareConstraint_sound`). The platform assumption `hEnv` is stated
+on the record itself: if `2n + 3` readings that all equal the plan's and meet the declaration imply
+that the envelope really was `unchanged`, `verifyRun` pays at most the reward earned in an unchanged
+envelope, and 0 otherwise. -/
 theorem verifyRun_sound_in_envelope (p : EvaluationPlan) (a : RunArchive)
     (states : List ExecutionState) (refs : List ReferenceExecution) (unchanged : Bool)
-    (hEnv : a.environmentStable p = true → unchanged = true)
+    (hEnv : a.environment.length = 2 * p.cases.length + 3 → (∀ r ∈ a.environment, r = p.envelope) →
+      (∀ r ∈ p.envelope :: a.environment, p.declared.meets r = true) → unchanged = true)
     (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
       (p.toManifest a.postReference).cases refs)
     (hCand : FaithfulCandidate (p.toEvaluator a.verdicts) (p.toManifest a.postReference)
@@ -409,7 +451,11 @@ theorem verifyRun_sound_in_envelope (p : EvaluationPlan) (a : RunArchive)
       withVeto 0 (earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states)
         unchanged :=
   withHardwareConstraint_sound (a.admissible p) unchanged
-    (fun h => hEnv (by simp only [RunArchive.admissible, Bool.and_eq_true] at h; simp [h]))
+    (fun h => by
+      have hStable : a.environmentStable p = true := by
+        simp only [RunArchive.admissible, Bool.and_eq_true] at h; simp [h]
+      obtain ⟨hLen, hEq, hMeets⟩ := (environmentStable_iff p a).mp hStable
+      exact hEnv hLen hEq hMeets)
     (timing_guarantee 0 Nat.zero_le p.score_monotone hCand hRefs)
 
 /-- **The continuous score is sound:** under faithful observation the certified speedup never
@@ -468,7 +514,9 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 
 #print axioms verifyRun_uses_veto
 #print axioms unisolated_pays_zero
+#print axioms environmentStable_iff
 #print axioms changed_environment_pays_zero
+#print axioms unmet_declaration_pays_zero
 #print axioms reused_nonce_pays_zero
 #print axioms reload_mismatch_pays_zero
 #print axioms open_reference_window_pays_zero
