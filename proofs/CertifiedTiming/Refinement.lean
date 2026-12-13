@@ -158,9 +158,13 @@ theorem Exec.sequential {α : Type} {x : Prog α} {w w' : World} {a : α} (h : E
 def ClockReadsInside (trace : List Performed) : Prop :=
   ∀ r ∈ trace, r.request = .readClock → r.call ≤ r.outcome.instant ∧ r.outcome.instant ≤ r.ret
 
+def Request.isSend : Request → Bool
+  | .send _ => true
+  | _ => false
+
 /-- **K3.** No byte of a send reaches the worker before the send is called. -/
 def SendsNotEarly (trace : List Performed) : Prop :=
-  ∀ r ∈ trace, ∀ data, r.request = .send data → r.call ≤ r.outcome.arrival
+  ∀ r ∈ trace, r.request.isSend = true → r.call ≤ r.outcome.arrival
 
 /-- **A2(b) on a trace.** Any two clock readings of the trace, in order, satisfy the interval model at
 the true instants at which they were taken. -/
@@ -426,7 +430,7 @@ theorem trial_interval {plan : EvaluationPlan} {init : String} {index : Nat} {tc
     cases hShape <;> simp_all
   obtain ⟨data, hd⟩ := hd
   have hStart := (hClock c₀ (by simp) hc₀).2
-  have hArrival := hSend d (by simp) data hd
+  have hArrival := hSend d (by simp) (by rw [hd]; rfl)
   simp only [List.cons_append, List.nil_append, List.pairwise_cons, List.mem_cons] at hPair
   have hcd : c₀.ret ≤ d.call := hPair.2.2.2.2.1 d (.inl rfl)
   refine ⟨Nat.le_trans hStart hcd, hArrival, ?_, ?_⟩
@@ -483,10 +487,340 @@ theorem trial_sends {plan : EvaluationPlan} {init : String} {index : Nat} {tc : 
     rcases hRest with ⟨-, -, -, z, hz, rfl⟩ | ⟨-, -, e, z, he, hz, -, rfl⟩ <;>
       simp [sent, pendingVerdict, *]
 
+/-! ## Composition with the soundness theorem -/
+
+local macro "dead" h:ident rs:ident : tactic =>
+  `(tactic| first
+    | (simp [runProtocol, recordReply, nextCommand] at $h:ident; done)
+    | (cases $rs:ident <;> simp [runProtocol, recordReply, nextCommand] at $h:ident; done)
+    | skip)
+
+/-- **A log with a stop reading comes from seven well-formed answers.** -/
+theorem stop_reading_inversion (T : Task) {rs : List PlatformReply} {c : Bytes} {r : Nat}
+    (h : Event.stopClock c r ∈ runProtocol T [] rs) :
+    ∃ n a clk r₀ y rest, rs = .value n :: .value a :: .done :: .reading clk r₀ :: .done :: .reply y ::
+      .reading c r :: rest ∧ isCompleteReply y = true := by
+  rcases rs with _ | ⟨r1, rs⟩
+  · simp [runProtocol] at h
+  cases r1 <;> dead h rs
+  rename_i n
+  rcases rs with _ | ⟨r2, rs⟩
+  · simp [runProtocol, recordReply, nextCommand] at h
+  cases r2 <;> dead h rs
+  rename_i a
+  rcases rs with _ | ⟨r3, rs⟩
+  · simp [runProtocol, recordReply, nextCommand] at h
+  cases r3 <;> dead h rs
+  rcases rs with _ | ⟨r4, rs⟩
+  · simp [runProtocol, recordReply, nextCommand] at h
+  cases r4 <;> dead h rs
+  rename_i clk r₀
+  rcases rs with _ | ⟨r5, rs⟩
+  · simp [runProtocol, recordReply, nextCommand] at h
+  cases r5 <;> dead h rs
+  rcases rs with _ | ⟨r6, rs⟩
+  · simp [runProtocol, recordReply, nextCommand] at h
+  cases r6 <;> dead h rs
+  rename_i y
+  by_cases hy : isCompleteReply y = true
+  rotate_left
+  · cases rs <;> simp [runProtocol, recordReply, nextCommand, hy] at h
+  rcases rs with _ | ⟨r7, rs⟩
+  · simp [runProtocol, recordReply, nextCommand, hy] at h
+  cases r7 <;> first
+    | (simp [runProtocol, recordReply, nextCommand, hy] at h; done)
+    | (cases rs <;> simp [runProtocol, recordReply, nextCommand, hy] at h; done)
+    | skip
+  rename_i c' r'
+  have hEq : c' = c ∧ r' = r := by
+    rcases rs with _ | ⟨r8, rs⟩
+    · simpa [runProtocol, recordReply, nextCommand, hy, eq_comm] using h
+    · cases r8 <;> cases rs <;> simpa [runProtocol, recordReply, nextCommand, hy, eq_comm] using h
+  obtain ⟨rfl, rfl⟩ := hEq
+  exact ⟨n, a, clk, r₀, y, rs, rfl, hy⟩
+
+section timed
+attribute [local simp] ExecutionState.performCommand recordReply nextCommand ExecutionState.appendEvent
+  ExecutionState.events ExecutionState.applyWorker runProtocol
+
+/-- A complete trial of the model whose start reading is taken at `σ₀`, whose input is disclosed `k₁`
+later, whose reply is delivered `k₂` after that and whose stop reading is taken `k₃` after that. -/
+private theorem timed_trial_reachable (T : Task) (n a clk clk' y : Bytes) (r₀ r₁ σ₀ k₁ k₂ k₃ : Nat)
+    (hy : isCompleteReply y = true) :
+    ∃ s, Reachable T s ∧
+      s.events = runProtocol T [] [.value n, .value a, .done, .reading clk r₀, .done, .reply y,
+        .reading clk' r₁, .done] ∧
+      (∀ id (c : ClockModel), c.Holds σ₀ r₀ (σ₀ + k₁ + k₂ + k₃) r₁ → ClockIntervalBounded id c s) ∧
+      s.disclosed = some (σ₀ + k₁, T.generateInput n) ∧ s.delivered = some (σ₀ + k₁ + k₂, y) := by
+  have h₁ := (Reachable.init (T := T) σ₀).step (.manager (.value n) (by simp) (by simp))
+  have h₂ := h₁.step (.manager (.value a) (by simp) (by simp))
+  have h₃ := h₂.step (.manager .done (by simp) (by simp))
+  have h₄ := h₃.step (.manager (.reading clk r₀) (by simp) (by simp))
+  have h₅ := ((h₄.step (.worker (.wait k₁))).step (.manager .done (by simp) (by simp))).step
+    (.worker (.writeReply y))
+  have h₆ := ((h₅.step (.worker (.wait k₂))).step (.manager (.reply y) (by simp) (by simp))).step
+    (.worker (.wait k₃))
+  have h₇ := h₆.step (.manager (.reading clk' r₁) (by simp [hy]) (by simp))
+  refine ⟨_, h₇.step (.manager .done (by simp [hy]) (by simp)), by simp [hy], ?_, by simp [hy], by simp [hy]⟩
+  intro id c hc t₀ r₀' t₁ r₁' hm₀ hm₁
+  simp [hy] at hm₀ hm₁
+  obtain ⟨rfl, -, rfl⟩ := hm₀
+  obtain ⟨rfl, -, rfl⟩ := hm₁
+  exact hc
+
+end timed
+
+/-- What the verifier reads back from the transcript line of a recorded answer. -/
+def reparse (r : PlatformReply) : PlatformReply :=
+  PlatformReply.parse ((ascii (formatReplyLine r)).splitOn 32)
+
+/-- The model state `s` charges the candidate the true time from the call of the disclosing send `d`
+to the return of the commitment receive `v` of the trace, and no byte of `d` reaches the worker
+before that call. -/
+def ChargesInterval (payload : String) (trace : List Performed) (s : ExecutionState) : Prop :=
+  ∃ w i f n c₀ d v c₁ rest, trace = [w, i, f, n, c₀, d, v, c₁] ++ rest ∧
+    d.request = .send (n.outcome.text ++ " " ++ payload ++ "\n") ∧ v.request = .receiveFrame ∧
+    d.call ≤ d.outcome.arrival ∧
+    (∃ x, s.disclosed = some (d.call, x)) ∧ s.delivered = some (v.ret, ascii v.outcome.text)
+
+/-- **Candidate-side faithfulness of one trial.** Take any execution of the trial whose clock reads
+meet K2, whose sends meet K3 and whose clock meets the interval model `c`, and let every recorded
+answer be read back from its transcript line as itself or as `broken`. Then the log the verifier
+replays from the transcript is the log of a reachable execution of the model whose clock readings
+satisfy `c`. If that log has a stop reading, the model execution discloses the input at the call of
+the disclosing send and receives the reply at the return of the commitment receive. -/
+theorem trial_faithful {plan : EvaluationPlan} {init : String} {index : Nat} {tc : TestCase}
+    {payload : String} {t₀ : Nat} {w' : World} {replies : List PlatformReply} {verdict : Verdict}
+    (h : Exec (trial tracePlatform plan init index tc payload) ⟨t₀, []⟩ (replies, verdict) w')
+    (hClock : ClockReadsInside w'.trace) (hSend : SendsNotEarly w'.trace)
+    (c : ClockModel) (hModel : ClockModelOn c w'.trace)
+    (hCodec : ∀ r ∈ replies, reparse r = r ∨ reparse r = .broken) (T : Task) :
+    ∃ s, Reachable T s ∧ s.events = runProtocol T [] (replies.map reparse) ∧
+      (∀ id, ClockIntervalBounded id c s) ∧
+      ((∃ clk r, Event.stopClock clk r ∈ s.events) → ChargesInterval payload w'.trace s) := by
+  by_cases hStop : ∃ clk r, Event.stopClock clk r ∈ runProtocol T [] (replies.map reparse)
+  · obtain ⟨clk, r, hStop⟩ := hStop
+    obtain ⟨n, a, clk₀, r₀, y, rest, hEq, -⟩ := stop_reading_inversion T hStop
+    have hShape := trial_shape h
+    generalize hTrace : w'.trace = trace at hShape
+    cases hShape with
+    | noReady => simp at hEq
+    | noDisclosure => simp at hEq
+    | noCommitment => simp at hEq
+    | badFrame => simp at hEq
+    | complete w i f n' c₀ d v c₁ rest' commitment reveal hReq hComplete hRest =>
+      simp only [List.map_cons, List.map_nil, List.cons.injEq] at hEq
+      obtain ⟨e1, e2, e3, e4, -, e6, e7, -⟩ := hEq
+      have g1 := (hCodec (.value (ascii tc.input)) (by simp)).resolve_right (by rw [e1]; simp)
+      have g2 := (hCodec (.value (ascii plan.candidateArtifact)) (by simp)).resolve_right (by rw [e2]; simp)
+      have g3 := (hCodec .done (by simp)).resolve_right (by rw [e3]; simp)
+      have g4 := (hCodec (.reading (ascii plan.candidateClock) c₀.outcome.reading) (by simp)).resolve_right
+        (by rw [e4]; simp)
+      have g6 := (hCodec (.reply (ascii v.outcome.text)) (by simp)).resolve_right (by rw [e6]; simp)
+      have g7 := (hCodec (.reading (ascii plan.candidateClock) c₁.outcome.reading) (by simp)).resolve_right
+        (by rw [e7]; simp)
+      simp only [List.map_cons, List.map_nil, g1, g2, g3, g4, g6, g7]
+      simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at hReq
+      obtain ⟨-, -, -, -, hc₀, hd, hv, hc₁⟩ := hReq
+      obtain ⟨hStart, hArrival, -, hAfter⟩ := trial_interval h hClock hSend
+        (show w'.trace = [w, i, f, n', c₀, d] ++ (v :: c₁ :: rest') from hTrace)
+      obtain ⟨-, hdv, -, hStopAfter⟩ := hAfter v (c₁ :: rest') rfl
+      obtain ⟨hvc, -⟩ := hStopAfter c₁ rest' rfl hc₁
+      rw [hTrace] at hModel
+      simp only [ClockModelOn, List.cons_append, List.nil_append, List.pairwise_cons] at hModel
+      have hHolds := hModel.2.2.2.2.1 c₁ (by simp) hc₀ hc₁
+      obtain ⟨s, hs, hEvents, hClk, hDisclosed, hDelivered⟩ := timed_trial_reachable T (ascii tc.input)
+        (ascii plan.candidateArtifact) (ascii plan.candidateClock) (ascii plan.candidateClock)
+        (ascii v.outcome.text) c₀.outcome.reading c₁.outcome.reading c₀.outcome.instant
+        (d.call - c₀.outcome.instant) (v.ret - d.call) (c₁.outcome.instant - v.ret) hComplete
+      have e₁ : c₀.outcome.instant + (d.call - c₀.outcome.instant) = d.call := by omega
+      have e₂ : d.call + (v.ret - d.call) = v.ret := by omega
+      have e₃ : v.ret + (c₁.outcome.instant - v.ret) = c₁.outcome.instant := by omega
+      rw [e₁] at hDisclosed hDelivered hClk
+      rw [e₂] at hDelivered hClk
+      rw [e₃] at hClk
+      exact ⟨s, hs, hEvents, fun id => hClk id c hHolds, fun _ =>
+        ⟨w, i, f, n', c₀, d, v, c₁, rest', rfl, hd, hv, hArrival, ⟨_, hDisclosed⟩, hDelivered⟩⟩
+  · obtain ⟨s, hs, hEvents⟩ := runProtocol_reachable T 0 (replies.map reparse)
+    have hNone : ¬∃ clk r, Event.stopClock clk r ∈ s.events := hEvents ▸ hStop
+    exact ⟨s, hs, hEvents, fun id t₀ r₀ t₁ r₁ _ hm => (hNone ⟨id, r₁, List.mem_map.2 ⟨_, hm, rfl⟩⟩).elim,
+      fun hSome => (hNone hSome).elim⟩
+
+private theorem pointwise_choose {β γ : Type} {R : β → γ → Prop} :
+    ∀ xs : List β, (∀ x ∈ xs, ∃ y, R x y) → ∃ ys, Pointwise R xs ys
+  | [], _ => ⟨[], .nil⟩
+  | x :: xs, h => by
+    obtain ⟨y, hy⟩ := h x (by simp)
+    obtain ⟨ys, hys⟩ := pointwise_choose xs fun x' hx' => h x' (by simp [hx'])
+    exact ⟨y :: ys, .cons hy hys⟩
+
+private theorem pointwise_map_eq {β γ δ : Type} {R : β → γ → Prop} {f : β → δ} {g : γ → δ}
+    {xs : List β} {ys : List γ} (h : Pointwise R xs ys) (hfg : ∀ x y, R x y → f x = g y) :
+    xs.map f = ys.map g := by
+  induction h with
+  | nil => rfl
+  | cons hr _ ih => simp [hfg _ _ hr, ih]
+
+private theorem pointwise_right {β γ : Type} {R : β → γ → Prop} {P : γ → Prop} {xs : List β}
+    {ys : List γ} (h : Pointwise R xs ys) (hP : ∀ x y, R x y → P y) : ∀ y ∈ ys, P y := by
+  induction h with
+  | nil => simp
+  | cons hr _ ih =>
+    intro y hy
+    rcases List.mem_cons.1 hy with rfl | hy
+    · exact hP _ _ hr
+    · exact ih y hy
+
+private theorem pointwise_imp {β γ : Type} {R R' : β → γ → Prop} {xs : List β} {ys : List γ}
+    (h : Pointwise R xs ys) (himp : ∀ x ∈ xs, ∀ y, R x y → R' x y) : Pointwise R' xs ys := by
+  induction h with
+  | nil => exact .nil
+  | cons hr _ ih => exact .cons (himp _ (by simp) _ hr) (ih fun x hx => himp x (by simp [hx]))
+
+private theorem pointwise_relabel {β γ δ : Type} {R : β → γ → Prop} {R' : δ → γ → Prop} {xs : List β}
+    {ys : List γ} (h : Pointwise R xs ys) (hall : ∀ x y z, R x y → R' z y) :
+    ∀ zs : List δ, zs.length = xs.length → Pointwise R' zs ys := by
+  induction h with
+  | nil =>
+    intro zs hl
+    cases zs with
+    | nil => exact .nil
+    | cons => simp at hl
+  | cons hr _ ih =>
+    intro zs hl
+    cases zs with
+    | nil => simp at hl
+    | cons z zs => exact .cons (hall _ _ z hr) (ih zs (by simpa using hl))
+
+private theorem caseSpecs_length (cs : List TestCase) (post : List (List ReferenceRun)) :
+    (caseSpecs cs post).length = cs.length := by
+  induction cs generalizing post with
+  | nil => rfl
+  | cons c cs ih => simp [caseSpecs, ih]
+
+/-- One trial of a run in the trace semantics: what the manager passes to the procedure, the instant at
+which it starts, what the procedure returns and the world it leaves. -/
+structure TrialRun where
+  init : String
+  index : Nat
+  testCase : TestCase
+  payload : String
+  start : Nat
+  replies : List PlatformReply
+  verdict : Verdict
+  world : World
+
+/-- **End to end: the trial the binary runs, on any platform that meets the contracts.** Let every
+trial of a run be an execution of the manager's trial procedure in the trace semantics, on a platform
+whose clock reads meet K2, whose sends meet K3 and whose clock meets the plan's interval model. Let
+the archive hold, per trial, the transcript lines of the answers the procedure returned, one trial per
+case, and let every such answer be read back from its line as itself or as `broken`. Let the
+reference side be faithful. Then there are executions of the model with which the payout is at most
+the earned reward. Whenever the payout is positive, each of them charges the candidate the true time
+from the call of the disclosing send to the return of the commitment receive of its trial. -/
+theorem trial_run_sound (p : EvaluationPlan) (a : RunArchive) (runs : List TrialRun)
+    (refs : List (List ReferenceExecution))
+    (hExec : ∀ run ∈ runs, Exec (trial tracePlatform p run.init run.index run.testCase run.payload)
+      ⟨run.start, []⟩ (run.replies, run.verdict) run.world)
+    (hK2 : ∀ run ∈ runs, ClockReadsInside run.world.trace)
+    (hK3 : ∀ run ∈ runs, SendsNotEarly run.world.trace)
+    (hA2 : ∀ run ∈ runs, ClockModelOn p.clock run.world.trace)
+    (hArchive : a.trialEvents = runs.map fun run => run.replies.map formatReplyLine)
+    (hCount : runs.length = p.cases.length)
+    (hCodec : ∀ run ∈ runs, ∀ r ∈ run.replies, reparse r = r ∨ reparse r = .broken)
+    (hRefs : Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+      (p.toManifest a.postReference).cases refs) :
+    ∃ states,
+      (0 < verifyRun p a →
+        Pointwise (fun run s => ChargesInterval run.payload run.world.trace s) runs states) ∧
+      verifyRun p a ≤
+        earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states := by
+  have hEach : ∀ run ∈ runs, ∃ s, Reachable (p.toTask a.verdicts) s ∧
+      s.events = runProtocol (p.toTask a.verdicts) [] (run.replies.map reparse) ∧
+      (∀ id, ClockIntervalBounded id p.clock s) ∧
+      ((∃ clk r, Event.stopClock clk r ∈ s.events) →
+        ChargesInterval run.payload run.world.trace s) :=
+    fun run hr => trial_faithful (hExec run hr) (hK2 run hr) (hK3 run hr) p.clock (hA2 run hr)
+      (hCodec run hr) _
+  obtain ⟨states, hStates⟩ := pointwise_choose runs hEach
+  have hMap := pointwise_map_eq
+    (f := fun run : TrialRun => runProtocol (p.toTask a.verdicts) [] (run.replies.map reparse))
+    (g := ExecutionState.events) hStates fun _ _ hP => hP.2.1.symm
+  have hLogs : (a.toBundle p).trialLogs = states.map ExecutionState.events := by
+    rw [← hMap]
+    show a.trialEvents.map _ = _
+    rw [hArchive, List.map_map]
+    refine List.map_congr_left fun run _ => ?_
+    show runProtocol _ [] ((run.replies.map formatReplyLine).map _) = _
+    rw [List.map_map]
+    rfl
+  have hBound : Pointwise (fun (tb : TrialBinding) s => ClockIntervalBounded tb.clockId p.clock s)
+      (p.toManifest a.postReference).trialBindings states :=
+    pointwise_relabel hStates (fun _ _ tb hP => hP.2.2.1 tb.clockId) _
+      (by simp [EvaluationManifest.trialBindings, EvaluationPlan.toManifest, caseSpecs_length, hCount])
+  refine ⟨states, fun hPos => ?_, verifyRun_sound p a states refs hRefs
+    ⟨hLogs, pointwise_right hStates fun _ _ hP => hP.1, hBound⟩⟩
+  refine pointwise_imp hStates fun run hr s hP => hP.2.2.2 ?_
+  rw [hP.2.1]
+  apply Classical.byContradiction
+  intro hNo
+  have hZero := missing_stop_reading_pays_zero p a ⟨run.replies.map formatReplyLine,
+    by rw [hArchive]; exact List.mem_map.2 ⟨run, hr, rfl⟩,
+    fun clk t hm => hNo ⟨clk, t, by rw [List.map_map] at hm; exact hm⟩⟩
+  omega
+
+/-! ## One platform and one honest worker
+
+`demoPlatform` has an exact clock and a worker that answers the ready frame, commits to a digest and
+reveals. The checks below run a trial on it when the file is built and fail the build if a hypothesis
+of the theorems above does not hold on its trace. They are evaluations, not kernel proofs. -/
+
+instance (trace : List Performed) : Decidable (ClockReadsInside trace) := by
+  unfold ClockReadsInside; infer_instance
+instance (trace : List Performed) : Decidable (SendsNotEarly trace) := by
+  unfold SendsNotEarly; infer_instance
+instance (c : ClockModel) (trace : List Performed) : Decidable (ClockModelOn c trace) := by
+  unfold ClockModelOn ClockModel.Holds; infer_instance
+
+def demoPlatform : Platform := fun trace request =>
+  let now := (trace.getLast?.map (·.ret)).getD 0
+  match request with
+  | .receiveFrame =>
+    if trace.length == 2 then { duration := 5, status := "frame", text := "ready\n" }
+    else { duration := 40, status := "frame", text := "".pushn 'a' 64 ++ "\n" }
+  | .drawNonce => { duration := 1, text := "".pushn 'b' 64 }
+  | .readClock => { duration := 2, reading := now + 1, instant := now + 1 }
+  | .send _ => { duration := 3, arrival := now + 1 }
+  | .receiveReveal => { duration := 7, status := "ok" }
+  | _ => { duration := 1 }
+
+def demoPlan : EvaluationPlan :=
+  { schema := "certified-timing/3", runId := "demo", consumer := "demo", candidateArtifact := "a1",
+    referenceVersion := "r1", candidateClock := "boot", referenceClock := "mono", managerDigest := "m",
+    verifierDigest := "v", clockRatePpm := 200, clockGranularityNs := 1000, rule := "speedup",
+    speedupNum := 10, speedupDen := 1, deadlineNs := 5010000, readyTimeoutMs := 1000,
+    replyTimeoutMs := 1000, revealTimeoutMs := 1000, maxRevealBytes := 1000, maxArtifactBytes := 1000,
+    settleMs := 0, referenceBudgetMs := 200, anchor := some 100, allowTimingOnly := false,
+    caseRandomness := "manager", checkTimeoutMs := 1000, vetoTimeoutMs := 1000, queryTimeoutMs := 1000,
+    childEnvironment := [], envelope := ⟨"0-3", "max", "max", "unreadable", "unreadable"⟩,
+    declared := ⟨"0-3", "", "", "", ""⟩, cases := [⟨"x1", "d1", []⟩] }
+
+def demoTrial : (List PlatformReply × Verdict) × World :=
+  (trial tracePlatform demoPlan "init" 0 ⟨"x1", "d1", []⟩ "payload").run demoPlatform ⟨0, []⟩
+
+#guard demoTrial.1.1.length == 8 && demoTrial.1.2.reveal == "ok"
+#guard ClockReadsInside demoTrial.2.trace ∧ SendsNotEarly demoTrial.2.trace ∧
+  ClockModelOn demoPlan.clock demoTrial.2.trace
+#guard demoTrial.1.1.all fun r => reparse r == r
+#guard sent demoTrial.2.trace == ["init\n", "".pushn 'b' 64 ++ " payload\n"]
+
 #print axioms Prog.exec_run
 #print axioms Exec.sequential
 #print axioms trial_shape
 #print axioms trial_interval
 #print axioms trial_sends
+#print axioms stop_reading_inversion
+#print axioms trial_faithful
+#print axioms trial_run_sound
 
 end CertifiedTiming.Refinement
