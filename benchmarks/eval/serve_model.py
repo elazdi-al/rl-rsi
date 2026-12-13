@@ -145,9 +145,13 @@ def up(checkpoint, gpu):
 
 def watch(ledger):
     while True:
-        rows = {name: json.loads(modal_cli("container", "list", "--app-id", app_id, "--json")) for name, app_id in serving().items()}
+        # A minute without an answer from Modal is a row that says so. The ledger died that way once and missed what a server did afterwards.
+        try:
+            row = {"containers": {name: json.loads(modal_cli("container", "list", "--app-id", app_id, "--json")) for name, app_id in serving().items()}}
+        except subprocess.CalledProcessError as e:
+            row = {"containers": {}, "error": f"modal exited with status {e.returncode}"}
         with open(ledger, "a") as f:
-            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "containers": rows}) + "\n")
+            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **row}) + "\n")
         time.sleep(60)
 
 
