@@ -765,12 +765,12 @@ structure CaseRecord where
 
 /-- The trial binding the verifier expects for the case. -/
 def CaseRecord.binding (p : EvaluationPlan) (w : CaseRecord) : TrialBinding :=
-  ⟨ascii w.case.nonce, ascii p.candidateArtifact, ascii p.candidateClock⟩
+  ⟨ascii w.case.input, ascii p.candidateArtifact, ascii p.candidateClock⟩
 
-/-- The platform replies of a trial in which nothing fails: nonce, artifact, ready signal, start
+/-- The platform replies of a trial in which nothing fails: case key, artifact, ready signal, start
 reading, disclosure, timed reply `y`, stop reading, seal. -/
 def compliantReplies (b : TrialBinding) (y : Bytes) (r₀ r₁ : Nat) : List PlatformReply :=
-  [.value b.nonce, .value b.candidateArtifact, .done, .reading b.clockId r₀, .done, .reply y,
+  [.value b.caseId, .value b.candidateArtifact, .done, .reading b.clockId r₀, .done, .reply y,
     .reading b.clockId r₁, .done]
 
 /-- The protocol state machine turns the replies of a trial in which nothing fails into the complete
@@ -782,13 +782,14 @@ theorem runProtocol_compliantReplies (T : Task) (b : TrialBinding) (y : Bytes) (
   simp [compliantReplies, runProtocol, nextCommand, recordReply, compliantEvents, hy]
 
 /-- The case went as in an honest execution. The checker accepted the commitment and the reference
-output. The recorded transcript parses to the replies of a trial in which nothing failed, with
+output, on the payload and the reference output the plan commits to. The recorded transcript parses to the replies of a trial in which nothing failed, with
 readings `start` and `stop` and the commitment as its timed reply. The commitment and the reference
 digest have at most 255 characters. The readings are ordered and obey the clock model on the stated
 true durations. Acceptance and the true durations are hypotheses here. The brief derives them from
 its conditions (H2) and (H4). -/
 structure CaseRecord.Honest (p : EvaluationPlan) (w : CaseRecord) : Prop where
   accepted : w.verdict.accept = true ∧ w.verdict.reveal = "ok" ∧ w.verdict.referenceAccept = true
+  reloaded : w.verdict.input = w.case.input ∧ w.verdict.reference = w.case.referenceDigest
   commitment : w.verdict.commitment.length ≤ 255
   referenceDigest : w.case.referenceDigest.length ≤ 255
   transcript : (w.transcript.map fun s => PlatformReply.parse ((ascii s).splitOn 32)) =
@@ -798,16 +799,16 @@ structure CaseRecord.Honest (p : EvaluationPlan) (w : CaseRecord) : Prop where
     p.clock.SpansAtLeast run.startReading run.endReading w.refTrue
 
 /-- The archive `a` records an honest execution of the plan `p` whose cases are `hs`, in plan order.
-It is admissible: tests passed, isolation ok, the plan matches and names a known rule, case inputs
-are distinct, the envelope is unchanged and every case has a post-pass run. The plan is well formed:
-schema, rate bound below 1, distinct nonces, at least one case. Every case is honest. Ordered
-readings, distinct case inputs and an accepted reference output go beyond the brief's conditions
-(H1) to (H4). The verifier needs them. -/
+It is admissible, which is every record check of `RunArchive.admissible`: tests passed, isolation
+ok, the plan matches and names a known rule, case inputs are distinct, every case has a post-pass
+run, the envelope held, every trial has a fresh nonce, every reloaded input matches the plan and the
+reference phase kept its window. The plan is well formed: schema, rate bound below 1, at least one
+case. Every case is honest. Ordered readings, distinct case inputs and an accepted reference output
+go beyond the brief's conditions (H1) to (H4). The verifier needs them. -/
 structure HonestArchive (p : EvaluationPlan) (a : RunArchive) (hs : List CaseRecord) : Prop where
   admissible : a.admissible p = true
-  schema : p.schema = "certified-timing/2"
+  schema : p.schema = "certified-timing/3"
   rate : p.clockRatePpm < ppm
-  nonces : (p.cases.map TestCase.nonce).Nodup
   cases : p.cases = hs.map (·.case)
   verdicts : a.verdicts = hs.map (·.verdict)
   postReference : a.postReference = hs.map (·.postRuns)
@@ -822,25 +823,6 @@ def CaseRecord.certified (p : EvaluationPlan) (w : CaseRecord) : CandidateResult
 /-- Distinct strings have distinct byte encodings. -/
 private theorem ascii_injective {s t : String} (h : ascii s = ascii t) : s = t :=
   String.toList_injective ((List.map_inj_right fun _ _ => Char.toNat_inj.1).1 h)
-
-/-- In a list with distinct keys, a lookup by the key of a member returns that member. -/
-private theorem find_of_nodup {γ : Type} (key : γ → Bytes) :
-    ∀ (l : List γ) (c : γ), (l.map key).Nodup → c ∈ l →
-      l.find? (fun c' => key c' == key c) = some c
-  | [], _, _, hc => by cases hc
-  | c₀ :: l, c, hnd, hc => by
-    rw [List.map_cons, List.nodup_cons] at hnd
-    by_cases hk : key c₀ = key c
-    · have : c = c₀ := by
-        rcases List.mem_cons.1 hc with rfl | hmem
-        · rfl
-        · exact absurd (hk ▸ List.mem_map.2 ⟨c, hmem, rfl⟩) hnd.1
-      simp [this]
-    · have hmem : c ∈ l := by
-        rcases List.mem_cons.1 hc with rfl | hmem
-        · exact absurd rfl hk
-        · exact hmem
-      simp [hk, find_of_nodup key l c hnd.2 hmem]
 
 /-- A record of the list appears in the zip of two of its projections. -/
 private theorem mem_zip_map {γ δ ε : Type} (f : γ → δ) (g : γ → ε) {l : List γ} {x : γ}
@@ -866,32 +848,26 @@ private theorem pointwise_map {γ δ : Type} {R : γ → δ → Prop} (f : γ �
   | x :: l, h => .cons (h x (List.mem_cons_self ..))
       (pointwise_map f l fun y hy => h y (List.mem_cons_of_mem _ hy))
 
-/-- What the archive's task says about an accepted case of the plan: its nonce generates its input,
-its commitment is correct for that input, and its reference digest is valid for it. -/
+/-- What the archive's task says about an accepted case of the plan: its commitment is correct for
+its input, and its reference digest is valid for it. -/
 private theorem task_facts {p : EvaluationPlan} {verdicts : List Verdict} {hs : List CaseRecord}
-    (hNonces : (p.cases.map fun c => ascii c.nonce).Nodup)
     (hCases : p.cases = hs.map (·.case)) (hVerdicts : verdicts = hs.map (·.verdict))
     {w : CaseRecord} (hw : w ∈ hs)
     (hAccepted : w.verdict.accept = true ∧ w.verdict.reveal = "ok" ∧
-      w.verdict.referenceAccept = true) :
-    (p.toTask verdicts).generateInput (ascii w.case.nonce) = ascii w.case.input ∧
+      w.verdict.referenceAccept = true)
+    (hReloaded : w.verdict.input = w.case.input ∧ w.verdict.reference = w.case.referenceDigest) :
     (p.toTask verdicts).isCorrect (ascii w.case.input) (replyFrame w.verdict.commitment) = true ∧
     (p.toTask verdicts).referenceValid (ascii w.case.input)
       (replyFrame w.case.referenceDigest) = true := by
-  have hmem : w.case ∈ p.cases := hCases ▸ List.mem_map.2 ⟨w, hw, rfl⟩
   have hzip : (w.case, w.verdict) ∈ p.cases.zip verdicts := by
     rw [hCases, hVerdicts]; exact mem_zip_map _ _ hw
-  refine ⟨?_, ?_, ?_⟩
-  · simp only [EvaluationPlan.toTask]
-    rw [find_of_nodup (fun c => ascii c.nonce) p.cases w.case hNonces hmem]
-    rfl
-  · exact List.any_eq_true.2 ⟨_, hzip, by simp [hAccepted.1, hAccepted.2.1]⟩
-  · exact List.any_eq_true.2 ⟨_, hzip, by simp [hAccepted.2.2]⟩
+  exact ⟨List.any_eq_true.2 ⟨_, hzip, by simp [hAccepted.1, hAccepted.2.1, hReloaded.1, hReloaded.2]⟩,
+    List.any_eq_true.2 ⟨_, hzip, by simp [hAccepted.2.2]⟩⟩
 
 /-- The manifest cases of a plan and post-pass given record by record. -/
 private theorem caseSpecs_map (ws : List CaseRecord) :
     caseSpecs (ws.map (·.case)) (ws.map (·.postRuns)) = ws.map fun w =>
-      ⟨ascii w.case.nonce,
+      ⟨ascii w.case.input,
         .measured (w.case.referenceRuns ++ w.postRuns) (replyFrame w.case.referenceDigest)⟩ := by
   induction ws with
   | nil => rfl
@@ -902,12 +878,12 @@ true reference duration. -/
 private theorem reference_bounds (T : Task) (clock : ClockModel) :
     ∀ (ws : List CaseRecord),
       (∀ w ∈ ws, isCompleteReply (replyFrame w.case.referenceDigest) = true ∧
-        T.referenceValid (T.generateInput (ascii w.case.nonce))
+        T.referenceValid (T.generateInput (ascii w.case.input))
           (replyFrame w.case.referenceDigest) = true ∧
         w.case.referenceRuns ++ w.postRuns ≠ [] ∧
         ∀ run ∈ w.case.referenceRuns ++ w.postRuns,
           clock.SpansAtLeast run.startReading run.endReading w.refTrue) →
-      ∃ bounds, (ws.map fun w => (⟨ascii w.case.nonce, .measured
+      ∃ bounds, (ws.map fun w => (⟨ascii w.case.input, .measured
           (w.case.referenceRuns ++ w.postRuns)
           (replyFrame w.case.referenceDigest)⟩ : CaseSpec)).mapM
             (CaseSpec.referenceLowerBound T clock) = some bounds ∧
@@ -940,18 +916,15 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     ∃ refBounds, Pointwise (fun w L => p.clock.honestLower w.refTrue ≤ L) hs refBounds ∧
       verifyRun p a = p.score refBounds (hs.map (·.certified p)) ∧
       certifiedSpeedupMilli p a = speedupMilli refBounds (hs.map (·.certified p)) := by
-  have hAdm := h.admissible
-  simp only [RunArchive.admissible, Bool.and_eq_true, decide_eq_true_eq] at hAdm
-  obtain ⟨⟨-, -, hPlan, -, -, -, hPostNonempty⟩, -⟩ := hAdm
-  have hNonces : (p.cases.map fun c => ascii c.nonce).Nodup := by
-    have : ((p.cases.map TestCase.nonce).map ascii).Nodup :=
-      List.Pairwise.map ascii (fun _ _ hne heq => hne (ascii_injective heq)) h.nonces
+  obtain ⟨hPlan, hInputs, hPostNonempty⟩ := RunArchive.admissible_core h.admissible
+  have hKeys : (p.cases.map fun c => ascii c.input).Nodup := by
+    have : ((p.cases.map TestCase.input).map ascii).Nodup :=
+      List.Pairwise.map ascii (fun _ _ hne heq => hne (ascii_injective heq)) hInputs
     rwa [List.map_map] at this
   have hFacts := fun w hw =>
-    task_facts hNonces h.cases h.verdicts hw (h.honest w hw).accepted
+    task_facts h.cases h.verdicts hw (h.honest w hw).accepted (h.honest w hw).reloaded
   obtain ⟨refBounds, hRef, hLe⟩ := reference_bounds (p.toTask a.verdicts) p.clock hs fun w hw =>
-    ⟨isCompleteReply_replyFrame (h.honest w hw).referenceDigest,
-      by rw [(hFacts w hw).1]; exact (hFacts w hw).2.2,
+    ⟨isCompleteReply_replyFrame (h.honest w hw).referenceDigest, (hFacts w hw).2,
       fun hEmpty => hPostNonempty (by
         rw [h.postReference]
         exact List.mem_map.2 ⟨w, hw, (List.append_eq_nil_iff.1 hEmpty).2⟩),
@@ -963,10 +936,11 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     have hFrame := isCompleteReply_replyFrame (h.honest w hw).commitment
     have hRate : p.clock.ratePpm < ppm := h.rate
     rw [(h.honest w hw).transcript, runProtocol_compliantReplies _ _ _ _ _ hFrame]
+    have hInput : (p.toTask a.verdicts).generateInput (ascii w.case.input) = ascii w.case.input := rfl
     simp [checkTrial, compliantEvents, CaseRecord.binding, CaseRecord.certified, hOrdered, hFrame,
-      hRate, (hFacts w hw).1, (hFacts w hw).2.1]
+      hRate, hInput, (hFacts w hw).1]
   have hSpecs : (p.toManifest a.postReference).cases = hs.map fun w =>
-      (⟨ascii w.case.nonce, .measured (w.case.referenceRuns ++ w.postRuns)
+      (⟨ascii w.case.input, .measured (w.case.referenceRuns ++ w.postRuns)
         (replyFrame w.case.referenceDigest)⟩ : CaseSpec) := by
     simp only [EvaluationPlan.toManifest, h.cases, h.postReference, caseSpecs_map]
   have hEval : ∀ score : ScoringRule Nat,
@@ -998,9 +972,9 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
         runProtocol (p.toTask a.verdicts) []
           (w.transcript.map fun s => PlatformReply.parse ((ascii s).splitOn 32)) := by
       simp only [RunArchive.toBundle, h.trialEvents, List.map_map]; rfl
-    have hNodup : ((hs.map (·.binding p)).map (·.nonce)).Nodup := by
-      rw [h.cases, List.map_map] at hNonces
-      simpa [List.map_map, CaseRecord.binding, Function.comp_def] using hNonces
+    have hNodup : ((hs.map (·.binding p)).map (·.caseId)).Nodup := by
+      rw [h.cases, List.map_map] at hKeys
+      simpa [List.map_map, CaseRecord.binding, Function.comp_def] using hKeys
     have hCand : checkAllTrials (p.toEvaluator a.verdicts).task
         (p.toManifest a.postReference).policy (p.toManifest a.postReference).trialBindings
         (a.toBundle p).trialLogs = some (hs.map (·.certified p)) := by
@@ -1123,7 +1097,7 @@ example : speedupRule 10 1 [demoClock.lowerBound 50000300, demoClock.lowerBound 
 agrees. -/
 
 private def demoPlan (rule : String) : EvaluationPlan where
-  schema := "certified-timing/2"
+  schema := "certified-timing/3"
   runId := "demo"
   consumer := "demo"
   candidateArtifact := "a1"
@@ -1142,23 +1116,40 @@ private def demoPlan (rule : String) : EvaluationPlan where
   replyTimeoutMs := 1000
   revealTimeoutMs := 1000
   maxRevealBytes := 1000
+  maxArtifactBytes := 1000
+  settleMs := 0
+  referenceBudgetMs := 200
+  caseRandomness := "manager"
+  checkTimeoutMs := 1000
+  vetoTimeoutMs := 1000
+  queryTimeoutMs := 1000
   envelope := ⟨"0-3", "max", "max", "unreadable", "unreadable"⟩
-  cases := [⟨"n1", "x1", "d1", [⟨0, 50000000⟩, ⟨0, 50001000⟩]⟩,
-    ⟨"n2", "x2", "d2", [⟨0, 80000000⟩, ⟨0, 80000500⟩]⟩]
+  cases := [⟨"x1", "d1", [⟨0, 50000000⟩, ⟨0, 50001000⟩]⟩,
+    ⟨"x2", "d2", [⟨0, 80000000⟩, ⟨0, 80000500⟩]⟩]
+
+private def demoNonce (last : Char) : String :=
+  String.ofList (List.replicate 63 '0' ++ [last])
 
 private def demoRecords : List CaseRecord :=
-  [⟨⟨"n1", "x1", "d1", [⟨0, 50000000⟩, ⟨0, 50001000⟩]⟩, ⟨"c1", "ok", true, true⟩, [⟨0, 50000300⟩],
-      ["value 6e31", "value 6131", "done", "reading boot 1000", "done", "reply 63310a",
+  [⟨⟨"x1", "d1", [⟨0, 50000000⟩, ⟨0, 50001000⟩]⟩, ⟨demoNonce '1', "c1", "ok", true, true, "x1", "d1"⟩,
+      [⟨0, 50000300⟩],
+      ["value 7831", "value 6131", "done", "reading boot 1000", "done", "reply 63310a",
         "reading boot 4001000", "done"], 1000, 4001000, 50000000, 4000000⟩,
-    ⟨⟨"n2", "x2", "d2", [⟨0, 80000000⟩, ⟨0, 80000500⟩]⟩, ⟨"c2", "ok", true, true⟩, [⟨0, 80000100⟩],
-      ["value 6e32", "value 6131", "done", "reading boot 2000", "done", "reply 63320a",
+    ⟨⟨"x2", "d2", [⟨0, 80000000⟩, ⟨0, 80000500⟩]⟩, ⟨demoNonce '2', "c2", "ok", true, true, "x2", "d2"⟩,
+      [⟨0, 80000100⟩],
+      ["value 7832", "value 6131", "done", "reading boot 2000", "done", "reply 63320a",
         "reading boot 5002000", "done"], 2000, 5002000, 80000000, 5000000⟩]
 
 private def demoArchive (rule : String) : RunArchive where
   plan := demoPlan rule
   isolation := "ok"
+  referencePhase := ⟨100, 170000000, 200000100⟩
   trialEvents := demoRecords.map (·.transcript)
   postReference := demoRecords.map (·.postRuns)
+  postInputs := ["x1", "x2"]
+  postManagerDigest := "m"
+  checkManagerDigest := "m"
+  checkArtifact := "a1"
   environment := List.replicate 3 (demoPlan rule).envelope
   verdicts := demoRecords.map (·.verdict)
   vetoTestsPassed := true
@@ -1174,7 +1165,6 @@ private theorem demo_honest (rule : String) (hRule : rule = "speedup" ∨ rule =
     admissible := by decide +kernel
     schema := rfl
     rate := by decide
-    nonces := by decide +kernel
     cases := rfl
     verdicts := rfl
     postReference := rfl
@@ -1184,6 +1174,7 @@ private theorem demo_honest (rule : String) (hRule : rule = "speedup" ∨ rule =
       simp only [demoRecords, List.mem_cons, List.not_mem_nil, or_false] at hw
       rcases hw with rfl | rfl <;> exact {
         accepted := by decide
+        reloaded := by decide
         commitment := by decide +kernel
         referenceDigest := by decide +kernel
         transcript := by decide +kernel

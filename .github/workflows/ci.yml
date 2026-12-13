@@ -19,7 +19,9 @@ jobs:
           lake build 2>&1 | tee "$RUNNER_TEMP/proofs.log"
           for theorem in verifier_sound unisolated_pays_zero deadline_archive_sound post_pass_only_lowers \
               changed_environment_pays_zero certifiedSpeedupMilli_sound reused_nonce_pays_zero \
-              reload_mismatch_pays_zero open_reference_window_pays_zero veto_only_lowers unset_veto_pays_zero; do
+              reload_mismatch_pays_zero open_reference_window_pays_zero veto_only_lowers unset_veto_pays_zero \
+              blind_answers_count worker_blind_count prepared_answers_count honest_archive_tight \
+              honest_speedup_archive_paid honest_deadline_archive_paid; do
             grep "\.$theorem'.*axioms" "$RUNNER_TEMP/proofs.log"
           done
           ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"

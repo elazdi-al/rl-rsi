@@ -170,7 +170,7 @@ def replyFrame (hex : String) : Bytes := ascii (hex ++ "\n")
 
 /-- A SHA-256 digest or a 256-bit nonce in the form every record uses: 64 lowercase hex digits. -/
 def isDigest (s : String) : Bool :=
-  s.length == 64 && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+  s.length == 64 && s.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
 
 /-- The task the archive certifies. A case is identified by the digest of its payload, which is also
 what the transcript records as disclosed. A candidate reply is correct for a case iff the checker
@@ -267,6 +267,14 @@ def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
     (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
     a.postReference.length = p.cases.length ∧ [] ∉ a.postReference) && a.environmentStable p &&
     a.noncesFresh && a.reloadsMatch p && a.referenceWindowHeld p
+
+/-- What every admissible archive gives the evaluation: the expected plan, distinct case inputs and a
+post-pass run for every case. -/
+theorem RunArchive.admissible_core {a : RunArchive} {p : EvaluationPlan} (h : a.admissible p = true) :
+    a.plan = p ∧ (p.cases.map TestCase.input).Nodup ∧ [] ∉ a.postReference := by
+  simp only [RunArchive.admissible, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨-, -, hPlan, -, hInputs, -, hPost⟩, -⟩, -⟩, -⟩, -⟩ := h
+  exact ⟨hPlan, hInputs, hPost⟩
 
 /-- Decides the final reward (`0` or `1`): the plan's certified rule, vetoed unless the archive is
 `admissible`. -/

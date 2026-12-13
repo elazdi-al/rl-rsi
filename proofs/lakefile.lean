@@ -15,6 +15,7 @@ extern_lib libleanplatform pkg := do
   let name := nameToStaticLib "leanplatform"
   buildStaticLib (pkg.staticLibDir / name) #[ffiO]
 
+@[default_target]
 lean_lib «CertifiedTiming» where
   globs := #[.one `CertifiedTiming, .submodules `CertifiedTiming]
 

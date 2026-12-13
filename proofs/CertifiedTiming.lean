@@ -5,3 +5,4 @@ import CertifiedTiming.Verifier
 import CertifiedTiming.Example
 import CertifiedTiming.Platform
 import CertifiedTiming.Runner
+import CertifiedTiming.Bounds
