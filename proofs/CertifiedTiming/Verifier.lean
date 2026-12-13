@@ -72,11 +72,15 @@ def EnvReading.meets (declared reading : EnvReading) : Bool :=
   (every case within `deadlineNs`).
 * The three timeouts and `maxRevealBytes` bound the worker's ready signal, timed reply and reveal.
 * `candidateArtifact` is the SHA-256 over every entry of the artifact directory, at most
-  `maxArtifactBytes` of regular files. The manager waits `settleMs` between hashing it and the
-  reference phase.
-* `referenceBudgetMs` is fixed before the cases are drawn. The reference phase must end within it and
-  the manager starts no worker before it has fully elapsed, so the duration of the phase carries no
-  information about the cases.
+  `maxArtifactBytes` of regular files.
+* `anchor` is the candidate-clock reading that anchors the schedule, taken once that digest is
+  stored. With `W = settleMs` and `B = referenceBudgetMs`, both fixed before the cases are drawn, the
+  cases are drawn at `anchor + W`, the reference record must be complete by `anchor + W + B`, and no
+  worker starts before `anchor + 2W + B`. The instant the trials start therefore carries no
+  information about the cases. The field is absent in the plan of a run refused before that reading.
+* `allowTimingOnly` is the operator's explicit permission to issue a timing-only certificate: one
+  for a run whose processes did not have the restricted file-system view. Without it such a run pays
+  0.
 * `caseRandomness` is `"manager"` when the driver drew the seed of the case generator after the
   artifact digest was recorded, and `"spec"` when the generator takes no seed.
 * `checkTimeoutMs`, `vetoTimeoutMs` and `queryTimeoutMs` bound the checker, the veto tests and one
@@ -110,6 +114,8 @@ structure EvaluationPlan where
   maxArtifactBytes : Nat
   settleMs : Nat
   referenceBudgetMs : Nat
+  anchor : Option Nat
+  allowTimingOnly : Bool
   caseRandomness : String
   checkTimeoutMs : Nat
   vetoTimeoutMs : Nat
@@ -140,12 +146,11 @@ structure Verdict where
   reference : String
   deriving FromJson, ToJson
 
-/-- The manager's readings of the candidate clock around the reference phase: at its start, once the
-reference record is complete, and when it releases the first trial. -/
+/-- The manager's readings of the candidate clock around the reference phase: once the reference
+record is complete, and when it releases the first trial. A reading that was never taken is absent. -/
 structure ReferencePhase where
-  start : Nat
-  done : Nat
-  release : Nat
+  done : Option Nat := none
+  release : Option Nat := none
   deriving FromJson, ToJson
 
 /-- Recorded evaluation archive written to `run-archive.json`. `isolation` is `"ok"` iff the
@@ -271,23 +276,35 @@ def RunArchive.reloadsMatch (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.postManagerDigest = p.managerDigest ∧ a.checkManagerDigest = p.managerDigest ∧
     a.checkArtifact = p.candidateArtifact ∧ a.postInputs = p.cases.map TestCase.input)
 
-/-- The reference phase kept its plan-fixed window: its record was complete within the budget, and
-the first trial was released only once the budget had fully elapsed. -/
+/-- The reference phase kept the schedule the plan fixes from its anchor: the reference record was
+complete by `anchor + W + B`, and the first trial was released at `anchor + 2W + B` or later. A
+missing reading breaks the schedule. -/
 def RunArchive.referenceWindowHeld (a : RunArchive) (p : EvaluationPlan) : Bool :=
-  let deadline := a.referencePhase.start + p.referenceBudgetMs * 1000000
-  decide (a.referencePhase.done ≤ deadline ∧ deadline ≤ a.referencePhase.release)
+  match p.anchor, a.referencePhase.done, a.referencePhase.release with
+  | some anchor, some done, some release =>
+    decide (done ≤ anchor + (p.settleMs + p.referenceBudgetMs) * 1000000 ∧
+      anchor + (2 * p.settleMs + p.referenceBudgetMs) * 1000000 ≤ release)
+  | _, _, _ => false
+
+/-- The level of the certificate an archive is (decision D9): full iff every process that ran task
+code had the restricted file-system view, and timing-only otherwise. A timing-only certificate
+carries no guessing guarantee. -/
+def RunArchive.certificateLevel (a : RunArchive) : String :=
+  if a.filesystemView = "restricted" then "full" else "timing only"
 
 /-- Conditions that can only withhold the timing reward: the correctness test suite passed, the
 platform isolated the worker, the archive carries exactly the expected plan, the plan names a known
 rule, case inputs are distinct, every case has a reference run timed after the trials and at least
-two timed before them, the clock granularity is at least one tick, the resource envelope did not
-change and met its declaration, every trial has a fresh nonce, every reloaded input matches the
-plan, and the reference phase kept its window. -/
+two timed before them, the clock granularity is at least one tick, the file-system view was
+restricted unless the plan allows a timing-only certificate, the resource envelope did not change
+and met its declaration, every trial has a fresh nonce, every reloaded input matches the plan, and
+the reference phase kept its schedule. -/
 def RunArchive.admissible (a : RunArchive) (p : EvaluationPlan) : Bool :=
   decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
     (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
     a.postReference.length = p.cases.length ∧ [] ∉ a.postReference ∧
-    (∀ c ∈ p.cases, 2 ≤ c.referenceRuns.length) ∧ 1 ≤ p.clockGranularityNs) &&
+    (∀ c ∈ p.cases, 2 ≤ c.referenceRuns.length) ∧ 1 ≤ p.clockGranularityNs ∧
+    (p.allowTimingOnly = true ∨ a.filesystemView = "restricted")) &&
     a.environmentStable p && a.noncesFresh && a.reloadsMatch p && a.referenceWindowHeld p
 
 /-- What every admissible archive gives the evaluation: the expected plan, distinct case inputs, a
@@ -326,7 +343,8 @@ theorem verifyRun_uses_veto (p : EvaluationPlan) (a : RunArchive) :
         (decide (a.vetoTestsPassed ∧ a.isolation = "ok" ∧ a.plan = p ∧
           (p.rule = "speedup" ∨ p.rule = "deadline") ∧ (p.cases.map TestCase.input).Nodup ∧
           a.postReference.length = p.cases.length ∧ [] ∉ a.postReference ∧
-          (∀ c ∈ p.cases, 2 ≤ c.referenceRuns.length) ∧ 1 ≤ p.clockGranularityNs) &&
+          (∀ c ∈ p.cases, 2 ≤ c.referenceRuns.length) ∧ 1 ≤ p.clockGranularityNs ∧
+          (p.allowTimingOnly = true ∨ a.filesystemView = "restricted")) &&
           a.environmentStable p && a.noncesFresh && a.reloadsMatch p &&
           a.referenceWindowHeld p) := rfl
 
@@ -377,8 +395,26 @@ theorem reload_mismatch_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (h : a.reloadsMatch p = false) : verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
 
-/-- **Fixed end of the reference phase (M2):** an archive whose reference record was completed after
-the budget, or whose first trial was released before the budget had elapsed, pays 0. -/
+/-- The schedule check holds exactly when the three readings exist and keep the plan's instants. -/
+theorem referenceWindowHeld_iff (p : EvaluationPlan) (a : RunArchive) :
+    a.referenceWindowHeld p = true ↔ ∃ anchor done release,
+      p.anchor = some anchor ∧ a.referencePhase.done = some done ∧
+      a.referencePhase.release = some release ∧
+      done ≤ anchor + (p.settleMs + p.referenceBudgetMs) * 1000000 ∧
+      anchor + (2 * p.settleMs + p.referenceBudgetMs) * 1000000 ≤ release := by
+  unfold RunArchive.referenceWindowHeld
+  split
+  · rename_i anchor done release hAnchor hDone hRelease
+    simp [hAnchor, hDone, hRelease]
+  · rename_i hMissing
+    constructor
+    · intro h; cases h
+    · rintro ⟨anchor, done, release, hAnchor, hDone, hRelease, -⟩
+      exact absurd hRelease (hMissing anchor done release hAnchor hDone)
+
+/-- **Fixed schedule of the reference phase (M2):** an archive whose reference record was completed
+after `anchor + W + B`, whose first trial was released before `anchor + 2W + B`, or which lacks one
+of the three readings, pays 0. -/
 theorem open_reference_window_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (h : a.referenceWindowHeld p = false) : verifyRun p a = 0 := by
   simp [verifyRun, withVeto, RunArchive.admissible, h]
@@ -393,11 +429,26 @@ theorem weak_parameters_pay_zero (p : EvaluationPlan) (a : RunArchive)
     | false => rfl
     | true =>
       simp only [RunArchive.admissible, Bool.and_eq_true, decide_eq_true_eq] at hAdm
-      obtain ⟨⟨⟨⟨⟨-, -, -, -, -, -, -, hRuns, hGranularity⟩, -⟩, -⟩, -⟩, -⟩ := hAdm
+      obtain ⟨⟨⟨⟨⟨-, -, -, -, -, -, -, hRuns, hGranularity, -⟩, -⟩, -⟩, -⟩, -⟩ := hAdm
       rcases h with ⟨c, hc, hFew⟩ | hZero
       · exact absurd (hRuns c hc) (by omega)
       · omega
   simp [verifyRun, withVeto, hAdmissible]
+
+/-- **Strict certificate level (D9):** unless the plan allows a timing-only certificate, an archive
+of a run whose file-system view was not restricted pays 0. -/
+theorem unrestricted_view_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (hStrict : p.allowTimingOnly = false) (hView : a.filesystemView ≠ "restricted") :
+    verifyRun p a = 0 := by
+  simp [verifyRun, withVeto, RunArchive.admissible, hStrict, hView]
+
+/-- A paid archive of a plan that does not allow timing-only certificates is a full certificate. -/
+theorem paid_strict_archive_is_full (p : EvaluationPlan) (a : RunArchive)
+    (hStrict : p.allowTimingOnly = false) (hPaid : verifyRun p a ≠ 0) :
+    a.certificateLevel = "full" := by
+  have hView : a.filesystemView = "restricted" :=
+    Decidable.byContradiction fun h => hPaid (unrestricted_view_pays_zero p a hStrict h)
+  simp [RunArchive.certificateLevel, hView]
 
 /-- **The veto can only lower the payout (M5).** The veto tests run after the timing payout is fixed
 and enter the verdict through one bit, so no archive pays more than its timing payout. -/
@@ -423,6 +474,17 @@ theorem failed_timing_pays_zero (p : EvaluationPlan) (a : RunArchive)
     (hFailed : payout 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) (a.toBundle p) = 0) :
     verifyRun p a = 0 := by
   simp [verifyRun_uses_veto, withVeto, hFailed]
+
+/-- **Unbounded candidate time (`U_i = ∞`):** an archive with a trial whose transcript yields no
+stop reading pays 0 under either rule, whatever the other trials did. -/
+theorem missing_stop_reading_pays_zero (p : EvaluationPlan) (a : RunArchive)
+    (h : ∃ lines ∈ a.trialEvents, ∀ clk t, Event.stopClock clk t ∉
+      runProtocol (p.toTask a.verdicts) []
+        (lines.map fun s => PlatformReply.parse ((ascii s).splitOn 32))) :
+    verifyRun p a = 0 := by
+  obtain ⟨lines, hLines, hNone⟩ := h
+  exact failed_timing_pays_zero p a
+    (missing_stop_reading_pays_floor 0 ⟨_, List.mem_map.2 ⟨lines, hLines, rfl⟩, hNone⟩)
 
 private theorem caseSpecs_extends (cs : List TestCase) (post : List (List ReferenceRun)) :
     Pointwise CaseSpec.Extends (caseSpecs cs []) (caseSpecs cs post) := by
@@ -544,6 +606,10 @@ theorem verifier_sound (p : EvaluationPlan) (archiveJson : String)
 #print axioms reload_mismatch_pays_zero
 #print axioms open_reference_window_pays_zero
 #print axioms weak_parameters_pay_zero
+#print axioms referenceWindowHeld_iff
+#print axioms unrestricted_view_pays_zero
+#print axioms paid_strict_archive_is_full
+#print axioms missing_stop_reading_pays_zero
 #print axioms veto_only_lowers
 #print axioms veto_bit_leaves_timing_payout
 #print axioms unset_veto_pays_zero

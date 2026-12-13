@@ -33,10 +33,12 @@ a fresh private directory that is removed when the process ends. Where the kerne
 and worker reads nothing under /proc but its own entry and nothing under /sys, and writes only under /tmp and
 /dev.
 
-The reference phase has a fixed length, REFERENCE_BUDGET_MS: it must finish within it and no candidate starts
-before it has elapsed, so its duration tells the candidate nothing about the cases. Without the field the prepare
-stage calibrates it: twice the time to load the reference, draw cases and run them REFERENCE_REPEATS times,
-plus one second, measured on cases it draws for this purpose and discards.
+The schedule is fixed before the cases are drawn. With the artifact digest stored the manager reads its clock,
+the anchor. It starts the reference stage at anchor + SETTLE_MS, the stage must be recorded within
+REFERENCE_BUDGET_MS of that instant, and no candidate starts before anchor + 2 * SETTLE_MS + REFERENCE_BUDGET_MS,
+so the instant the trials start tells the candidate nothing about the cases. Without REFERENCE_BUDGET_MS the
+prepare stage calibrates it: twice the time to load the reference, draw cases and run them REFERENCE_REPEATS
+times, plus one second, measured on cases it draws for this purpose and discards.
 
 Every mode but `--worker` is a trusted stage. It runs in the worker's sandbox under a second unprivileged
 account, so it needs no more than read access to the reference and to the artifact. It reads frames from the

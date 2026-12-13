@@ -10,21 +10,24 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
 0. **Preconditions.** Lock the log directory, delete the files of any earlier run and decide whether
    the platform isolates the worker and whether the file-system view can be put in force. Without
    isolation the manager stops before it runs anything, unless `--allow-unisolated` asks for a
-   development run, whose archive pays 0.
+   development run, whose archive pays 0. Without the view it stops as well, unless
+   `--allow-timing-only` permits a timing-only certificate, which the plan and the report then name.
 1. **Plan.** The trusted driver's `--prepare` stage hashes the whole artifact directory, reads the
-   spec's parameters and fixes the reference-phase budget, from the spec or from a calibration pass
-   over freshly drawn cases that it discards. The manager adds its own fields (clocks, clock model,
-   envelope). An empty or oversize artifact is refused with payout 0. The stage also lists what it
-   loaded, and the manager checks that the sandbox account can replace none of it, nor the log
-   directory: if it can, isolation is absent. The manager then waits the plan's settle period.
+   spec's parameters and fixes the reference-phase budget `B`, from the spec or from a calibration
+   pass over freshly drawn cases that it discards. The manager adds its own fields (clocks, clock
+   model, envelope). An empty or oversize artifact is refused with payout 0. The stage also lists
+   what it loaded, and the manager checks that the sandbox account can replace none of it, nor the
+   log directory: if it can, isolation is absent. With the digest stored, the manager reads the
+   envelope and then the candidate clock. That reading is the anchor of the schedule, and the
+   manager waits until `anchor + W`, the settle period.
 2. **Reference phase.** The `--reference` stage draws the cases, with a seed the driver draws now
    when the spec's generator takes one, and times the reference before any candidate code is
    imported. It hands the case payloads and reference outputs to the manager, which keeps the
    payloads in memory, stores both in the root-only log directory and completes the plan with the
-   reference record. The phase must be complete within the budget, or the run is refused with payout
-   0, and the manager waits until the budget has fully elapsed before it starts the first worker.
-   After the candidate phase the reference is timed once more per case. The certified reference
-   bound is the minimum over all runs.
+   reference record. If the candidate clock then reads more than `anchor + W + B`, the run is
+   refused with payout 0. Otherwise the manager waits until `anchor + 2W + B` before it starts the
+   first worker. After the candidate phase the reference is timed once more per case. The certified
+   reference bound is the minimum over all runs.
 3. **Candidate phase.** One fresh sandboxed worker per case, stepped by the proved `nextCommand` /
    `runProtocol` state machine. The manager draws a 256-bit nonce per trial. Nonce and case are
    disclosed strictly after the start reading, the reply inside the clock is the SHA-256 commitment
@@ -151,10 +154,6 @@ private def readGpu (logsDir : String) (env : Array String) (timeoutMs : Nat) : 
 readable without extra privilege where the platform exposes it. The GPU query writes to the log
 directory and is bounded by `queryTimeoutMs`. Only its stdout is read. -/
 def readEnvironment (logsDir : String) (env : Array String) (queryTimeoutMs : Nat) : IO EnvReading := do
-  let status := (← readWords "/proc/self/status").getD []
-  let cpuSet := match status.dropWhile (· ≠ "Cpus_allowed_list:") with
-    | _ :: cpus :: _ => cpus
-    | _ => "unreadable"
   -- cgroup v2 at this process's own cgroup, then at the mount root, then cgroup v1.
   let own := ((← readWords "/proc/self/cgroup").getD []).findSome? fun line =>
     match line.splitOn "::" with
@@ -163,7 +162,7 @@ def readEnvironment (logsDir : String) (env : Array String) (queryTimeoutMs : Na
   let v2 (file : String) := (own.toList.map fun path => [s!"/sys/fs/cgroup{path}/{file}"]) ++
     [[s!"/sys/fs/cgroup/{file}"]]
   return {
-    cpuSet
+    cpuSet := ← cpuSet
     cgroupCpuMax := ← firstReadable (v2 "cpu.max" ++
       [["/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"]])
     cgroupMemoryMax := ← firstReadable (v2 "memory.max" ++
@@ -190,6 +189,7 @@ structure RunConfig where
   ratePpm : Nat := 1000
   granularityFloorNs : Nat := 1000
   allowUnisolated : Bool := false
+  allowTimingOnly : Bool := false
   vetoCmd : Array String := #[]
   /-- The environment of every child, without `HOME` and `TMPDIR`. Set by `runWorkflow`. -/
   childEnv : Array String := #[]
@@ -351,8 +351,10 @@ def printReport (plan : EvaluationPlan) (archive : RunArchive) (veto note : Stri
         IO.println s!"  Case {idx}: reference_lower_ns={refLower}, candidate_upper_ns={plan.clock.upperBound (r1 - r0)}, check={check}"
       else
         IO.println s!"  Case {idx}: no certified measurement (non-positive bound)"
-    | _, last =>
+    | [_, _], last =>
       IO.println s!"  Case {idx}: no certified measurement ({last.getD "empty"})"
+    | _, last =>
+      IO.println s!"  Case {idx}: candidate_upper_ns=unbounded, no stop reading ({last.getD "empty"})"
     idx := idx + 1
   let threshold :=
     if plan.rule == "deadline" then s!"every case within {plan.deadlineNs} ns"
@@ -368,6 +370,7 @@ def printReport (plan : EvaluationPlan) (archive : RunArchive) (veto note : Stri
   if !archive.environmentStable plan then
     let met := (plan.envelope :: archive.environment).all plan.declared.meets
     IO.println s!"  Environment:          {if met then "changed during the run" else "declared envelope not met"} (payout withheld)"
+  IO.println s!"  Certificate:          {archive.certificateLevel}{if archive.filesystemView == "restricted" then "" else s!" (file-system view {archive.filesystemView})"}"
   if archive.isolation == "ok" then
     let verdict := if reward == 1 then "PASS" else "FAIL"
     IO.println s!"  Result:               {verdict} (Lean payout {reward})"
@@ -388,11 +391,19 @@ def refuse (cfg : RunConfig) (plan : EvaluationPlan) (isolation filesystemView r
   let plan := { plan with cases := [] }
   IO.FS.writeFile (System.FilePath.mk cfg.logsDir / "evaluation-plan.json") (toJson plan).compress
   finish cfg plan (veto := "not run") (note := s!"refused, {reason}") {
-    plan, isolation, filesystemView, referencePhase := ⟨0, 0, 0⟩, trialEvents := [], postReference := []
+    plan, isolation, filesystemView, referencePhase := {}, trialEvents := [], postReference := []
     postInputs := []
     postManagerDigest := "", checkManagerDigest := "", checkArtifact := "", environment := []
     verdicts := [], vetoTestsPassed := false
   }
+
+/-- Waits until the candidate clock reads `instant` or more and returns that reading. -/
+private def waitUntil (instant : Nat) : IO Nat := do
+  let mut now := (← clockBoottimeNs).toNat
+  while now < instant do
+    IO.sleep (clampUInt32 ((instant - now) / 1000000 + 1))
+    now := (← clockBoottimeNs).toNat
+  return now
 
 /-- Full certified timing workflow executed directly by the compiled native Lean binary. -/
 def runWorkflow (cfg : RunConfig) : IO UInt32 := do
@@ -429,6 +440,11 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
       With --allow-unisolated the run proceeds for development and pays 0."
     return 1
   let filesystemView ← filesystemView unprivilegedUid
+  if filesystemView != "restricted" && !cfg.allowTimingOnly then
+    IO.eprintln s!"certified timing verifier stopped: the file-system view is not restricted \
+      ({filesystemView}), nothing was run. With --allow-timing-only the run proceeds and its \
+      certificate is timing only."
+    return 1
   let cfg := { cfg with strict := isolation == "ok", restrictView := filesystemView == "restricted" }
   let specSource ← IO.FS.readFile cfg.specPath
 
@@ -441,6 +457,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     ("clockRatePpm", toJson cfg.ratePpm),
     ("clockGranularityNs", toJson (max cfg.granularityFloorNs (← clockGranularityNs).toNat)),
     ("childEnvironment", toJson cfg.childEnv),
+    ("allowTimingOnly", toJson cfg.allowTimingOnly),
     ("envelope", toJson (⟨"unreadable", "unreadable", "unreadable", "unreadable", "unreadable"⟩ : EnvReading))]
   let prepared ← runStage cfg PrepareStage #["--prepare", cfg.appDir, (← IO.appPath).toString]
     [("spec", toJson specSource)] prepareTimeoutMs
@@ -465,17 +482,20 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   if !isDigest draft.candidateArtifact then
     return ← refuse cfg draft isolation filesystemView draft.candidateArtifact
   IO.FS.writeFile (logs / "evaluation-plan.json") (toJson draft).compress
-  IO.sleep (clampUInt32 draft.settleMs)
-
-  -- Step 2: the envelope read here is the plan's. The reference stage draws the cases. Everything
-  -- whose duration depends on them happens before the `done` reading, and no worker exists before
-  -- the budget has elapsed.
+  -- The envelope read here is the plan's. It precedes the anchor, so the settle period holds no
+  -- hardware query and the budget covers none.
   let readEnv := readEnvironment cfg.logsDir cfg.childEnv draft.queryTimeoutMs
-  let draft := { draft with envelope := ← readEnv }
-  let start := (← clockBoottimeNs).toNat
-  let deadline := start + draft.referenceBudgetMs * 1000000
+  let envelope ← readEnv
+  let anchor := (← clockBoottimeNs).toNat
+  let draft := { draft with envelope, anchor := some anchor }
+  let settleNs := draft.settleMs * 1000000
+  let deadline := anchor + settleNs + draft.referenceBudgetMs * 1000000
+  let drawn ← waitUntil (anchor + settleNs)
+
+  -- Step 2: the reference stage draws the cases. Everything whose duration depends on them happens
+  -- before the `done` reading, and no worker exists before the instant fixed from the anchor.
   let stage ← match ← runStage cfg ReferenceStage #["--reference"] [("spec", toJson specSource)]
-      draft.referenceBudgetMs #[] (logs / "reference-").toString with
+      ((deadline - drawn) / 1000000) #[] (logs / "reference-").toString with
     | .ok stage => pure stage
     | .error "timeout" =>
       return ← refuse cfg draft isolation filesystemView
@@ -498,11 +518,8 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
       s!"the reference phase exceeded its budget of {draft.referenceBudgetMs} ms"
   -- The reading that ends the phase is taken inside the wait, so the budget covers no hardware query.
   let mut environment := [← readEnv]
-  let mut now := (← clockBoottimeNs).toNat
-  while now < deadline do
-    IO.sleep (clampUInt32 ((deadline - now) / 1000000 + 1))
-    now := (← clockBoottimeNs).toNat
-  let referencePhase : ReferencePhase := { start, done, release := now }
+  let release ← waitUntil (deadline + settleNs)
+  let referencePhase : ReferencePhase := { done := some done, release := some release }
 
   let mut trialEvents : List (List String) := []
   let mut pending : List Verdict := []

@@ -6,7 +6,8 @@ Authoritative run, inside Docker (Linux, root, no network: the only setting that
 
 Native development run. Without isolation the binary runs only with `--allow-unisolated`, every payout
 must be 0 and the report must say UNCERTIFIED; the assertions below then apply to the payout of the same
-archive replayed with `isolation` set to `"ok"`:
+archive replayed with `isolation` set to `"ok"`. Where the kernel offers no Landlock the binary runs only
+with `--allow-timing-only`, and every certificate is timing only:
     python3 -m unittest -v verifier/test_verifier.py
 """
 
@@ -16,6 +17,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,6 +32,18 @@ ISOLATED = sys.platform == "linux" and os.geteuid() == 0
 # Whether the kernel offers Landlock: landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION).
 LANDLOCK = sys.platform == "linux" and ctypes.CDLL(None).syscall(
     ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint(1)) >= 1
+LEVEL_ARGS = () if LANDLOCK else ("--allow-timing-only",)
+
+
+def without_landlock() -> None:
+    """Runs in a child before exec: from here on landlock_create_ruleset fails with ENOSYS, as on a kernel
+    without Landlock. The filter is `if nr == 444 return ERRNO(ENOSYS) else ALLOW`."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    filter_ = ctypes.create_string_buffer(struct.pack(
+        "HBBI" * 4, 0x20, 0, 0, 0, 0x15, 0, 1, 444, 0x06, 0, 0, 0x00050000 | 38, 0x06, 0, 0, 0x7FFF0000))
+    program = ctypes.create_string_buffer(struct.pack("HP", 4, ctypes.addressof(filter_)))
+    if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.prctl(22, 2, program, 0, 0) != 0:
+        os._exit(97)
 
 SLOW_REF_SOURCE = textwrap.dedent("""\
     import time
@@ -128,6 +142,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             "--driver", str(DRIVER_PATH),
             "--python", sys.executable,
             *extra_args,
+            *(arg for arg in LEVEL_ARGS if arg not in extra_args),
             *(() if ISOLATED else ("--allow-unisolated",)),
             "--", shutil.which(veto_cmd[0]), *veto_cmd[1:],
         ]
@@ -235,6 +250,35 @@ class CertifiedVerifierTests(unittest.TestCase):
         if LANDLOCK:
             self.assertEqual((drop / "seen").read_text(), "[False, False, False, True, True]")
 
+    def test_certificate_is_full_unless_timing_only_is_allowed(self) -> None:
+        cand_file = self.app_dir / "candidate_pkg.py"
+        cand_file.write_text(HONEST_CANDIDATE)
+        os.chmod(cand_file, 0o644)
+        blind = dict(preexec_fn=without_landlock) if LANDLOCK else {}
+        cmd = [str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(self.logs_dir), "--app-dir",
+               str(self.app_dir), "--driver", str(DRIVER_PATH), "--python", sys.executable,
+               *(() if ISOLATED else ("--allow-unisolated",))]
+        res = subprocess.run(cmd, capture_output=True, text=True, **blind)
+        self.assertEqual((res.returncode, res.stdout), (1, ""), res.stderr)
+        self.assertIn("the file-system view is not restricted (unavailable), nothing was run", res.stderr)
+        self.assertEqual(list(self.logs_dir.iterdir()), [])
+
+        score, out = self._run_verifier(HONEST_CANDIDATE, extra_args=("--allow-timing-only",), **blind)
+        self.assertEqual(score, 1, out)
+        self.assertIn("  Certificate:          timing only (file-system view unavailable)\n", out)
+        self.assertEqual((self.archive["plan"]["allowTimingOnly"], self.archive["filesystemView"], self.level),
+                         (True, "unavailable", "certificate: timing only"))
+        # The same record pays nothing against a plan that does not allow the lower level.
+        self.assertEqual(self._replay(plan={**self.archive["plan"], "allowTimingOnly": False}, isolation="ok"), (0, 0))
+
+        if LANDLOCK:
+            score, out = self._run_verifier(HONEST_CANDIDATE)
+            self.assertEqual(score, 1, out)
+            self.assertIn("  Certificate:          full\n", out)
+            self.assertEqual((self.archive["plan"]["allowTimingOnly"], self.level), (False, "certificate: full"))
+            self.assertEqual(self._replay(filesystemView="unavailable"), (0, 0))
+            self.assertEqual(self.level, "certificate: timing only")
+
     def test_each_process_has_a_private_directory_removed_after_it(self) -> None:
         drop = self.root / "drop"
         drop.mkdir()
@@ -244,7 +288,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             _here = os.stat(".")
             open("left-behind", "w").write("state for the next trial")
             with open({str(drop / "homes")!r}, "a") as f:
-                print(os.getcwd(), os.environ["HOME"], os.environ["TMPDIR"], stat.S_IMODE(_here.st_mode),
+                print(os.getcwd(), *map(os.path.realpath, (os.environ["HOME"], os.environ["TMPDIR"])), stat.S_IMODE(_here.st_mode),
                       _here.st_uid == os.getuid(), os.listdir("."), file=f)
             class Box:
                 def __init__(self, x): self.x = x
@@ -275,7 +319,7 @@ class CertifiedVerifierTests(unittest.TestCase):
             self.assertIn(f"isolation absent (writable:{replaceable}), no submitted code was run", res.stderr)
             self.assertFalse([p.name for p in self.logs_dir.iterdir() if p.name.startswith(("run-archive", "reveal-"))])
 
-        res = subprocess.run(cmd + ["--allow-unisolated"], capture_output=True, text=True)
+        res = subprocess.run(cmd + ["--allow-unisolated", *LEVEL_ARGS], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn(f"UNCERTIFIED (isolation absent: writable:{module}; Lean payout 0)\n", res.stdout)
         os.chown(module, 0, 0)
@@ -345,7 +389,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         edited = self.root / "edited-archive.json"
         edited.write_text(json.dumps({**self.archive, **edits}))
         res = subprocess.run([str(VERIFIER_BIN), "verify", str(plan_path), str(edited)], capture_output=True, text=True)
-        payout, speedup = res.stdout.splitlines()
+        payout, speedup, self.level = res.stdout.splitlines()
         self.assertEqual(res.returncode, 0 if payout == "1" else 1)
         return int(payout), int(speedup.removeprefix("certified speedup (thousandths): "))
 
@@ -422,19 +466,26 @@ class CertifiedVerifierTests(unittest.TestCase):
                      dict(verdicts=[{**v, "reference": forged} for v in archive["verdicts"]])):
             self.assertEqual(self._replay(**edit), (0, 0), edit)
 
-    def test_reference_phase_has_a_fixed_window(self) -> None:
+    def test_reference_phase_keeps_the_schedule_fixed_from_the_anchor(self) -> None:
         score, out = self._run_verifier(HONEST_CANDIDATE)
         self.assertEqual(score, 1, out)
-        phase, budget_ns = self.archive["referencePhase"], self.archive["plan"]["referenceBudgetMs"] * 10**6
-        deadline = phase["start"] + budget_ns
+        phase, plan = self.archive["referencePhase"], self.archive["plan"]
+        settle_ns, budget_ns = plan["settleMs"] * 10**6, plan["referenceBudgetMs"] * 10**6
+        recorded_by, released_at = plan["anchor"] + settle_ns + budget_ns, plan["anchor"] + 2 * settle_ns + budget_ns
+        self.assertGreater(settle_ns, 0)
         self.assertGreater(budget_ns, 10**9)
-        self.assertLess(phase["start"], phase["done"])
-        self.assertLessEqual(phase["done"], deadline)
-        self.assertLessEqual(deadline, phase["release"])
+        self.assertEqual(sorted(phase), ["done", "release"])
+        self.assertLess(plan["anchor"] + settle_ns, phase["done"])
+        self.assertLessEqual(phase["done"], recorded_by)
+        self.assertLessEqual(released_at, phase["release"])
+        self.assertLess(phase["release"], released_at + 10**8)
         first_start = next(line for line in self.archive["trialEvents"][0] if line.startswith("reading "))
         self.assertLessEqual(phase["release"], int(first_start.split()[-1]))
-        self.assertEqual(self._replay(referencePhase={**phase, "done": deadline + 1}), (0, 0))
-        self.assertEqual(self._replay(referencePhase={**phase, "release": deadline - 1}), (0, 0))
+        self.assertEqual(self._replay(referencePhase={**phase, "done": recorded_by + 1}), (0, 0))
+        self.assertEqual(self._replay(referencePhase={**phase, "release": released_at - 1}), (0, 0))
+        for missing in ({"done": phase["done"]}, {"release": phase["release"]}):
+            self.assertEqual(self._replay(referencePhase=missing), (0, 0))
+        self.assertEqual(self._replay(plan={key: value for key, value in plan.items() if key != "anchor"}), (0, 0))
 
         for stale in self.logs_dir.glob("reveal-*"):
             stale.unlink()
@@ -445,6 +496,8 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(self.archive["plan"]["referenceBudgetMs"], 1)
         self.assertEqual((self.archive["plan"]["cases"], self.archive["trialEvents"], self.archive["verdicts"]),
                          ([], [], []))
+        # Readings that were never taken are stored as missing, not as zero.
+        self.assertEqual(self.archive["referencePhase"], {"done": None, "release": None})
         self.assertFalse(list(self.logs_dir.glob("reveal-*")))
 
     def test_case_seed_drawn_by_the_driver(self) -> None:
@@ -619,8 +672,9 @@ class CertifiedVerifierTests(unittest.TestCase):
             sleep = "import time; time.sleep(1.5)"
             source = HONEST_CANDIDATE.replace("return b.x * b.x", f"{sleep}; return b.x * b.x") if where == "reply" \
                 else HONEST_CANDIDATE + sleep + "\n"
-            score, _ = self._run_verifier(source, spec_path=spec)
+            score, out = self._run_verifier(source, spec_path=spec)
             self.assertEqual(self.archive["plan"][f"{where}TimeoutMs"], 200)
+            self.assertEqual(out.count(f"candidate_upper_ns=unbounded, no stop reading (failed {where}-timeout)\n"), 2, out)
             return score, [events[-1] for events in self.archive["trialEvents"]]
 
         self.assertEqual(stalled("ready"), (0, ["failed ready-timeout"] * 2))
@@ -739,7 +793,10 @@ class CertifiedVerifierTests(unittest.TestCase):
         readings = self.archive["environment"]
         self.assertEqual(readings, [envelope] * (2 * len(self.archive["plan"]["cases"]) + 3), out)
         if sys.platform == "linux":
-            self.assertNotEqual(envelope["cpuSet"], "unreadable")
+            # The affinity call, in the kernel's list format.
+            ranges = [part.partition("-") for part in envelope["cpuSet"].split(",")]
+            self.assertEqual({cpu for low, _, high in ranges for cpu in range(int(low), int(high or low) + 1)},
+                             os.sched_getaffinity(0), envelope["cpuSet"])
 
         for cpu_set in ("changed", "unreadable"):
             self.assertEqual(self._replay(environment=readings[:-1] + [{**envelope, "cpuSet": cpu_set}]), (0, 0))
@@ -801,13 +858,15 @@ class CertifiedVerifierTests(unittest.TestCase):
             self.skipTest("needs two CPUs to change the set")
         pid_file = self.root / "manager.pid"
         # The first reveal marks the candidate phase: the manager now waits out the reference budget before it.
+        # Every thread of the manager is narrowed: its children inherit the set of the thread that starts them.
         narrowing = subprocess.Popen([sys.executable, "-c", (
             "import os, sys, time\n"
             "for _ in range(6000):\n"
             f"    if os.path.exists({str(self.logs_dir / 'reveal-0.bin')!r}): break\n"
             "    time.sleep(0.01)\n"
             "else: sys.exit(1)\n"
-            f"os.sched_setaffinity(int(open({str(pid_file)!r}).read()), {{{allowed[0]}}})"
+            f"manager = open({str(pid_file)!r}).read()\n"
+            f"for thread in os.listdir('/proc/' + manager + '/task'): os.sched_setaffinity(int(thread), {{{allowed[0]}}})"
         )])
         score, out = self._run_verifier("import time; time.sleep(1.0)\n" + HONEST_CANDIDATE,
                                         preexec_fn=lambda: pid_file.write_text(str(os.getpid())))
@@ -902,7 +961,7 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertRegex(res.stderr, r"isolation absent \(not-(root|linux)\)")
         self.assertEqual(list(logs.iterdir()), [])
 
-        res = subprocess.run(cmd + ["--allow-unisolated"], capture_output=True, text=True, **drop)
+        res = subprocess.run(cmd + ["--allow-unisolated", *LEVEL_ARGS], capture_output=True, text=True, **drop)
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertRegex(res.stdout, r"UNCERTIFIED \(isolation absent: not-(root|linux); Lean payout 0\)\n")
         self.assertNotIn("uncertified score", res.stdout)

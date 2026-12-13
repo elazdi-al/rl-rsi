@@ -433,6 +433,29 @@ LEAN_EXPORT lean_obj_res ct_clock_boottime_ns(lean_obj_arg world) {
     return lean_io_result_mk_ok(lean_box_uint64(now));
 }
 
+/* ct_cpu_set : IO String
+ * The CPUs the calling thread may run on, from sched_getaffinity, in the kernel's list format ("0-3,8").
+ * The calling thread is the one that starts every child, so this is the set they inherit. The status file
+ * under /proc shows the set of the thread-group leader, and not every platform lets a process read it. */
+LEAN_EXPORT lean_obj_res ct_cpu_set(lean_obj_arg world) {
+    char text[8192] = "";
+#ifdef __linux__
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+        size_t at = 0;
+        for (int cpu = 0; cpu < CPU_SETSIZE && at < sizeof(text) - 32; cpu++) {
+            if (!CPU_ISSET(cpu, &set)) continue;
+            int last = cpu;
+            while (last + 1 < CPU_SETSIZE && CPU_ISSET(last + 1, &set)) last++;
+            at += (size_t)snprintf(text + at, sizeof(text) - at, "%s%d", at ? "," : "", cpu);
+            if (last > cpu) at += (size_t)snprintf(text + at, sizeof(text) - at, "-%d", last);
+            cpu = last;
+        }
+    }
+#endif
+    return lean_io_result_mk_ok(lean_mk_string(text[0] ? text : "unreadable"));
+}
+
 /* ct_boot_id : IO String */
 LEAN_EXPORT lean_obj_res ct_boot_id(lean_obj_arg world) {
     char id[96] = "host";

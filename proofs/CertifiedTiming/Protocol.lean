@@ -325,6 +325,17 @@ def checkTrial (T : Task) (π : TimingPolicy) (b : TrialBinding) :
     else none
   | _ => none
 
+/-- A trial log certifies an upper bound only if it holds a stop reading. Without one the candidate
+time is unbounded, `U_i = ∞`. -/
+theorem checkTrial_has_stop_reading {T : Task} {π : TimingPolicy} {b : TrialBinding}
+    {es : List Event} {r : CandidateResult} (h : checkTrial T π b es = some r) :
+    ∃ clk t, Event.stopClock clk t ∈ es := by
+  unfold checkTrial at h
+  split at h
+  · rename_i clk r₁
+    exact ⟨clk, r₁, by simp⟩
+  · cases h
+
 /-- True candidate outcome read directly from the ideal execution's disclosure and delivery
 instants (`t_cand = t_delivered - t_disclosed`). -/
 def actualResult (T : Task) (s : ExecutionState) : Option CandidateResult :=
@@ -646,5 +657,6 @@ def bytesToString (b : Bytes) : String :=
 #print axioms accepted_trial_matches_execution
 #print axioms candidate_upper_bound_sound
 #print axioms compliant_trial_reachable
+#print axioms checkTrial_has_stop_reading
 
 end CertifiedTiming

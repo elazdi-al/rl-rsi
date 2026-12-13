@@ -66,7 +66,10 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
     for the veto. The veto runs with PATH, HOME and TMPDIR only, its program resolved here to an absolute
     path. Raises unless the run wrote an archive, its plan names this verifier binary, driver and spec,
     and offline `timing-verifier verify` reproduces the live payout. On a platform that does not isolate
-    the worker (anything but Linux as root) the verifier runs nothing and this raises.
+    the worker (anything but Linux as root) the verifier runs nothing and this raises. The same holds where
+    the verifier cannot restrict the file-system view of its processes (a kernel without Landlock), unless the
+    operator sets TIMING_VERIFIER_ALLOW_TIMING_ONLY=1: the certificate is then timing only, without the
+    guessing guarantee, and the plan, the report and the replay say so.
     """
     import hashlib
     import shutil
@@ -85,6 +88,8 @@ def certify(spec: str, app_dir: Path, logs_dir: Path, veto: list[str], python: P
         veto = [os.path.abspath(program), *veto[1:]]
     cmd = [VERIFIER, "run", spec_path, "--logs-dir", logs_dir, "--app-dir", app_dir, "--driver", DRIVER,
            "--python", python or sys.executable]
+    if os.environ.get("TIMING_VERIFIER_ALLOW_TIMING_ONLY") == "1":
+        cmd.append("--allow-timing-only")
     live = int(subprocess.run([*map(str, cmd), *(["--", *veto] if veto else [])], env=env).returncode == 0)
     if not archive.exists():
         raise RuntimeError(f"timing-verifier failed closed before writing {archive}")

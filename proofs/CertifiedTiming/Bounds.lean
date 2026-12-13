@@ -1113,6 +1113,8 @@ private def demoPlan (rule : String) : EvaluationPlan where
   maxArtifactBytes := 1000
   settleMs := 0
   referenceBudgetMs := 200
+  anchor := some 100
+  allowTimingOnly := false
   caseRandomness := "manager"
   checkTimeoutMs := 1000
   vetoTimeoutMs := 1000
@@ -1140,7 +1142,7 @@ private def demoArchive (rule : String) : RunArchive where
   plan := demoPlan rule
   isolation := "ok"
   filesystemView := "restricted"
-  referencePhase := ⟨100, 170000000, 200000100⟩
+  referencePhase := ⟨some 170000000, some 200000100⟩
   trialEvents := demoRecords.map (·.transcript)
   postReference := demoRecords.map (·.postRuns)
   postInputs := ["x1", "x2"]

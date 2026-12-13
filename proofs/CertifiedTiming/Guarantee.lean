@@ -232,6 +232,38 @@ theorem binds_evaluation_plan {E : Evaluator α} {m : EvaluationManifest}
       by simpa [EvaluationManifest.trialBindings, List.map_map, Function.comp_def] using ordered hc⟩
   · cases hc
 
+private theorem checkEachTrial_each {T : Task} {π : TimingPolicy} :
+    ∀ {bs : List TrialBinding} {ess : List (List Event)} {rs : List CandidateResult},
+      checkEachTrial T π bs ess = some rs → ∀ es ∈ ess, ∃ b r, checkTrial T π b es = some r
+  | [], [], _, _, _, hes => by cases hes
+  | [], _ :: _, _, h, _, _ => by simp [checkEachTrial] at h
+  | _ :: _, [], _, h, _, _ => by simp [checkEachTrial] at h
+  | b :: bs, es :: ess, _, h, es', hes => by
+    simp only [checkEachTrial, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨r, hr, rs, hrs, -⟩ := h
+    rcases List.mem_cons.1 hes with rfl | hTail
+    · exact ⟨b, r, hr⟩
+    · exact checkEachTrial_each hrs es' hTail
+
+/-- **A trial without a stop reading has `U_i = ∞`.** Whatever the rule and whatever the other
+trials did, an evaluation that holds such a trial certifies nothing and pays the floor. -/
+theorem missing_stop_reading_pays_floor (noPay : α) {E : Evaluator α} {m : EvaluationManifest}
+    {b : EvaluationBundle}
+    (h : ∃ es ∈ b.trialLogs, ∀ clk t, Event.stopClock clk t ∉ es) :
+    payout noPay E m b = noPay := by
+  obtain ⟨es, hes, hNone⟩ := h
+  cases hEval : evaluate E m b with
+  | none => simp [payout, hEval]
+  | some val =>
+    obtain ⟨-, _, _, -, hc, -⟩ := evaluate_destructure hEval
+    unfold checkAllTrials at hc
+    split at hc
+    · obtain ⟨_, _, hTrial⟩ := checkEachTrial_each hc es hes
+      obtain ⟨clk, t, hStop⟩ := checkTrial_has_stop_reading hTrial
+      exact absurd hStop (hNone clk t)
+    · cases hc
+
 /-! ## Faithfulness Hypotheses (Workflow Conditions 2 & 3) -/
 
 /-- Faithfulness premise for the isolated candidate trials: the bundle's trial logs come from
@@ -594,6 +626,7 @@ theorem outer_readings_cannot_lower_bound_reference (startReading stopReading cr
 #print axioms certified_score_le_earned
 #print axioms speedup_pass_sound
 #print axioms timing_guarantee
+#print axioms missing_stop_reading_pays_floor
 #print axioms worker_diagnostics_irrelevant
 #print axioms outer_readings_cannot_lower_bound_reference
 

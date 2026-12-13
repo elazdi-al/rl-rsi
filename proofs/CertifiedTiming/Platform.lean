@@ -41,6 +41,12 @@ opaque clockGranularityNs : IO UInt64
 @[extern "ct_boot_id"]
 opaque bootId : IO String
 
+/-- The CPUs the calling thread may run on, which every child it starts inherits, as the affinity
+call reports them, in the kernel's list format (`0-3,8`). `"unreadable"` where the call fails or
+does not exist. -/
+@[extern "ct_cpu_set"]
+opaque cpuSet : IO String
+
 @[extern "ct_chmod_0700"]
 opaque chmod0700 (path : @& String) : IO Unit
 
