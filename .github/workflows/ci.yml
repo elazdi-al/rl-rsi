@@ -27,7 +27,8 @@ jobs:
               honest_speedup_archive_paid honest_deadline_archive_paid \
               environmentStable_iff unmet_declaration_pays_zero verifyRun_sound_in_envelope \
               weak_parameters_pay_zero timing_guarantee reference_lower_bound_sound \
-              unrestricted_view_pays_zero missing_stop_reading_pays_zero referenceWindowHeld_iff; do
+              unrestricted_view_pays_zero missing_stop_reading_pays_zero referenceWindowHeld_iff \
+              Prog.exec_run Exec.sequential; do
             grep "\.$theorem'.*axioms" "$RUNNER_TEMP/proofs.log"
           done
           ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"
