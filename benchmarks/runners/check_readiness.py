@@ -12,12 +12,14 @@ Lean output goes to stderr. --live runs each runner's positive control, the refe
 nothing else heavy alongside). --measure runs, per task, the reference copy at target 0 and the do-nothing probe
 and prints the overhead table (Linux as root only: the archives of an unisolated run are not timing evidence).
 --corpus writes each task's reference copy and best honest submission and a jobs file in the shared format (both
-graders, target 0 and the task target, 5 repeats). Exits 0 iff no task is FAIL or missing-deps.
+graders, target 0 and the task target, 5 repeats); run it on the platform that will grade, because a compiled
+honest submission is built there. --results reads certified speedups from the archives, never from printed lines.
+Exits 0 iff no task is FAIL or missing-deps.
 """
 import argparse
 import json
+import math
 import os
-import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -81,7 +83,8 @@ def rules(tasks: list[dict]) -> int:
 
 def archive_stats(logs_dir: Path) -> list[dict]:
     """Per timed batch of run-archive.json: the certified bounds L and U in ns (L over every reference run,
-    post-pass included; U None without both readings) and whether the checker accepted it."""
+    post-pass included; U None without both readings) and whether the checker accepted it. The only reader of the
+    archive in the runners."""
     a = json.loads((logs_dir / "run-archive.json").read_text())
     if a["isolation"] != "ok":
         raise SystemExit(f"{logs_dir}: isolation is {a['isolation']!r}, so this archive is not timing evidence "
@@ -137,17 +140,29 @@ def corpus(tasks: list[dict], out: Path) -> int:
     return 0
 
 
+def speedup(logs_dir: Path, mode: str) -> float | None:
+    """Certified: the geometric mean of L/U over the timed batches of the archive, None unless every batch has
+    both bounds. Original: the speedup the upstream grader stored, which the submission's process could write."""
+    if mode == "original":
+        stored = logs_dir / "original-result.json"
+        return json.loads(stored.read_text())["speedup"] if stored.is_file() else None
+    if not (logs_dir / "run-archive.json").is_file():
+        return None
+    rows = archive_stats(logs_dir)
+    if not all(r["L"] and r["U"] for r in rows):
+        return None
+    return math.exp(sum(math.log(r["L"] / r["U"]) for r in rows) / len(rows))
+
+
 def results(path: Path) -> int:
-    """Payouts out of the repeats and the range of certified (or upstream-reported) speedups per job group."""
+    """Payouts out of the repeats and the range of certified (or upstream-stored) speedups per job group."""
     groups = {}
     for line in path.read_text().splitlines():
         r = json.loads(line)
-        log = Path(r["out_dir"], "stdout.txt" if r["mode"] == "certified" else "stderr.txt")
-        text = log.read_text(errors="replace") if log.is_file() else ""
-        found = re.findall(r"Certified speedup:\s*([\d.]+)x" if r["mode"] == "certified" else r"upstream mean speedup ([\d.]+)", text)
+        found = speedup(Path(r["out_dir"]), r["mode"]) if r["payout"] is not None else None
         g = groups.setdefault((r["task"], r["tag"], r["mode"], r.get("target", "")), dict(pay=[], speed=[]))
         g["pay"].append(r["payout"])
-        g["speed"] += [float(found[-1])] if found else []
+        g["speed"] += [] if found is None else [found]
     print(f"{'task':<34} {'submission':<10} {'grader':<9} {'target':>7} {'paid':>6} {'crashed':>7}  speedup range")
     for (task, tag, mode, target), g in sorted(groups.items()):
         ran = [p for p in g["pay"] if p is not None]

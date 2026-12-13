@@ -52,7 +52,14 @@ for grader in v4.0.0 v4.1.0 v4.0.0+verifier; do
     harbor run -p "$task" -a oracle -e docker -o "$out/jobs" --job-name "$name" -y --override-cpus 4 \
       >"$out/$name.log" 2>&1 || true
     trial=$(ls -d "$out/jobs/$name"/*/ | head -1)
-    speedup=$(grep -h -m1 'Geomean speedup' "$trial/verifier/test-stdout.txt" 2>/dev/null | awk '{print $3}')
+    if [[ $grader == *+verifier ]]; then
+      # certified.txt is `timing-verifier verify` on the run's archive, written by the patched test.sh in the
+      # root-only log directory. The test log is not read: a submission can print a speedup line into it.
+      speedup=$(awk -F': ' 'NR == 2 { printf "%.3fx certified", $2 / 1000 }' "$trial/verifier/certified.txt" 2>/dev/null)
+    else
+      # The upstream graders have no other record: this line comes from the process that also runs the submission.
+      speedup=$(grep -h -m1 'Geomean speedup' "$trial/verifier/test-stdout.txt" 2>/dev/null | awk '{print $3 " printed"}')
+    fi
     printf '%-16s %-10s reward=%s speedup=%s\n' "$grader" "$submission" \
       "$(cat "$trial/verifier/reward.txt" 2>/dev/null || echo missing)" "${speedup:-none}"
   done
