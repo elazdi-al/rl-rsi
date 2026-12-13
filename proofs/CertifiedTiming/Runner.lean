@@ -244,7 +244,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
         | .ready =>
           match workerOpt with
           | some w =>
-            let (status, frame) ← workerReadFrame w readyFrameBytes plan.readyTimeoutMs.toUInt32 true
+            let (status, frame) ← workerReadFrame w readyFrameBytes (clampUInt32 plan.readyTimeoutMs) true
             if status == "frame" && frame == "ready\n" then
               pure PlatformReply.done
             else
@@ -263,7 +263,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
           match workerOpt with
           | some w =>
             let (status, frame) ← workerReadFrame w commitmentFrameBytes
-              plan.replyTimeoutMs.toUInt32 false
+              (clampUInt32 plan.replyTimeoutMs) false
             if status == "frame" then
               commitment := (frame.splitOn "\n").headD ""
               pure (PlatformReply.reply (ascii frame))
@@ -281,7 +281,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
     if let some w := workerOpt then
       if replies.length == 8 && isDigest commitment then
         reveal ← workerReveal w (logs / s!"reveal-{index}.bin").toString
-          plan.maxRevealBytes.toUInt64 plan.revealTimeoutMs.toUInt32
+          (clampUInt64 plan.maxRevealBytes) (clampUInt32 plan.revealTimeoutMs)
   finally
     if let some w := workerOpt then
       workerKill w

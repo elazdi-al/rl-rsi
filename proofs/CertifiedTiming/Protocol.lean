@@ -184,8 +184,8 @@ def recordReply (T : Task) (events : List Event) (r : PlatformReply) : Event :=
   | .receive, .failed reason => .workerFailed reason
   | _, _ => .seal false
 
-/-- Runs the protocol state machine over a sequence of platform replies. This is the exact
-transition function executed by `timing-verifier drive`. -/
+/-- Runs the protocol state machine over a sequence of platform replies. This is the transition
+function the manager executes for every trial and the verifier replays on the archive. -/
 def runProtocol (T : Task) (events : List Event) : List PlatformReply → List Event
   | [] => events
   | r :: rs =>
@@ -587,10 +587,7 @@ theorem compliant_trial_reachable (T : Task) (b : TrialBinding) (y diag : Bytes)
   · simp [ExecutionState.performCommand, recordReply, nextCommand, ExecutionState.appendEvent,
       ExecutionState.events, ExecutionState.applyWorker, hy, actualResult]
 
-/-! ## Line-Protocol Codec and Live Controller (`timing-verifier drive`) -/
-
-def line (words : List Bytes) : Bytes :=
-  List.intercalate [32] words ++ [10]
+/-! ## Codec of the archived platform replies -/
 
 def hexDigit (v : Nat) : Nat :=
   if v < 10 then 48 + v else 87 + v
@@ -621,17 +618,6 @@ def isSafeToken (b : Bytes) : Bool :=
     (48 ≤ c && c ≤ 57) || (65 ≤ c && c ≤ 90) || (97 ≤ c && c ≤ 122) ||
       c == 45 || c == 46 || c == 58 || c == 95
 
-def Command.encode : Command → Bytes
-  | .issue => line [ascii "issue"]
-  | .bind => line [ascii "bind"]
-  | .ready => line [ascii "ready"]
-  | .startClock => line [ascii "start"]
-  | .disclose x => line [ascii "disclose", encodeHex x]
-  | .receive => line [ascii "receive"]
-  | .stopClock => line [ascii "stop"]
-  | .seal => line [ascii "seal"]
-  | .halt => line [ascii "halt"]
-
 /-- Parses one platform response line. Any malformed line yields `broken`, which aborts the trial. -/
 def PlatformReply.parse : List Bytes → PlatformReply
   | [k] => if k = ascii "done" then .done else .broken
@@ -649,32 +635,6 @@ def PlatformReply.parse : List Bytes → PlatformReply
 def bytesToString (b : Bytes) : String :=
   String.ofList (b.map Char.ofNat)
 
-/-- Platform reply transcript collected by the live controller loop. -/
-structure ProtocolTranscript where
-  replies : List PlatformReply
-
-def ProtocolTranscript.events (tr : ProtocolTranscript) (T : Task) : List Event :=
-  runProtocol T [] tr.replies
-
-theorem live_transcript_reachable (tr : ProtocolTranscript) (T : Task) (t₀ : Nat) :
-    ∃ s, Reachable T s ∧ s.events = tr.events T :=
-  runProtocol_reachable T t₀ tr.replies
-
-/-- Runs the formally verified task-manager state machine over stdin/stdout for one case. -/
-def driveProtocolIO (T : Task) : IO ProtocolTranscript := do
-  let mut replies := []
-  -- A complete trial has eight protocol steps; any failure halts earlier.
-  for _ in [:8] do
-    let cmd := nextCommand T (runProtocol T [] replies)
-    if cmd == .halt then break
-    let out ← IO.getStdout
-    out.putStr (bytesToString cmd.encode)
-    out.flush
-    let raw := ascii (← (← IO.getStdin).getLine)
-    let stripped := if raw.getLast? = some 10 then raw.dropLast else raw
-    replies := replies ++ [PlatformReply.parse (stripped.splitOn 32)]
-  return ⟨replies⟩
-
 #print axioms ClockModel.upperBound_sound
 #print axioms ClockModel.lowerBound_sound
 #print axioms ClockModel.holds_of_reading_errors
@@ -686,6 +646,5 @@ def driveProtocolIO (T : Task) : IO ProtocolTranscript := do
 #print axioms accepted_trial_matches_execution
 #print axioms candidate_upper_bound_sound
 #print axioms compliant_trial_reachable
-#print axioms live_transcript_reachable
 
 end CertifiedTiming

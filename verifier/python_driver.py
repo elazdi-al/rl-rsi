@@ -2,7 +2,7 @@
 
 A timing spec defines REFERENCE_MODULE, CANDIDATE_MODULE, `cases()`, `prepare(lib, case)`, `run(lib, state)`,
 and exactly one rule: SPEEDUP_TARGET (geometric-mean speedup, an integer, decimal or "P/Q" string) or DEADLINE_NS
-(every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (2),
+(every timed batch within that many nanoseconds). Optional: BATCH_SIZE (1), REFERENCE_REPEATS (2, never fewer),
 READY_TIMEOUT_MS (120000), REPLY_TIMEOUT_MS (60000, or the deadline plus one second), REVEAL_TIMEOUT_MS (60000),
 MAX_REVEAL_BYTES (64 MiB), MAX_ARTIFACT_BYTES (1 GiB), SETTLE_MS (200), REFERENCE_BUDGET_MS (calibrated),
 CHECK_TIMEOUT_MS (600000), VETO_TIMEOUT_MS (3600000), QUERY_TIMEOUT_MS (10000), ENVELOPE ({}), `warmup()`, and
@@ -16,7 +16,9 @@ candidate bytes with a safe decoder (no pickle, no eval).
 
 `cases` may take one parameter. It then receives a 256-bit integer that the driver draws in the reference stage,
 after the artifact digest is recorded, and must derive every case from it. Without the parameter the spec draws
-its own randomness and the plan records that.
+its own randomness and the plan records that. A draw with two equal cases in a batch, or two equal batches, is
+discarded and drawn again, with a new integer, at most DRAW_ATTEMPTS times: the verifier pays nothing on equal
+inputs.
 
 ENVELOPE declares the resource envelope the task is defined on: a dict from the manager's envelope fields
 (cpuSet, cgroupCpuMax, cgroupMemoryMax, cpuFrequency, gpu) to the exact text the manager must read there, for
@@ -173,23 +175,28 @@ def seeded(spec) -> bool:
     return bool(inspect.signature(spec.cases).parameters)
 
 
+DRAW_ATTEMPTS = 16
+
+
 def draw_payloads(spec) -> list[bytes]:
-    """Draws the cases and returns one payload per batch."""
-    raw_cases = list(spec.cases(secrets.randbits(256)) if seeded(spec) else spec.cases())
+    """Draws the cases and returns one payload per batch, drawing again while a draw holds a duplicate."""
     batch_size = max(1, int(getattr(spec, "BATCH_SIZE", 1)))
-    batches = [raw_cases[i : i + batch_size] for i in range(0, len(raw_cases), batch_size)]
-    if not batches:
-        raise ValueError("timing_spec.cases() returned no cases")
-    for batch in batches:
-        # Enforce distinct cases within every batch to prevent intra-batch memoization.
-        encoded_items = [json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch]
-        if len(set(encoded_items)) != len(encoded_items):
-            raise ValueError("timing_spec batch contains duplicate cases; distinct cases are required")
-    return [json.dumps(batch, separators=(",", ":")).encode() for batch in batches]
+    for _ in range(DRAW_ATTEMPTS):
+        raw_cases = list(spec.cases(secrets.randbits(256)) if seeded(spec) else spec.cases())
+        if not raw_cases:
+            raise ValueError("timing_spec.cases() returned no cases")
+        batches = [raw_cases[i : i + batch_size] for i in range(0, len(raw_cases), batch_size)]
+        # Distinct cases within a batch rule out memoization inside it; distinct batches are what the verifier pays on.
+        items = [[json.dumps(c, sort_keys=True, separators=(",", ":")) for c in batch] for batch in batches]
+        payloads = [json.dumps(batch, separators=(",", ":")).encode() for batch in batches]
+        if all(len(set(batch)) == len(batch) for batch in items) and len(set(payloads)) == len(payloads):
+            return payloads
+    raise ValueError(f"timing_spec.cases() drew duplicate cases {DRAW_ATTEMPTS} times; distinct cases are required")
 
 
 def reference_repeats(spec) -> int:
-    return max(1, int(getattr(spec, "REFERENCE_REPEATS", 2)))
+    # The verifier pays only on two or more runs before the trials.
+    return max(2, int(getattr(spec, "REFERENCE_REPEATS", 2)))
 
 
 def reference_budget_ms(spec) -> int:

@@ -335,13 +335,16 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(self._run_verifier(noisy.format(noise="1e-3"), spec_path=tolerant)[0], 0)
         self.assertEqual(self._run_verifier(noisy.format(noise="1e-9"))[0], 0)
 
-    def _replay(self, **edits) -> tuple[int, int]:
+    def _replay(self, plan: dict | None = None, **edits) -> tuple[int, int]:
         """The offline payout and certified speedup in thousandths of the last archive with the given fields
-        replaced."""
+        replaced. With `plan`, that plan is both the expected one and the archive's."""
+        plan_path = self.logs_dir / "evaluation-plan.json"
+        if plan is not None:
+            plan_path, edits["plan"] = self.root / "edited-plan.json", plan
+            plan_path.write_text(json.dumps(plan))
         edited = self.root / "edited-archive.json"
         edited.write_text(json.dumps({**self.archive, **edits}))
-        res = subprocess.run([str(VERIFIER_BIN), "verify", str(self.logs_dir / "evaluation-plan.json"), str(edited)],
-                             capture_output=True, text=True)
+        res = subprocess.run([str(VERIFIER_BIN), "verify", str(plan_path), str(edited)], capture_output=True, text=True)
         payout, speedup = res.stdout.splitlines()
         self.assertEqual(res.returncode, 0 if payout == "1" else 1)
         return int(payout), int(speedup.removeprefix("certified speedup (thousandths): "))
@@ -623,6 +626,53 @@ class CertifiedVerifierTests(unittest.TestCase):
         self.assertEqual(stalled("ready"), (0, ["failed ready-timeout"] * 2))
         self.assertEqual(stalled("reply"), (0, ["failed reply-timeout"] * 2))
 
+    def test_plan_limits_above_the_native_range_do_not_wrap(self) -> None:
+        patient = self._write_spec("patient_spec.py", run_body="return lib.square(box)", extra="""
+            READY_TIMEOUT_MS = REPLY_TIMEOUT_MS = REVEAL_TIMEOUT_MS = 2**32
+            MAX_REVEAL_BYTES = 2**64
+        """)
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=patient)
+        self.assertEqual(score, 1, out)
+        self.assertEqual(self.archive["plan"]["maxRevealBytes"], 2**64)
+
+    def test_reply_outside_ascii_is_rejected(self) -> None:
+        binary = HONEST_CANDIDATE + HIJACKED_WORKER.format(body='os.write(fd, b"\\xff" * 64 + b"\\n"); reveal(frame())')
+        score, out = self._run_verifier(binary)
+        self.assertEqual(score, 0, out)
+        self.assertEqual([events[-1] for events in self.archive["trialEvents"]], ["failed reply-bytes"] * 2)
+
+    def test_plan_needs_two_reference_runs_and_a_positive_granularity(self) -> None:
+        once = self._write_spec("once_spec.py", run_body="return lib.square(box)", extra="REFERENCE_REPEATS = 1\n")
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=once)
+        self.assertEqual(score, 1, out)
+        plan = self.archive["plan"]
+        self.assertEqual([len(case["referenceRuns"]) for case in plan["cases"]], [2, 2])
+        self.assertEqual(self._replay(plan=plan, isolation="ok")[0], 1)
+        first, *rest = plan["cases"]
+        one_run = {**plan, "cases": [{**first, "referenceRuns": first["referenceRuns"][:1]}, *rest]}
+        self.assertEqual(self._replay(plan=one_run, isolation="ok"), (0, 0))
+        self.assertEqual(self._replay(plan={**plan, "clockGranularityNs": 0}, isolation="ok"), (0, 0))
+
+    def test_duplicate_draw_is_drawn_again(self) -> None:
+        redrawn = self._write_spec("redrawn_spec.py", run_body="return lib.square(box)", extra="""
+            REFERENCE_BUDGET_MS = 2000
+            _draws = []
+            def cases(seed):
+                _draws.append(seed)
+                return {1: [1, 1, 2, 3, 4, 5], 2: [1, 2, 3, 1, 2, 3]}.get(len(_draws), [1, 2, 3, 4, 5, 6])
+        """)
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=redrawn)
+        self.assertEqual(score, 1, out)
+        self.assertEqual(len({case["input"] for case in self.archive["plan"]["cases"]}), 2)
+
+        stuck = self._write_spec("stuck_spec.py", run_body="return lib.square(box)", extra="""
+            REFERENCE_BUDGET_MS = 2000
+            def cases(seed): return [7, 7, 7, 8, 9, 10]
+        """)
+        with self.assertRaises(FileNotFoundError):
+            self._run_verifier(HONEST_CANDIDATE, spec_path=stuck)
+        self.assertEqual(json.loads((self.logs_dir / "evaluation-plan.json").read_text())["cases"], [])
+
     def test_interpreter_must_be_an_absolute_path(self) -> None:
         res = subprocess.run([str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(self.logs_dir),
                               "--python", "python3"], capture_output=True, text=True)
@@ -826,7 +876,7 @@ class CertifiedVerifierTests(unittest.TestCase):
     def test_command_line_is_strict(self) -> None:
         run = [str(VERIFIER_BIN), "run", str(self.spec_path), "--logs-dir", str(self.logs_dir)]
         for args in (run + ["--", "true"], run + ["--no-such-flag"], run + [shutil.which("true")],
-                     [str(VERIFIER_BIN), "verify", "plan.json"]):
+                     [str(VERIFIER_BIN), "verify", "plan.json"], [str(VERIFIER_BIN), "drive", "plan.json"]):
             res = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(res.returncode, 2, (args, res.stderr))
             self.assertIn("absolute" if "--" in args else "usage", res.stderr)

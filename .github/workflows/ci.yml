@@ -9,8 +9,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Lean toolchain
         run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain none
+          curl -sSfL -o "$RUNNER_TEMP/elan.tar.gz" \
+            https://github.com/leanprover/elan/releases/download/v4.1.2/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "f81c2e48c1588d4612cd2c8851947898a45ac8d72748a07dff3a5694f1cf589b  $RUNNER_TEMP/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Build Lean 4 proofs and check axioms
         working-directory: proofs
@@ -22,7 +25,8 @@ jobs:
               reload_mismatch_pays_zero open_reference_window_pays_zero veto_only_lowers unset_veto_pays_zero \
               blind_answers_count worker_blind_count prepared_answers_count honest_archive_tight \
               honest_speedup_archive_paid honest_deadline_archive_paid \
-              environmentStable_iff unmet_declaration_pays_zero verifyRun_sound_in_envelope; do
+              environmentStable_iff unmet_declaration_pays_zero verifyRun_sound_in_envelope \
+              weak_parameters_pay_zero timing_guarantee reference_lower_bound_sound; do
             grep "\.$theorem'.*axioms" "$RUNNER_TEMP/proofs.log"
           done
           ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"

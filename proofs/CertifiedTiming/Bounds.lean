@@ -867,8 +867,7 @@ private theorem task_facts {p : EvaluationPlan} {verdicts : List Verdict} {hs : 
 /-- The manifest cases of a plan and post-pass given record by record. -/
 private theorem caseSpecs_map (ws : List CaseRecord) :
     caseSpecs (ws.map (·.case)) (ws.map (·.postRuns)) = ws.map fun w =>
-      ⟨ascii w.case.input,
-        .measured (w.case.referenceRuns ++ w.postRuns) (replyFrame w.case.referenceDigest)⟩ := by
+      ⟨ascii w.case.input, ⟨w.case.referenceRuns, w.postRuns, replyFrame w.case.referenceDigest⟩⟩ := by
   induction ws with
   | nil => rfl
   | cons w ws ih => simp [caseSpecs, ih]
@@ -880,22 +879,22 @@ private theorem reference_bounds (T : Task) (clock : ClockModel) :
       (∀ w ∈ ws, isCompleteReply (replyFrame w.case.referenceDigest) = true ∧
         T.referenceValid (T.generateInput (ascii w.case.input))
           (replyFrame w.case.referenceDigest) = true ∧
-        w.case.referenceRuns ++ w.postRuns ≠ [] ∧
+        w.case.referenceRuns ≠ [] ∧
         ∀ run ∈ w.case.referenceRuns ++ w.postRuns,
           clock.SpansAtLeast run.startReading run.endReading w.refTrue) →
-      ∃ bounds, (ws.map fun w => (⟨ascii w.case.input, .measured
-          (w.case.referenceRuns ++ w.postRuns)
-          (replyFrame w.case.referenceDigest)⟩ : CaseSpec)).mapM
+      ∃ bounds, (ws.map fun w => (⟨ascii w.case.input, ⟨w.case.referenceRuns, w.postRuns,
+          replyFrame w.case.referenceDigest⟩⟩ : CaseSpec)).mapM
             (CaseSpec.referenceLowerBound T clock) = some bounds ∧
         Pointwise (fun w L => clock.honestLower w.refTrue ≤ L) ws bounds
   | [], _ => ⟨[], rfl, .nil⟩
   | w :: ws, h => by
     obtain ⟨hFrame, hValid, hNonempty, hRuns⟩ := h w (List.mem_cons_self ..)
-    obtain ⟨bound, hBound, hLe⟩ := honestLower_le_referenceRunsLowerBound hNonempty hRuns
+    obtain ⟨bound, hBound, hLe⟩ := honestLower_le_referenceRunsLowerBound
+      (runs := w.case.referenceRuns ++ w.postRuns) (by simp [hNonempty]) hRuns
     obtain ⟨bounds, hBounds, hLes⟩ :=
       reference_bounds T clock ws fun w' hw' => h w' (List.mem_cons_of_mem _ hw')
     refine ⟨bound :: bounds, ?_, .cons hLe hLes⟩
-    simp [List.mapM_cons, CaseSpec.referenceLowerBound, hFrame, hValid, hBound, hBounds]
+    simp [List.mapM_cons, CaseSpec.referenceLowerBound, hNonempty, hFrame, hValid, hBound, hBounds]
 
 /-- If each trial log passes `checkTrial` with its certified result, the logs pass together. -/
 private theorem trials_checked (T : Task) (π : TimingPolicy) (p : EvaluationPlan)
@@ -916,7 +915,7 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     ∃ refBounds, Pointwise (fun w L => p.clock.honestLower w.refTrue ≤ L) hs refBounds ∧
       verifyRun p a = p.score refBounds (hs.map (·.certified p)) ∧
       certifiedSpeedupMilli p a = speedupMilli refBounds (hs.map (·.certified p)) := by
-  obtain ⟨hPlan, hInputs, hPostNonempty⟩ := RunArchive.admissible_core h.admissible
+  obtain ⟨hPlan, hInputs, -, hTwo⟩ := RunArchive.admissible_core h.admissible
   have hKeys : (p.cases.map fun c => ascii c.input).Nodup := by
     have : ((p.cases.map TestCase.input).map ascii).Nodup :=
       List.Pairwise.map ascii (fun _ _ hne heq => hne (ascii_injective heq)) hInputs
@@ -925,9 +924,9 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     task_facts h.cases h.verdicts hw (h.honest w hw).accepted (h.honest w hw).reloaded
   obtain ⟨refBounds, hRef, hLe⟩ := reference_bounds (p.toTask a.verdicts) p.clock hs fun w hw =>
     ⟨isCompleteReply_replyFrame (h.honest w hw).referenceDigest, (hFacts w hw).2,
-      fun hEmpty => hPostNonempty (by
-        rw [h.postReference]
-        exact List.mem_map.2 ⟨w, hw, (List.append_eq_nil_iff.1 hEmpty).2⟩),
+      fun hEmpty => by
+        have := hTwo w.case (h.cases ▸ List.mem_map.2 ⟨w, hw, rfl⟩)
+        simp [hEmpty] at this,
       (h.honest w hw).reference⟩
   have hTrials := trials_checked (p.toTask a.verdicts) ⟨ascii p.schema, p.deadlineNs, p.clock⟩ p
     (fun w => runProtocol (p.toTask a.verdicts) []
@@ -940,8 +939,8 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     simp [checkTrial, compliantEvents, CaseRecord.binding, CaseRecord.certified, hOrdered, hFrame,
       hRate, hInput, (hFacts w hw).1]
   have hSpecs : (p.toManifest a.postReference).cases = hs.map fun w =>
-      (⟨ascii w.case.input, .measured (w.case.referenceRuns ++ w.postRuns)
-        (replyFrame w.case.referenceDigest)⟩ : CaseSpec) := by
+      (⟨ascii w.case.input, ⟨w.case.referenceRuns, w.postRuns,
+        replyFrame w.case.referenceDigest⟩⟩ : CaseSpec) := by
     simp only [EvaluationPlan.toManifest, h.cases, h.postReference, caseSpecs_map]
   have hEval : ∀ score : ScoringRule Nat,
       evaluate { p.toEvaluator a.verdicts with score := fun _ => score }
@@ -955,11 +954,6 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
     have hChecker : (p.toManifest a.postReference).checkerVersion =
         (p.toEvaluator a.verdicts).checkerVersion := rfl
     have hRuleId : (p.toManifest a.postReference).ruleId = (p.toEvaluator a.verdicts).ruleId := rfl
-    have hMode : (p.toManifest a.postReference).referenceMode =
-        (p.toEvaluator a.verdicts).referenceMode := rfl
-    have hAll : (p.toManifest a.postReference).cases.all
-        (fun c => (p.toEvaluator a.verdicts).referenceMode.allows c.reference) = true := by
-      rw [hSpecs]; simp [EvaluationPlan.toEvaluator, ReferenceMode.allows]
     have hNe : (p.toManifest a.postReference).cases ≠ [] := by
       rw [hSpecs]; simpa using h.nonempty
     have hRef' : (p.toManifest a.postReference).cases.mapM (CaseSpec.referenceLowerBound
@@ -982,7 +976,7 @@ private theorem honest_archive_score {p : EvaluationPlan} {a : RunArchive} {hs :
       simp only [checkAllTrials, hNodup, ↓reduceIte]
       exact hTrials
     intro score
-    simp [evaluate, guard, hManifest, hTask, hChecker, hRuleId, hMode, hAll, hNe, hRef', hCand]
+    simp [evaluate, guard, hManifest, hTask, hChecker, hRuleId, hNe, hRef', hCand]
   refine ⟨refBounds, hLe, ?_, ?_⟩
   · have := hEval p.score
     simp only [verifyRun, withVeto, h.admissible, RunArchive.timingPayout, payout, ↓reduceIte]

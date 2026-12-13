@@ -8,8 +8,8 @@ Instantiates the timing guarantee on a concrete two-case 3-vertex graph isomorph
 
 * `honest_graph_campaign_passes` — proves both sides of the theorem are non-vacuously inhabited:
   a fast submission (500 ticks vs 3,000,000-tick reference) passes with reward 1.
-* `slow_graph_campaign_rejected` — proves a slow submission (1,000 ticks, only 3,000×) receives
-  reward 0 under any sound archive opener and any self-reported worker diagnostics.
+* `slow_graph_campaign_rejected` — proves a slow submission (1,000 ticks, only 3,000×) earns and
+  is paid reward 0 whatever diagnostics its workers report.
 * `baseline_tampering_rejected` — models a Muse-style reference inflation (doubling the reference
   time from 3,000,000 to 6,000,000 ticks) and proves the committed evaluation plan rejects it.
 -/
@@ -42,8 +42,7 @@ def graphIsoTask : Task where
   referenceValid := isIsomorphism
 
 private def evaluator : Evaluator Nat :=
-  ⟨ascii "three-vertex-iso", [1], ascii "geomean-5000", .measured, graphIsoTask,
-    fun _ => speedupRule 5000 1⟩
+  ⟨ascii "three-vertex-iso", [1], ascii "geomean-5000", graphIsoTask, fun _ => speedupRule 5000 1⟩
 
 private def replyA : Bytes := [1, 0, 2, 10]
 private def replyB : Bytes := [2, 1, 0, 10]
@@ -53,13 +52,12 @@ private def makeManifest (refTicks : Nat) : EvaluationManifest where
   policy := ⟨evaluator.taskId, 1000, ⟨0, 0⟩⟩
   checkerVersion := evaluator.checkerVersion
   ruleId := evaluator.ruleId
-  referenceMode := .measured
   candidateArtifact := [11]
   referenceArtifact := [12]
   candidateClock := [21]
   referenceClock := [22]
   referenceClockModel := ⟨0, 0⟩
-  cases := [⟨[1], .measured [⟨0, refTicks⟩] replyA⟩, ⟨[2], .measured [⟨0, refTicks⟩] replyB⟩]
+  cases := [⟨[1], ⟨[⟨0, refTicks⟩], [], replyA⟩⟩, ⟨[2], ⟨[⟨0, refTicks⟩], [], replyB⟩⟩]
 
 private def committedPlan := makeManifest 3000000
 
@@ -73,19 +71,18 @@ private def makeBundle (ticksA ticksB : Nat) : EvaluationBundle :=
 
 /-- Clean reference runs for both cases (10 ticks after the last inner sample are omitted from
 the reference lower bound). -/
-private def cleanRef (caseId reply : Bytes) : ReferenceExecution where
+private def cleanRef (caseId : Bytes) : ReferenceExecution where
   runId := committedPlan.runId
   artifact := committedPlan.referenceArtifact
   clockId := committedPlan.referenceClock
   caseId := caseId
   input := graphIsoTask.generateInput caseId
-  reply := reply
   callBegan := 0
   firstSample := ⟨0, 0⟩
   lastSample := ⟨3000000, 3000000⟩
   callEnded := 3000010
 
-private def cleanRefs := [cleanRef [1] replyA, cleanRef [2] replyB]
+private def cleanRefs := [[cleanRef [1]], [cleanRef [2]]]
 
 private def expectedActuals (a b : Nat) : List CandidateResult :=
   [⟨graphIsoTask.generateInput [1], replyA, true, a⟩,
@@ -93,11 +90,9 @@ private def expectedActuals (a b : Nat) : List CandidateResult :=
 
 private theorem faithful_clean_refs :
     Pointwise (FaithfulReference graphIsoTask committedPlan) committedPlan.cases cleanRefs := by
-  apply Pointwise.cons
-  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide) | exact ⟨_, rfl, .head _⟩
-  apply Pointwise.cons
-  · constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide) | exact ⟨_, rfl, .head _⟩
-  exact .nil
+  refine .cons ⟨rfl, fun r hr => ?_⟩ (.cons ⟨rfl, fun r hr => ?_⟩ .nil) <;>
+    (obtain rfl := List.mem_singleton.1 hr
+     constructor <;> first | rfl | decide | (unfold ClockModel.Holds; decide))
 
 private theorem realize_candidate_runs (a b : Nat) (diagA diagB : Bytes) :
     ∃ states : List ExecutionState,
@@ -139,15 +134,12 @@ theorem honest_graph_campaign_passes (diagA diagB : Bytes) :
     · decide
   omega
 
-/-- Slow submission (3,000×) earns 0 under any sound opener and any worker self-reports. -/
+/-- Slow submission (3,000×) earns 0 and is paid 0, whatever its workers report about themselves. -/
 theorem slow_graph_campaign_rejected (diagA diagB : Bytes) :
     ∃ states, FaithfulCandidate evaluator committedPlan (makeBundle 1000 1000) states ∧
       states.map ExecutionState.diagnostics = [[diagA], [diagB]] ∧
       earnedReward 0 evaluator committedPlan cleanRefs states = 0 ∧
-      ∀ (openArchive : EvaluationManifest → Bytes → Option EvaluationBundle) (rawBytes : Bytes),
-        (∀ b, openArchive committedPlan rawBytes = some b →
-          FaithfulCandidate evaluator committedPlan b states) →
-        verifiedArchivePayout 0 evaluator committedPlan openArchive rawBytes = 0 := by
+      payout 0 evaluator committedPlan (makeBundle 1000 1000) = 0 := by
   obtain ⟨states, hCand, hDiags, hActuals⟩ := realize_candidate_runs 1000 1000 diagA diagB
   have hZero : earnedReward 0 evaluator committedPlan cleanRefs states = 0 := by
     unfold earnedReward
@@ -156,12 +148,9 @@ theorem slow_graph_campaign_rejected (diagA diagB : Bytes) :
       rw [hActuals]
       decide +kernel
     · rfl
-  refine ⟨states, hCand, hDiags, hZero, ?_⟩
-  intro openArchive rawBytes hAuth
-  have hBound := verified_archive_timing_guarantee 0 Nat.zero_le
-    (speedupRule_monotone 5000 1) faithful_clean_refs openArchive rawBytes hAuth
+  have hBound := timing_guarantee 0 Nat.zero_le (speedupRule_monotone 5000 1) hCand faithful_clean_refs
   rw [hZero] at hBound
-  exact Nat.eq_zero_of_le_zero hBound
+  exact ⟨states, hCand, hDiags, hZero, Nat.eq_zero_of_le_zero hBound⟩
 
 /-- Substituting an inflated reference time (6,000,000 vs 3,000,000) would flip a naive check,
 but the committed plan rejects it. -/
@@ -198,36 +187,28 @@ example : evaluate evaluator emptyPlan ⟨emptyPlan, []⟩ = none ∧
       compliantEvents graphIsoTask (bindingFor [1]) replyB 0 1 :: validLogs.drop 1⟩ =
       some 0 := by decide +kernel
 
--- Published deadline mode works for deadline evaluators, and is rejected by measured evaluators.
+-- The deadline rule ignores the reference times: every case within 1000 ticks pays, one tick over does not.
 private def deadlineEvaluator : Evaluator Nat :=
-  { evaluator with
-    ruleId := ascii "deadline"
-    referenceMode := .published
-    score := fun π => deadlineRule π.deadline }
+  { evaluator with ruleId := ascii "deadline", score := fun π => deadlineRule π.deadline }
 
-private def publishedPlan :=
-  { committedPlan with
-    referenceMode := .published
-    ruleId := deadlineEvaluator.ruleId
-    cases := [⟨[1], .published 3000000⟩, ⟨[2], .published 3000000⟩] }
+private def deadlinePlan := { committedPlan with ruleId := deadlineEvaluator.ruleId }
 
-private def mismatchedModePlan := { committedPlan with cases := publishedPlan.cases }
-
-example : evaluate deadlineEvaluator publishedPlan ⟨publishedPlan, (makeBundle 1000 1000).trialLogs⟩ = some 1 ∧
-    evaluate deadlineEvaluator publishedPlan ⟨publishedPlan, (makeBundle 1001 1000).trialLogs⟩ = some 0 ∧
-    evaluate evaluator mismatchedModePlan ⟨mismatchedModePlan, validLogs⟩ = none := by decide +kernel
+example : evaluate deadlineEvaluator deadlinePlan ⟨deadlinePlan, (makeBundle 1000 1000).trialLogs⟩ = some 1 ∧
+    evaluate deadlineEvaluator deadlinePlan ⟨deadlinePlan, (makeBundle 1001 1000).trialLogs⟩ = some 0 := by
+  decide +kernel
 
 -- Reversed reference clocks and wrong reference replies are rejected; 2g is subtracted conservatively.
-example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured [⟨99, 10⟩] replyA⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], .measured [⟨0, 10⟩] replyB⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 20⟩] replyA⟩ = some 0 ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 23⟩] replyA⟩ = some 3 := by decide +kernel
+example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], ⟨[⟨99, 10⟩], [], replyA⟩⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 0⟩ ⟨[1], ⟨[⟨0, 10⟩], [], replyB⟩⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], ⟨[⟨10, 20⟩], [], replyA⟩⟩ = some 0 ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], ⟨[⟨10, 23⟩], [], replyA⟩⟩ = some 3 := by decide +kernel
 
--- Several reference runs certify the minimum of their bounds. No run, or one reversed run, certifies
--- nothing.
-example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 23⟩, ⟨30, 41⟩, ⟨50, 70⟩] replyA⟩ = some 1 ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [] replyA⟩ = none ∧
-    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], .measured [⟨10, 23⟩, ⟨41, 30⟩] replyA⟩ = none := by
+-- Several reference runs certify the minimum of their bounds, whether timed before or after the trials.
+-- No run before the trials, or one reversed run, certifies nothing.
+example : CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], ⟨[⟨10, 23⟩, ⟨30, 41⟩], [⟨50, 70⟩], replyA⟩⟩ = some 1 ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], ⟨[⟨30, 50⟩], [⟨10, 23⟩], replyA⟩⟩ = some 3 ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], ⟨[], [⟨10, 23⟩], replyA⟩⟩ = none ∧
+    CaseSpec.referenceLowerBound graphIsoTask ⟨0, 5⟩ ⟨[1], ⟨[⟨10, 23⟩], [⟨41, 30⟩], replyA⟩⟩ = none := by
   decide +kernel
 
 -- Interval clock model at 1000 ppm with 5 ticks of granularity: a measured 1,001,010 ticks certifies

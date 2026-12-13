@@ -29,6 +29,7 @@ def Worker : Type := WorkerPointed.type
 
 instance : Nonempty Worker := WorkerPointed.property
 
+/-- The candidate clock in nanoseconds. A read the kernel refuses raises instead of returning 0. -/
 @[extern "ct_clock_boottime_ns"]
 opaque clockBoottimeNs : IO UInt64
 
@@ -96,6 +97,9 @@ opaque workerSpawn (args : @& Array String) (env : @& Array String) (uid : UInt3
 @[extern "ct_worker_write"]
 opaque workerWrite (w : @& Worker) (data : @& String) (timeoutMs : UInt32) : IO Bool
 
+/-- Reads the worker's output through the first newline, at most `maxBytes`. Returns the status and
+the frame: `"frame"`, or `"eof"`, `"limit"`, `"timeout"`, or `"bytes"` when the frame holds a byte
+outside ASCII, whose text is then withheld. -/
 @[extern "ct_worker_read_frame"]
 opaque workerReadFrame (w : @& Worker) (maxBytes : UInt32) (timeoutMs : UInt32) (oneByte : Bool) :
     IO (String × String)

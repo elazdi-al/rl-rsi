@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -207,10 +208,24 @@ static int opens(const char *path) {
 #define REFERENCE_CLOCK CLOCK_MONOTONIC
 #endif
 
+/* UINT64_MAX stands for a read that failed. A deadline has then passed, a step from or to it is never the
+ * smallest, and the reading handed to Lean raises instead of returning a number. */
 static uint64_t clock_ns(clockid_t id) {
     struct timespec ts;
-    if (clock_gettime(id, &ts) != 0) return 0;
+    if (clock_gettime(id, &ts) != 0) return UINT64_MAX;
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+/* The time left until `deadline` as a poll timeout: a wait above INT_MAX ms would turn negative and never end. */
+static int poll_wait_ms(uint64_t deadline, uint64_t now) {
+    uint64_t ms = (deadline - now) / 1000000ULL + 1;
+    return ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms;
+}
+
+/* Bytes from a child become a Lean string only if every one is ASCII. */
+static int all_ascii(const char *p, size_t n) {
+    for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] >= 0x80) return 0;
+    return 1;
 }
 
 static uint64_t monotonic_ns(void) {
@@ -244,9 +259,20 @@ static void close_inherited_fds(void) {
 #if defined(__linux__) && defined(__NR_close_range)
     if (syscall(__NR_close_range, 3U, ~0U, 0U) == 0) return;
 #endif
+    DIR *dir = opendir("/dev/fd");
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != NULL) {
+            /* Parsed by hand: the C library the toolchain links against lacks the symbol atoi resolves to. */
+            int fd = 0;
+            for (const char *digit = entry->d_name; *digit >= '0' && *digit <= '9'; digit++) fd = fd * 10 + (*digit - '0');
+            if (fd >= 3 && fd != dirfd(dir)) close(fd);
+        }
+        closedir(dir);
+        return;
+    }
     long max = sysconf(_SC_OPEN_MAX);
-    if (max <= 0 || max > 65536) max = 65536;
-    for (int fd = 3; fd < max; fd++) close(fd);
+    for (long fd = 3; fd < max; fd++) close((int)fd);
 }
 
 /* Runs in a forked child before exec. With `strict` every step must succeed and the drop is verified
@@ -402,7 +428,9 @@ LEAN_EXPORT lean_obj_res ct_write_probe(b_lean_obj_arg paths, uint32_t uid, lean
 
 /* ct_clock_boottime_ns : IO UInt64 */
 LEAN_EXPORT lean_obj_res ct_clock_boottime_ns(lean_obj_arg world) {
-    return lean_io_result_mk_ok(lean_box_uint64(monotonic_ns()));
+    uint64_t now = monotonic_ns();
+    if (now == UINT64_MAX) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("clock read failed")));
+    return lean_io_result_mk_ok(lean_box_uint64(now));
 }
 
 /* ct_boot_id : IO String */
@@ -613,8 +641,9 @@ static void child_output_take(ChildOutput *out, const char *p, size_t n) {
 
 static lean_obj_res child_result(const char *status, const char *head, size_t head_len) {
     lean_object *pair = lean_alloc_ctor(0, 2, 0);
-    lean_ctor_set(pair, 0, lean_mk_string(status));
-    lean_ctor_set(pair, 1, lean_mk_string_from_bytes(head ? head : "", head_len));
+    int text = !head || all_ascii(head, head_len);
+    lean_ctor_set(pair, 0, lean_mk_string(text ? status : "bad-output"));
+    lean_ctor_set(pair, 1, lean_mk_string_from_bytes(head && text ? head : "", head && text ? head_len : 0));
     return lean_io_result_mk_ok(pair);
 }
 
@@ -820,10 +849,9 @@ LEAN_EXPORT lean_obj_res ct_worker_spawn(
         return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("worker could not be started")));
     }
     if (pid == 0) {
-        dup2(p_in[0], 0);
-        dup2(p_out[1], 1);
         int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
+        if (devnull < 0 || dup2(p_in[0], 0) < 0 || dup2(p_out[1], 1) < 0 || dup2(devnull, 2) < 0) _exit(127);
+        close(devnull);
         close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
         if (chdir(home) != 0) _exit(127);
         enter_sandbox((uid_t)uid, strict, view);
@@ -860,9 +888,8 @@ LEAN_EXPORT lean_obj_res ct_worker_write(b_lean_obj_arg wobj, b_lean_obj_arg dat
     while (off < len) {
         uint64_t now = monotonic_ns();
         if (now >= deadline) return lean_io_result_mk_ok(lean_box(0));
-        int wait_ms = (int)((deadline - now) / 1000000ULL) + 1;
         struct pollfd pfd = { .fd = w->in_fd, .events = POLLOUT, .revents = 0 };
-        int rc = poll(&pfd, 1, wait_ms);
+        int rc = poll(&pfd, 1, poll_wait_ms(deadline, now));
         if (rc <= 0) {
             if (rc < 0 && errno == EINTR) continue;
             return lean_io_result_mk_ok(lean_box(0));
@@ -881,7 +908,8 @@ LEAN_EXPORT lean_obj_res ct_worker_write(b_lean_obj_arg wobj, b_lean_obj_arg dat
 
 /* ct_worker_read_frame : Worker -> UInt32 -> UInt32 -> UInt8 -> IO (Prod String String)
  * Reads through the first '\n', bounded by max_bytes. Returns (status, frame) where
- * status is "frame", "eof", "limit", or "timeout". */
+ * status is "frame", "eof", "limit", "timeout", or "bytes" for a frame with a byte outside ASCII, whose
+ * text is then withheld. */
 LEAN_EXPORT lean_obj_res ct_worker_read_frame(
     b_lean_obj_arg wobj, uint32_t max_bytes, uint32_t timeout_ms, uint8_t one_byte, lean_obj_arg world
 ) {
@@ -897,9 +925,8 @@ LEAN_EXPORT lean_obj_res ct_worker_read_frame(
             if (len >= cap) { status = "limit"; break; }
             uint64_t now = monotonic_ns();
             if (now >= deadline) { status = "timeout"; break; }
-            int wait_ms = (int)((deadline - now) / 1000000ULL) + 1;
             struct pollfd pfd = { .fd = w->out_fd, .events = POLLIN, .revents = 0 };
-            int rc = poll(&pfd, 1, wait_ms);
+            int rc = poll(&pfd, 1, poll_wait_ms(deadline, now));
             if (rc < 0 && errno == EINTR) continue;
             if (rc <= 0) { status = "timeout"; break; }
             size_t want = one_byte ? 1 : (cap - len);
@@ -918,6 +945,7 @@ LEAN_EXPORT lean_obj_res ct_worker_read_frame(
             }
         }
     }
+    if (!all_ascii(buf, len)) { status = "bytes"; len = 0; }
     lean_object *s_status = lean_mk_string(status);
     lean_object *s_frame = lean_mk_string_from_bytes(buf, len);
     free(buf);
@@ -934,7 +962,7 @@ static const char *read_exact(CtWorker *w, char *buf, size_t want, uint64_t dead
         uint64_t now = monotonic_ns();
         if (now >= deadline) return "timeout";
         struct pollfd pfd = { .fd = w->out_fd, .events = POLLIN, .revents = 0 };
-        int rc = poll(&pfd, 1, (int)((deadline - now) / 1000000ULL) + 1);
+        int rc = poll(&pfd, 1, poll_wait_ms(deadline, now));
         if (rc < 0 && errno == EINTR) continue;
         if (rc <= 0) return "timeout";
         ssize_t n = read(w->out_fd, buf + len, want - len);

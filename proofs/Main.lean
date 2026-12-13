@@ -35,8 +35,6 @@ Usage:
     Verifies a recorded archive offline against the expected plan. Prints the payout, `0` or `1`,
     on the first line and the certified geometric-mean speedup in thousandths on the second. Exits
     0 iff the payout is 1.
-* `timing-verifier drive <evaluation-plan.json>`
-    Runs the formally verified protocol state machine over stdin/stdout for one case.
 -/
 def main : List String → IO UInt32
   | "run" :: specPath :: rest => do
@@ -59,10 +57,6 @@ def main : List String → IO UInt32
     let speedup := ((decodeJson archiveJson RunArchive).map (certifiedSpeedupMilli plan)).getD 0
     IO.println s!"certified speedup (thousandths): {speedup}"
     return if payout == 1 then 0 else 1
-  | ["drive", planPath] => do
-    let some plan := decodeJson (← IO.FS.readFile planPath) EvaluationPlan | return 1
-    let _ ← driveProtocolIO (plan.toTask [])
-    return 0
   | _ => do
-    IO.eprintln "usage: timing-verifier run <spec.py> [...] | verify <plan.json> <archive.json> | drive <plan.json>"
+    IO.eprintln "usage: timing-verifier run <spec.py> [...] | verify <plan.json> <archive.json>"
     return 2
