@@ -119,13 +119,16 @@ def up(checkpoint, gpu):
         KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
         with os.fdopen(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             f.write(secrets.token_urlsafe(32))
-    others = [a for a in serving() if a != app_name(checkpoint)]
+    apps = serving()
+    others = [a for a in apps if a != app_name(checkpoint)]
     if len(others) >= MAX_APPS:
         raise SystemExit(f"{MAX_APPS} checkpoints are served already: {others}")
     env = {"RL_RSI_CHECKPOINT": checkpoint, "RL_RSI_GPU": gpu}
     # The function's report is its last line of output, after whatever the Modal client prints.
     stored = json.loads([line for line in modal_cli("run", f"{__file__}::download", **env).splitlines() if line.startswith('{"checkpoint"')][-1])
-    modal_cli("deploy", __file__, **env)
+    # Deploying over a served checkpoint starts a new container, and requests wait for its weights to load.
+    if app_name(checkpoint) not in apps:
+        modal_cli("deploy", __file__, **env)
     url = modal.Function.from_name(app_name(checkpoint), "serve").get_web_url()
     request = urllib.request.Request(f"{url}/v1/models", headers={"Authorization": f"Bearer {KEY_FILE.read_text().strip()}"})
     start = time.time()
