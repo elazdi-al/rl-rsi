@@ -39,7 +39,8 @@ Executes the certified timing workflow directly from compiled Lean -> C -> nativ
 6. **Payout.** `verifyRun`, the function proved sound in `Verifier.lean`, evaluated in-process.
 
 Every driver stage reads its inputs from the manager on stdin and returns its results on stdout
-(`Platform.runChild`). Every child, trusted stage, worker and veto alike, starts with the environment
+(`Platform.runChild`). The stages run in the worker's sandbox under a second unprivileged account,
+with the same system-call filter and CPU set. Every child, trusted stage, worker and veto alike, starts with the environment
 the manager constructs (`childEnvironment` in the plan, then `HOME` and `TMPDIR`) and inherits no
 variable, so the reference runs and the workers cannot differ in one. Each has a private working
 directory that is removed after it, and where the kernel offers Landlock each runs under the same
@@ -53,8 +54,10 @@ namespace CertifiedTiming.Runner
 open CertifiedTiming CertifiedTiming.Verifier CertifiedTiming.Platform Lean
 
 def unprivilegedUid : UInt32 := 65534
-/-- The uid of the trusted driver stages. 0 keeps the manager's uid. -/
-def trustedUid : UInt32 := 0
+/-- The account of the trusted driver stages (prepare, reference, post-pass, checker): unprivileged and
+distinct from the worker's, so no trusted process handles worker bytes as root and no worker can
+signal or trace a trusted process. -/
+def trustedUid : UInt32 := 65533
 def readyFrameBytes : UInt32 := 256
 /-- A commitment frame is 64 hex digits and a newline. Reading no further leaves the reveal that
 follows it in the pipe. -/
@@ -193,6 +196,9 @@ structure RunConfig where
   /-- Whether every child that runs task code is put under the file-system view. Set by `runWorkflow`
   from its probe. -/
   restrictView : Bool := false
+  /-- Whether the sandbox must come into force in every child, which is the case under isolation. Set
+  by `runWorkflow`. -/
+  strict : Bool := false
 
 /-- Runs one trusted driver stage. `request` and then the files of `inputFiles` reach it as frames on
 stdin, the first frame of its stdout is decoded as `α`, and later frames are stored as
@@ -201,7 +207,7 @@ def runStage (cfg : RunConfig) (α : Type) [FromJson α] (mode : Array String)
     (request : List (String × Json)) (timeoutMs : Nat) (inputFiles : Array String := #[])
     (outPrefix : String := "") : IO (Except String α) := do
   let (status, head) ← runChild (#[cfg.python, "-I", "-B", cfg.driverPath] ++ mode) cfg.childEnv
-    trustedUid false cfg.restrictView (Json.mkObj request).compress inputFiles outPrefix 0
+    trustedUid cfg.strict cfg.restrictView (Json.mkObj request).compress inputFiles outPrefix 0
     (clampUInt64 timeoutMs)
   if status != "ok" then return .error status
   return match decodeJson head α with
@@ -213,7 +219,7 @@ native C `CLOCK_BOOTTIME` readings, then collects the reveal into `reveal-<index
 transcript and the verdict record with the checker's fields still unset. The nonce is drawn here, at
 the issue step, and reaches the worker in the same write as the case. -/
 def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : String)
-    (strict : Bool) (index : Nat) (tc : TestCase) (payload : String) : IO (List String × Verdict) := do
+    (index : Nat) (tc : TestCase) (payload : String) : IO (List String × Verdict) := do
   let task := plan.toTask []
   let logs := System.FilePath.mk cfg.logsDir
   let mut replies : List PlatformReply := []
@@ -231,7 +237,7 @@ def runIsolatedTrial (plan : EvaluationPlan) (cfg : RunConfig) (workerInit : Str
           pure (PlatformReply.value (ascii tc.input))
         | .bind =>
           let w ← workerSpawn #[cfg.python, "-I", "-B", cfg.driverPath, "--worker", cfg.appDir]
-            cfg.childEnv unprivilegedUid strict cfg.restrictView
+            cfg.childEnv unprivilegedUid cfg.strict cfg.restrictView
           workerOpt := some w
           let _ ← workerWrite w (workerInit ++ "\n") (clampUInt32 plan.readyTimeoutMs)
           pure (PlatformReply.value (ascii plan.candidateArtifact))
@@ -412,14 +418,18 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
     driverPath := ← absolute cfg.driverPath
     childEnv := #["PATH=" ++ (← IO.getEnv "PATH").getD "/usr/local/bin:/usr/bin:/bin"] }
   reapUid unprivilegedUid
-  let isolation ← isolationCheck cfg.logsDir unprivilegedUid
+  reapUid trustedUid
+  let isolation ← match ← isolationCheck cfg.logsDir unprivilegedUid with
+    | "ok" => do
+      let trusted ← isolationCheck cfg.logsDir trustedUid
+      pure (if trusted == "ok" then "ok" else s!"trusted-account-{trusted}")
+    | reason => pure reason
   if isolation != "ok" && !cfg.allowUnisolated then
     IO.eprintln s!"certified timing verifier stopped: isolation absent ({isolation}), nothing was run. \
       With --allow-unisolated the run proceeds for development and pays 0."
     return 1
-  let strict := isolation == "ok"
   let filesystemView ← filesystemView unprivilegedUid
-  let cfg := { cfg with restrictView := filesystemView == "restricted" }
+  let cfg := { cfg with strict := isolation == "ok", restrictView := filesystemView == "restricted" }
   let specSource ← IO.FS.readFile cfg.specPath
 
   -- Step 1: the driver hashes the artifact and reads the spec's parameters; the manager's own fields
@@ -499,7 +509,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   index := 0
   for (tc, payload) in plan.cases.zip stage.payloads do
     let before ← readEnv
-    let (lines, verdict) ← runIsolatedTrial plan cfg stage.workerInit strict index tc payload
+    let (lines, verdict) ← runIsolatedTrial plan cfg stage.workerInit index tc payload
     environment := environment ++ [before, ← readEnv]
     trialEvents := trialEvents ++ [lines]
     pending := pending ++ [verdict]
@@ -520,7 +530,7 @@ def runWorkflow (cfg : RunConfig) : IO UInt32 := do
   if cfg.vetoCmd.isEmpty then
     return ← finish cfg plan { archive with vetoTestsPassed := true } "none"
   IO.FS.writeFile (logs / "run-archive.json") (toJson archive).compress
-  let (status, _) ← runChild cfg.vetoCmd cfg.childEnv unprivilegedUid strict cfg.restrictView "" #[]
+  let (status, _) ← runChild cfg.vetoCmd cfg.childEnv unprivilegedUid cfg.strict cfg.restrictView "" #[]
     (logs / "veto.log").toString 1 (clampUInt64 plan.vetoTimeoutMs)
   finish cfg plan { archive with vetoTestsPassed := status == "ok" }
     (if status == "ok" then "passed" else s!"failed ({status}), output in veto.log")

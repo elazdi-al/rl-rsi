@@ -281,6 +281,32 @@ class CertifiedVerifierTests(unittest.TestCase):
         os.chown(module, 0, 0)
         self.assertEqual(subprocess.run(cmd, capture_output=True, text=True).returncode, 0)
 
+    @unittest.skipUnless(ISOLATED, "the accounts exist only under isolation")
+    def test_trusted_stages_run_unprivileged_in_the_worker_sandbox(self) -> None:
+        drop = self.root / "drop"
+        drop.mkdir()
+        os.chmod(drop, 0o777)
+        # The spec is executed by every stage and by every worker. Each reports who it is and what it can reach.
+        spec = self._write_spec("accounts_spec.py", run_body="return lib.square(box)", extra=f"""
+            import os, socket
+            def _fails(action):
+                try:
+                    action()
+                except OSError as e:
+                    return type(e).__name__
+            with open(os.path.join({str(drop)!r}, f"{{sys.argv[1]}}-{{os.getpid()}}"), "w") as f:
+                print(sys.argv[1], os.getuid(), os.getgid(), os.getgroups(),
+                      _fails(lambda: open({str(self.logs_dir / "evaluation-plan.json")!r})),
+                      _fails(lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM)),
+                      _fails(lambda: os.sched_setaffinity(0, os.sched_getaffinity(0))), file=f)
+        """)
+        score, out = self._run_verifier(HONEST_CANDIDATE, spec_path=spec)
+        self.assertEqual(score, 1, out)
+        confined = "[] PermissionError PermissionError PermissionError"
+        self.assertEqual(sorted(path.read_text() for path in drop.iterdir()), sorted(
+            [f"--{stage} 65533 65533 {confined}\n" for stage in ("prepare", "reference", "post", "check")]
+            + [f"--worker 65534 65534 {confined}\n"] * 2))
+
     def test_mode_switch_guess_in_timed_run_blocked(self) -> None:
         switching = """\
             import sys

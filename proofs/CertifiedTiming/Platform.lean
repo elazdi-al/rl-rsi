@@ -80,7 +80,8 @@ runs under the file-system view, and fails if that cannot be put in force.
   stderr stays the manager's, so a diagnostic never becomes part of what the manager reads back.
 * `status` is `"ok"` iff the child exited 0 before the deadline with well-formed output; otherwise
   `"exit-<n>"`, `"signal"`, `"timeout"`, `"bad-output"` or `"io"`, and `head` is empty.
-* `uid = 0` keeps the manager's uid; any other uid enters the worker sandbox as that uid. -/
+* `uid = 0` keeps the manager's uid and puts the child in no sandbox, which is for the hardware query
+  alone. Any other uid enters the worker sandbox as that uid. -/
 @[extern "ct_run_child"]
 opaque runChild (args : @& Array String) (env : @& Array String) (uid : UInt32) (strict view : Bool)
     (input : @& String) (inputFiles : @& Array String) (outPrefix : @& String) (raw : UInt8)

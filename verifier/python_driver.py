@@ -36,8 +36,9 @@ before it has elapsed, so its duration tells the candidate nothing about the cas
 stage calibrates it: twice the time to load the reference, draw cases and run them REFERENCE_REPEATS times,
 plus one second, measured on cases it draws for this purpose and discards.
 
-Every mode but `--worker` is a trusted stage. It reads frames from the manager on stdin and writes frames on
-stdout, a frame being an 8-byte big-endian length and that many bytes. The first frame each way is JSON. A stage
+Every mode but `--worker` is a trusted stage. It runs in the worker's sandbox under a second unprivileged
+account, so it needs no more than read access to the reference and to the artifact. It reads frames from the
+manager on stdin and writes frames on stdout, a frame being an 8-byte big-endian length and that many bytes. The first frame each way is JSON. A stage
 never opens the log directory: the manager hands it the spec source, the case payloads and the stored outputs.
 Each stage reports the SHA-256 of what it loaded, and the verifier compares those digests with the plan.
 
