@@ -1,38 +1,39 @@
 \section{From measured performance to certified rewards}\label{sec:certification}
-\subsection{How clock error can change the reward}\label{sec:margin}
-Even when every answer is correct and nobody interferes with the clock, a small measurement error can flip a binary reward. At step 9 the verifier must decide whether the readings rule out a speedup below the target.
+Section~\ref{sec:model} defined what a submission earns using its true execution times. At step~9, the offline verifier has only the record of the run. A measured speedup can reach the target even when the true speedup falls short. We want to award a point only when the measurements rule out that possibility.
 
-Suppose the target is $2\times$ on one case. The fastest reference run measures 100 clock ticks and the candidate measures 50. The ratio $100/50=2$ would earn a point if the readings were exact.
+\subsection{What does the clock tell us?}\label{sec:margin}
+Suppose a task requires a $2\times$ speedup on one case. A \emph{tick} is the unit in which the clock reports time. The measured durations are $\hat t_{\mathrm{ref}}=100$ ticks for the fastest reference run and $\hat t_{\mathrm{cand}}=50$ ticks for the candidate. The measured speedup is $2\times$.
 
-Assume no clock drift and at most one tick of error per reading. The start and stop readings can err in opposite directions, so each duration can be off by two ticks.
+Each duration comes from subtracting a start reading from a stop reading. Suppose the clock has no drift and each reading can be off by one tick. If the start reads one tick low and the stop one tick high, the difference is two ticks too large. Reversing the errors makes it two ticks too small.
+
+\subsection{Which speedup can we certify?}\label{sec:bounds-example}
+Overestimating the reference time or underestimating the candidate time makes the candidate look faster. To avoid both errors, the verifier uses two bounds for each case $i$.
+\begin{itemize}[label=\textendash,leftmargin=1.5em]
+\item \textbf{Reference lower bound $L_i$.} The reference took at least $L_i$ ticks, so $L_i\le\trefi$.
+\item \textbf{Candidate upper bound $U_i$.} The candidate took at most $U_i$ ticks, so $\tcandi\le U_i$ for a valid exchange.
+\end{itemize}
+In our example, the verifier can justify only
 \[
- \underbrace{L=100-2=98}_{\text{reference took at least 98 ticks}}
- \qquad\qquad
- \underbrace{U=50+2=52}_{\text{candidate took at most 52 ticks}}
+ \underbrace{\frac{100-2}{50+2}=\frac{98}{52}\approx1.88}_{\text{certified speedup}}
+ \quad < \quad
+ \underbrace{\frac{100}{50}=2}_{\text{measured speedup}}.
 \]
-The smallest speedup these bounds allow is $L/U=98/52\approx1.88$. The verifier gives zero because the true speedup could fall short. A genuine $2\times$ speedup could therefore go unrewarded.
+The verifier awards zero. The candidate may have met the target, but the readings leave room for a slower run. If the candidate instead measures 47 ticks, the bound becomes $98/(47+2)=2$. The verifier can then award the point if all other checks pass.
 
-At 47 ticks, even the least favorable ratio is $98/(47+2)=2$. If all checks pass, the verifier awards the point.
-
-\subsection{What can the verifier safely pay?}
-The verifier observes clock readings. To use conservative bounds in place of the true times, we require that a faster reference or a slower candidate can never raise the score.
+\subsection{How do the bounds determine the reward?}
+For several cases, the verifier passes the lists $L$ and $U$ to the same rule $S$ that defines the earned score. This works whenever shortening a reference time or lengthening a candidate time cannot increase the score.
 
 \begin{definition}[Monotone reward rule]\label{def:rule}
-A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
+A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if, comparing lists case by case,
 \[
- t\le t',\quad u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u').
+ \tref\le t'_{\mathrm{ref}},\quad t'_{\mathrm{cand}}\le\tcand
+ \quad\Longrightarrow\quad S(\tref,\tcand)\le S(t'_{\mathrm{ref}},t'_{\mathrm{cand}}).
 \]
 \end{definition}
-Compare lists case by case. On accepted trials, if the reference lower bounds $L$ and candidate upper bounds $U$ satisfy $L\le\tref$ and $\tcand\le U$, the payout obeys
+The verifier assigns $P=S(L,U)$ when all checks pass and $P=0$ otherwise. Since $S$ is nonnegative, $P$ cannot exceed $S(L,U)$. Whenever the bounds hold, monotonicity gives
 \[
  \underbrace{P}_{\text{assigned reward}}\ \le\
- \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
- \underbrace{S(\tref,\tcand)}_{\text{reward using the true durations}}
+ \underbrace{S(L,U)}_{\text{score using the bounds}}\ \le\
+ \underbrace{S(\tref,\tcand)}_{\text{score using the true durations}}.
 \]
-
-The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
-
-For a one-point task, a point certifies success. A reward of zero is inconclusive because the true times may satisfy the reward rule even when the conservative bounds do not.
-
-The timing inequality covers runs with valid measurements. To establish $P\le P^\star$ for every run, the verifier must also withhold payment when the resource limits fail.
 \clearpage

@@ -1,18 +1,32 @@
 \section{Our proposed verifier}\label{sec:overview}
+We propose a workflow that separates running the submitted code from measuring its performance and deciding its reward. We first establish a baseline, then time the candidate in isolation. A verifier uses the evidence collected during these steps to decide whether the submission earned a point.
+
 \subsection{Design principles}
-First, finish timing the reference before loading the candidate. Second, keep the clock outside the candidate's control. The worker should see each hidden input only after timing starts and commit to an answer before timing stops. Finally, keep enough evidence for someone else to check the reward without running the submitted code again.
+The NetworkX incident shows why the baseline needs protection. The same concern applies to the clock, the answers and the evidence used to award a point. We require the workflow to satisfy five conditions.
 
-\subsection{Components and responsibilities}
-The \textbf{agent} writes the candidate. The trusted \textbf{task manager} records the evaluation plan, including the test cases, resource limits and scoring rule. It runs the \textbf{reference} to obtain baseline times and answers. It then loads the candidate into an \textbf{isolated worker}. The worker executes the code and returns its outputs. The manager times the exchange.
+\begin{itemize}[label=\textendash,leftmargin=1.5em,itemsep=5pt]
+\item \textbf{Independent baseline.} All reference timings used to establish the baseline must be recorded before any submitted code runs. The candidate must have no access to those records.
+\item \textbf{External timing.} A trusted component outside the candidate's process must control the clock and record when each timed exchange starts and ends.
+\item \textbf{Hidden inputs.} The candidate must first receive each test case after timing starts, so it cannot use advance access to that case to move work outside the timed interval.
+\item \textbf{Commitment to an answer.} Before timing ends, the candidate must commit to one answer. The grader must reject any later answer that fails to match that commitment.
+\item \textbf{Reproducible scoring.} The evaluation must preserve the rules, measurements and verdicts needed to recompute the reward without executing the candidate again.
+\end{itemize}
 
-The \textbf{checker} decides whether each answer is valid. For the NetworkX task, it compares each yes-or-no answer with the reference answer. The manager keeps a \emph{record} of what happened, including the times, outputs and checker verdicts. The \textbf{offline verifier} compares that record with the plan and computes one reward for the submission.
-
-One detail matters for timing. Sending a large answer can take time. How can the manager stop the clock as soon as the worker has settled on an answer and still check that answer later?
 \clearpage
 \subsection{Evaluation workflow}
-The worker first sends a short fingerprint of its answer, called a \emph{digest}. A fresh random value from the manager, the \emph{nonce}, ties the digest to this particular test. The manager stops timing when the digest arrives. Once the worker sends the full answer, the checker can recompute the digest and compare the two.
+Figure~\ref{fig:workflow} follows one submission from task assignment to a single reward. Six roles keep the candidate separate from the decisions that determine its score.
+\begin{itemize}[label=\textendash,leftmargin=1.5em,itemsep=2pt]
+\item \textbf{Agent.} Writes and submits the candidate program.
+\item \textbf{Task manager.} Sets the evaluation plan, times the worker and records the exchanges and verdicts.
+\item \textbf{Reference.} Provides trusted answers and baseline times for the hidden cases.
+\item \textbf{Isolated worker.} Runs the candidate on each input and returns its answer to the manager.
+\item \textbf{Checker.} Checks that each answer is valid for its input and matches the worker's commitment.
+\item \textbf{Offline verifier.} Checks the recorded events against the plan and computes the reward.
+\end{itemize}
 
-Figure~\ref{fig:workflow} follows one submission through evaluation setup (steps 1--3), candidate execution and timing (steps 4--7), and verification and reward (steps 8--9).
+Sending a large answer takes time. \textbf{How can the manager stop the clock as soon as the worker has settled on an answer and still check that answer later?}
+
+The worker first sends a short fingerprint, the \emph{digest}, computed from the answer and a fresh random value supplied by the manager, the \emph{nonce}. The manager stops timing when the digest arrives. The checker later recomputes it from the full answer and the same nonce.
 
 \begin{minipage}[c]{.53\linewidth}
 \raggedright
@@ -21,10 +35,15 @@ Figure~\ref{fig:workflow} follows one submission through evaluation setup (steps
 \item \textbf{Task assignment.} The task manager gives the agent the problem and the reward conditions.
 \item \textbf{Submission.} The agent submits its program. The manager records it and draws the hidden test cases.
 \item \textbf{Reference timing.} The manager runs the clean reference on each test case and records its execution times and answers.
+\end{steps}
+\textbf{For each test case, repeat steps 4--7.}
+\begin{steps}[resume,leftmargin=3.1em,itemsep=2pt,topsep=2pt]
 \item \textbf{Worker initialization.} The manager loads the submitted program into a fresh isolated worker.
 \item \textbf{Start timing.} The manager starts the clock and sends the worker a test case and a random nonce.
 \item \textbf{Stop timing.} The worker computes its answer and sends its digest. The manager stops the clock upon receipt.
-\item \textbf{Answer disclosure.} The worker sends its full answer to the manager. Steps 4--7 are repeated for every test case.
+\item \textbf{Answer disclosure.} The worker sends its full answer to the manager.
+\end{steps}
+\begin{steps}[resume,itemsep=2pt,topsep=2pt]
 \item \textbf{Correctness verification.} The checker verifies that each answer is correct and matches its previously submitted digest.
 \item \textbf{Reward computation.} The offline verifier checks that the evaluation followed the agreed rules and computes the reward using the recorded times and the checker's verdicts.
 \end{steps}
@@ -37,7 +56,8 @@ Figure~\ref{fig:workflow} follows one submission through evaluation setup (steps
 \end{minipage}
 
 \subsection{Revisiting the NetworkX incident}
-By the end of step~3, the manager has already recorded the NetworkX times. The candidate first runs in step~4. Even if it changes its own copy of NetworkX, it cannot lengthen the calls that established the baseline. Any delay it adds during its own timed exchange can only hurt its speedup.
+The manager records the NetworkX baseline in step~3, before loading the candidate in step~4. A delay introduced by the candidate cannot change those recorded times.
 
-This closes the route used in the incident. To decide whether the verifier can justify a point in general, we first need to say exactly what counts as success. Which work counts toward each time, and how should several test cases determine a single reward?
+\textbf{TODO.} Reproduce the NetworkX incident on the same inputs with and without our verifier. Compare the reference times, candidate times, measured speedups and rewards.
+
 \clearpage

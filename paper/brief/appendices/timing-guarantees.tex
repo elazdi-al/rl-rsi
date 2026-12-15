@@ -1,5 +1,5 @@
 \section{Timing guarantees}\label{sec:clock}
-The clock samples time inside each read operation. The proof first bounds the gap between samples, then uses the order of events to relate this gap to the duration used to compute the reward.
+Appendix~\ref{sec:protocol} computes $L_i$ and $U_i$ from clock readings. To prove these bounds, we first recover the possible gap between clock samples. We then locate those samples relative to the work timed in Section~\ref{sec:intervals}.
 
 \begin{lemma}[Clock inversion]\label{lem:clock}
 Under A2, if two readings differ by $\widehat\Delta$, the true gap $\Delta$ satisfies
@@ -107,6 +107,6 @@ For the candidate, acceptance and A6 give $\tcandi=e_i-d_i\le\sigma^1_i-\sigma^0
 \begin{corollary}[Certified speedup]\label{cor:rules}
 For the rule in Appendix~\ref{sec:geometric-score}, if $P=1$, the true durations meet the speedup target $G(\tref,\tcand)\ge\theta$, since $1=P\le S(\tref,\tcand)\le1$ [Lemma~\ref{lem:rules}, Theorem~\ref{thm:sound}].
 \end{corollary}
-When $P>0$, every case satisfies $L_i/\max\{1,U_i\}\le\trefi/\max\{1,\tcandi\}$. This bounds time to commitment. We still need to establish when the worker had the answer.
+When $P>0$, every case satisfies $L_i/\max\{1,U_i\}\le\trefi/\max\{1,\tcandi\}$. This bounds the time to commitment.
 
 \clearpage

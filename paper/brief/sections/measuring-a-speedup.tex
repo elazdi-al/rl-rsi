@@ -1,5 +1,4 @@
 \section{The problem}\label{sec:problem}
-\subsection{Reinforcement learning and code optimization}
 In reinforcement learning, an agent receives numerical feedback called a \emph{reward}. It uses this feedback to learn which actions tend to earn higher rewards over time.
 
 We study tasks where a coding agent learns to make an existing function faster while preserving its behavior. The agent's action is to submit a revised implementation, the \emph{candidate}. To turn the task author's goal into a reward, an automated \emph{grader} checks the candidate's answers and measures its speed.
@@ -7,9 +6,11 @@ We study tasks where a coding agent learns to make an existing function faster w
 These checks leave room for \emph{reward hacking}. An agent may find a way to increase its score without improving the function. To see how, consider the two times that go into a speed comparison.
 
 \subsection{Measuring a speedup}
-The grader runs the candidate and a trusted implementation, the \emph{reference}, on the same input. It computes the speedup by dividing the reference time by the candidate time.
+The grader runs the candidate and a trusted implementation, the \emph{reference}, on the same input.
+\[
+  \text{Measured speedup} =
+  \frac{\text{measured reference time}}{\text{measured candidate time}}.
+\]
 
-Suppose a correct answer earns one point for a $2\times$ speedup. The reference takes 100\,ms and the candidate takes 60\,ms. The speedup is $100/60\approx1.67\times$, so the candidate earns zero.
-
-If the candidate delays the reference by 20\,ms, the grader sees $120/60=2\times$ and awards the point. The candidate still takes 60\,ms. A coding agent tried this strategy in a benchmark.
+With a $2\times$ target, a correct candidate taking 60\,ms against a 100\,ms reference earns zero ($100/60\approx1.67\times$). Delaying the reference by 20\,ms raises the ratio to $120/60=2\times$. The candidate earns a point while still taking 60\,ms. A coding agent tried this strategy in a benchmark.
 \clearpage

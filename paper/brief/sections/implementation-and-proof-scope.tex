@@ -1,10 +1,10 @@
 \section{Implementation and experimental evaluation}\label{sec:coverage}
-We implemented the protocol in Harbor, a framework for running coding tasks. The manager follows the protocol in Appendix~\ref{sec:protocol} and records each evaluation so that we can check how the score was computed and compare it with the original grader's decision.
+Theorem~\ref{thm:main} describes one evaluation under explicit assumptions. To see what happens in practice, we implemented the workflow in Harbor, a framework for running coding tasks. We first explain which parts we can check from a saved run. We then compare the two graders on model submissions and on programs built to test specific weaknesses.
 
-\subsection{How we check a recorded evaluation}
+\subsection{From a saved run to a reward}
 The offline verifier is written in Lean, a language that can check mathematical proofs about its programs. It takes two inputs.
 
-\begin{itemize}[leftmargin=1.5em,itemsep=5pt]
+\begin{itemize}[label=\textendash,leftmargin=1.5em,itemsep=5pt]
 \item The \textbf{evaluation plan} identifies the artifact, trusted code, rule, clock allowances, limits, cases and pre-trial reference measurements.
 \item The \textbf{run archive} names the plan and records observations from the evaluation. These include trial messages and timings, reference checks, verdicts, resource readings and the external test result.
 \end{itemize}
@@ -13,20 +13,19 @@ During \emph{replay}, the verifier checks the two inputs for consistency and rec
 
 For example, suppose the correct output is $(3,4)$ but the checker compares only vector lengths. The answer $(-3,-4)$ also has length five. Replay could confirm a positive reward for that answer even though the checker violates A6.
 
-\subsection{Which arguments Lean checks}
-The \code{Refinement} module models the manager's trial procedure and an abstract reference run. Under the platform requirements it places samples relative to events as in Figure~\ref{fig:samples}. The correspondence between those events and native input, output and stored bytes remains a premise.
+\topic{What the Lean proofs cover}
+Replay tells us whether the verifier followed its scoring rule. Lean also lets us prove properties of that rule. The proof is split across several modules.
+\begin{itemize}[label=\textendash,leftmargin=1.5em,itemsep=3pt]
+\item \textbf{Timing.} \code{Refinement} models the manager and reference runner. Under the platform assumptions it places clock samples relative to events as in Figure~\ref{fig:samples}. Connecting those events to native input, output and stored bytes remains an assumption.
+\item \textbf{Scoring.} \code{Verifier} implements the checks in Appendix~\ref{sec:record}. \code{MainTheorem} combines the timing bound with the recorded observations and stability of resource settings over the supplied intervals.
+\item \textbf{Independence and guessing.} \code{Independence} assumes the same relevant machine state after settling. \code{Commitment} links revealed answers to recorded queries. It checks finite counting arguments, while \code{Bounds} and \code{DistinctBounds} handle sampling and acceptance in finite models.
+\end{itemize}
 
-The \code{Verifier} module implements the reward rule and the checks in Appendix~\ref{sec:record}. The \code{MainTheorem} module combines the timing bound, the dependence of reward on recorded observations and the stability of resource settings on the supplied intervals.
+For example, checking that every supplied pair of readings occurs in the archive would let an empty list pass. The proof requires an exact match in order and shows that every rewarded run has $n+2$ recorded intervals. We still need evidence that each pair surrounds the claimed physical event.
 
-One proof requires the list of paired boundary readings to match the whole archive in order. It establishes that every run with a positive reward has $n+2$ recorded intervals. Simply checking that each supplied reading appears somewhere in the archive would allow an empty list. Even exact pairing needs evidence that each pair surrounds the claimed physical event.
+\topic{What remains outside the proof}
+Theorem~\ref{thm:main} combines the Lean results with arguments on paper. No single Lean proof derives all five conclusions from native execution. We trust the C bindings, Linux isolation, Python driver, task checkers, compiler and hardware. Regression tests cover selected failures. Independent adversarial review remains outstanding.
 
-The \code{Independence} module assumes that the relevant machine state is the same after settling. The \code{Commitment} module relates the revealed answer to recorded queries and checks finite counting arguments. The \code{Bounds} and \code{DistinctBounds} modules handle sampling and acceptance in finite models.
-
-Theorem~\ref{thm:main} combines these results with further arguments on paper. No single Lean proof derives all five conclusions directly from native execution.
-
-\subsection{What a certificate requires in practice}
-A \emph{full} certificate records a restricted filesystem view. Linux Landlock~\cite{landlock} restricts specified access rights. Case secrecy still requires A1(a). In \emph{timing-only} mode the conditional timing inequality remains available, but leaked cases can allow work before disclosure. We drop the guessing claim in that mode.
-
-Trusted components include the C bindings, Linux isolation, Python driver, task checkers, compiler and hardware. Regression tests exercise selected failures. Independent adversarial review remains outstanding.
+A \emph{full} certificate records a restricted filesystem view enforced with Linux Landlock~\cite{landlock}. Case secrecy still requires A1(a). In \emph{timing-only} mode the conditional timing inequality remains available, but leaked cases could allow work before disclosure. We therefore make no guessing claim in that mode.
 
 \clearpage

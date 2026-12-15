@@ -1,5 +1,5 @@
 \section{Commitments and guessing}\label{sec:binding}
-A worker could send an arbitrary digest and wait until the manager stops the clock to look for a matching answer. We first bound the chance of this happening. Then we ask how much the answer depends on the input.
+The timing proof ends when the manager receives a digest. Could the worker wait until then to find a matching answer? We bound that risk first. We then ask how often a worker can commit on time by guessing without using the input.
 
 \topic{Binding an answer to the timed exchange}
 Let $h_i$ be the instant the worker finishes sending $c_i$, so $h_i\le e_i$. The set of answers the adversary has hashed by then is
@@ -28,7 +28,7 @@ The probability of any of these events is at most $(M^2+2nM)/N\le\eps$. Otherwis
 \topic{Did the answer depend on the input?}
 A worker can commit to a guess. For example, consider a case consisting of two independent fair bits.
 
-\begin{itemize}[leftmargin=1.5em]
+\begin{itemize}[label=\textendash,leftmargin=1.5em]
 \item A worker always returning $(0,1)$ guesses both bits. It succeeds with probability $1/4$.
 \item A worker copying the first bit and always returning $1$ for the second guesses only once. It succeeds with probability $1/2$.
 \end{itemize}
@@ -159,6 +159,6 @@ For one or more blind trials in a single evaluation, suppose $\delta\le2^{-20}$,
  \frac{\delta}{1-\chi}+\eps
  \le \frac{100}{99}\,2^{-20}+2^{-96}<10^{-6}.
 \]
-This one-in-a-million figure is conditional. The pilot does not establish these premises. We next examine the opposite error, withholding a reward that the candidate earned.
+This one-in-a-million figure is conditional. The pilot does not establish these premises.
 
 \clearpage

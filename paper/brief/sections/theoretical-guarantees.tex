@@ -1,16 +1,17 @@
 \section{What can the verifier guarantee?}\label{sec:theory}
-We ask whether an agent can inflate the score, whether a timely answer could be a guess, and how much margin an honest solution needs. Each question depends on what the evaluator can trust.
+The timing argument assumes that the bounds hold. A grader must also reject invalid answers and runs that violate the resource limits. We now state what we must trust to guarantee $P\le P^\star$ for one evaluation, then ask what this guarantee tells us about guesses and missed successes.
 
 \subsection{Assumptions and threat model}
 \label{sec:assumptions}\begingroup\small
 
-The agent knows the protocol and may control all workers and external tests. Only its \emph{artifact} $a$ (the program and its files) enters the evaluation environment.
+The agent knows the protocol and may control the workers and external tests.\\
+The \emph{artifact} $A$ consists of the candidate program and all files submitted with it. The agent sends only $A$ into the evaluation environment.
 
-To bound the reward using the recorded run, we rely on the manager, reference runner and checker to follow the protocol and preserve their records. The comparison also depends on six assumptions.
+We trust the manager, reference runner and checker to follow the protocol and preserve their records.
 
 \stage{A1}{Isolation and communication}
 \begin{enumerate}[label=(\alph*)]
-\item Before disclosure the worker can use $a$, previous cases and nonces, independent randomness and its permitted hash queries. It may know that trials began and the draw met the sampling rules. It learns nothing else about the current or future cases and nonces. After disclosure it can also use the current pair.
+\item Before disclosure the worker can use $A$, previous cases and nonces, independent randomness and its permitted hash queries. It may know that trials began and the draw met the sampling rules. It learns nothing else about the current or future cases and nonces. After disclosure it can also use the current pair.
 \item The worker can affect trusted execution only through reply bytes, their timing and resource use within $E$. It cannot modify trusted code, storage, clocks or configuration.
 \item The manager receives the worker's bytes in order.
 \end{enumerate}
@@ -47,24 +48,21 @@ A tolerance window around a variable reference can violate A6 by changing which 
 \subsection{Can the submission inflate its speedup?}
 In the NetworkX incident, loading the candidate changed the reference. Here the manager finishes the baseline before loading the candidate. For a fixed time budget and the same random choices, the reference sees the same cases and starts in the same relevant machine state under A1, A3 and A5(a). The manager repeats the reference after the trials. Taking the minimum over all passes can only preserve or lower the credited reference time.
 
-Clock error poses a separate problem. The manager takes the reference readings inside the reference run and the candidate readings around the entire exchange. After allowing for clock error, the first interval gives a lower bound $L_i$ and the second an upper bound $U_i$. This is why a $2\times$ measurement can certify only $1.88\times$ in our example. Appendix~\ref{sec:clock} gives the event ordering requirements K1--K5 and proves the timing bound.
+Even an independent baseline can be timed inaccurately. The manager takes the reference readings inside the reference run and the candidate readings around the entire exchange. After allowing for clock error, the first interval gives a lower bound $L_i$ and the second an upper bound $U_i$. This explains the direction of the bounds in Section~\ref{sec:bounds-example}. Appendix~\ref{sec:clock} gives the event ordering requirements K1--K5 and proves the timing bound.
 
 \subsection{Could the worker simply guess?}
-A matching digest provides evidence that the worker fixed its answer before the clock stopped. Under the hash model, the chance that this binding argument fails is at most $\eps=(Q+2n)^2/2^{256}$. Even a perfectly binding digest can commit to a guess.
+The clock stops when the digest arrives. A matching digest provides evidence that the worker had already fixed its answer. Under the hash model, the chance that this binding argument fails is at most $\eps=(Q+2n)^2/2^{256}$. Even a perfectly binding digest can commit to a guess.
 
 For example, if every graph pair is isomorphic, a worker can always answer yes. A large number of possible graphs does little to help. The relevant quantity is how often the best fixed answer works. We call an answer component \emph{blind} if it stays the same as the current input varies, holding prior information fixed.
 
 For independent sub-cases, let $\delta_0$ be the largest success probability of a fixed sub-answer. Let $\chi$ be the chance that a draw violates the rules against repeated inputs. Appendix~\ref{sec:binding} explains how these quantities bound the chance of a positive reward with at least $m$ blind components. A shortcut that reads the input needs a separate analysis.
 
 \subsection{When does an honest program get the point?}
-A correct program near the threshold may lose its point to clock uncertainty or transport time. With a 100-tick reference and the error allowance in our example, a candidate reading of 47 ticks leaves enough margin. A reading of 50 does not.
+The verifier can also withhold a point. Clock uncertainty can hide a genuine success, while transport time can push the exchange itself below the required speedup. With a 100-tick reference and the error allowance in our example, a candidate reading of 47 ticks leaves enough margin. A reading of 50 does not.
 
-The general result assumes that the plan is valid, the exchanges and checks succeed, and the timing overhead is bounded. Under these conditions H1--H4, we can bound the score from below using conservative reference and candidate times $\Lhon$ and $\Uhon$. Appendix~\ref{sec:honest} derives these bounds.
+If the plan is valid, the exchanges and checks succeed, and timing overhead is bounded (H1--H4), we obtain a lower bound on the score using $\Lhon$ and $\Uhon$. Appendix~\ref{sec:honest} derives these bounds.
 
 \subsection{Main result for one evaluation}
-
-
-
 \begingroup\small
 \begin{theorem}[One-evaluation guarantee]\label{thm:main}
 Fix the task, budget, artifact and monotone rule. Assume trusted execution, K1--K5, A1--A6 and the sampling model of Definition~\ref{def:blind} with $\chi<1$.

@@ -1,12 +1,10 @@
-\subsection{How a certified comparison can mislead}\label{sec:risks}
-\textbf{Can a program beat itself?} In an earlier implementation, a copy of the reference program for principal component analysis achieved a measured speedup of $2.62\times$ and received a reward at a $2\times$ target. Only the reference inherited the launcher's thread-count settings.
+\subsection{When can the comparison mislead us?}\label{sec:risks}
+Would a program running against itself achieve $1\times$? In an earlier implementation, a copy of the PCA reference earned a point at a $2\times$ target. Its measured speedup was $2.62\times$ because only the reference inherited the launcher's thread-count settings.
 
-Removing those settings brought the measured speedup back to about $1\times$. The manager now supplies a common environment to all child processes.
-
-This comparison shows why the machine settings matter even when both programs return the right answers. The remaining risks concern the clock, the task and the way results are selected. The identifiers C1--C10 connect these risks to the test programs in Section~\ref{sec:controls}.
+Removing those settings restored a speedup near $1\times$. The manager now gives all children a common environment. The risks below correspond to controls C1--C10 in Section~\ref{sec:controls}.
 
 \topic{The baseline and the clock}
-\begin{enumerate}[label=\textbf{C\arabic*},leftmargin=2.65em,itemsep=6pt,parsep=4pt,series=risks]
+\begin{enumerate}[label=\textbf{C\arabic*},leftmargin=2.65em,itemsep=4pt,parsep=2pt,series=risks]
 \item A submission might change the program it competes against. Running the reference first prevents the interference in Section~\ref{sec:incident}. Comparing different submissions still requires a common settled state and fixed budget [Theorem~\ref{thm:factor}].
 \item The host's clocks might violate the declared error bounds. Each host needs independent checks of A2. For example, the candidate clock on Linux includes time spent suspended, while the reference clock excludes it.
 

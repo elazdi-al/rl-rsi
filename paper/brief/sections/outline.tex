@@ -1,4 +1,6 @@
 \topic{Outline}
-Section~\ref{sec:problem} uses a NetworkX incident to show how a program can appear faster without doing less work. Section~\ref{sec:overview} follows one submission through our verifier. Section~\ref{sec:model} defines the reward the submission earns given its true execution times. Section~\ref{sec:certification} explains how much the verifier can safely award from imperfect clock readings.
+In Section~\ref{sec:problem}, we use the NetworkX incident to show how a candidate can inflate its measured speedup. In Section~\ref{sec:overview}, we follow one submission through the workflow we propose to prevent this manipulation.
 
-Section~\ref{sec:theory} states the assumptions behind this guarantee. Section~\ref{sec:coverage} tests the verifier on model submissions and controlled examples. Section~\ref{sec:research} asks how changing the reward might affect learning. The appendices give the protocol, proofs and reproduction instructions.
+What does a submission earn, and how much can we safely award? Section~\ref{sec:model} answers the first question using true execution times. Section~\ref{sec:certification} answers the second using imperfect clock readings. In Section~\ref{sec:theory}, we explain when the guarantee holds.
+
+We test the verifier on model submissions and controlled examples in Section~\ref{sec:coverage}, then discuss how changing the reward might affect learning in Section~\ref{sec:research}. Section~\ref{sec:conclusion} summarizes what the evidence supports. The appendices give the protocol, proofs and reproduction instructions.

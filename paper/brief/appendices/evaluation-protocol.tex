@@ -1,5 +1,5 @@
 \section{Evaluation protocol}\label{sec:protocol}
-Figure~\ref{fig:workflow} shows the messages exchanged by the components. We now follow the manager's operations, starting with the platform checks. The headings below group the nine workflow steps by operation. If the evaluation stops early, the reward is zero.
+Figure~\ref{fig:workflow} follows one submission through nine steps. To reproduce its reward, we also need the order of the checks and the evidence the manager saves. We follow the manager from platform setup to the final score. An early stop gives zero.
 
 \topic{Check the platform}
 The manager checks isolation, protection of the records and which files the worker can see. If the required filesystem restriction is missing, a strict run stops. An explicit override permits \emph{timing-only} evaluation. A development run without isolation always receives zero reward.
@@ -83,7 +83,7 @@ Apply the error limits in A2, rounding the reference time down and the candidate
 \clearpage
 \topic{Apply the checks}
 Each of the following indicators is one if its check passes and zero otherwise.
-\begin{itemize}[leftmargin=1.5em,itemsep=5pt]
+\begin{itemize}[label=\textendash,leftmargin=1.5em,itemsep=5pt]
 \item \textbf{Environment $\zenv$.} All $2n+4$ readings agree with $E$ and meet the declared limits. The manager checks CPU affinity and quota, memory limits, frequency policy and accelerator limits. Declared fields must be readable. Others must match the first reading. A field that is always unreadable has no coverage.
 \item \textbf{Record $\zrec$.} The complete record matches the plan, isolation policy, filesystem restrictions and schedule. The reward rule, clock parameters, counts, messages and reading order are valid. Case digests are distinct, as are nonces. Reference self-checks and digest checks for the artifact, code and inputs pass.
 \item \textbf{External tests $\ztest$.} If requested, tests run in a sandbox after the manager saves the archive with $\ztest=0$. Success sets the bit to one. Without tests it is one by default.
@@ -105,7 +105,7 @@ With a minimum reference reading difference of 100 ticks, \eqref{eq:bounds} give
 The three-tick margin between 50 and 47 accounts for uncertainty in both measurements.
 
 \subsection{The speedup rule used in the implementation}\label{sec:geometric-score}
-For positive reference times and finite candidate times, the implementation combines per-case speedups using the geometric mean
+Write $(t,u)=(\tref,\tcand)$ for the earned score and $(t,u)=(L,U)$ for the certified score. For positive reference times and finite candidate times, we use the geometric mean of the speedups
 \[
  G(t,u)=\left(\prod_{i=1}^n\frac{t_i}{\max\{1,u_i\}}\right)^{1/n}.
 \]
@@ -115,6 +115,5 @@ For a rational target $\theta=p/q$ with $p,q>0$, the verifier tests the threshol
 \[
  q^n\prod_{i=1}^n t_i\ \ge\ p^n\prod_{i=1}^n\max\{1,u_i\}.
 \]
-In the payout calculation, $L$ and $U$ supply the reference and candidate times for this test.
 
 \clearpage

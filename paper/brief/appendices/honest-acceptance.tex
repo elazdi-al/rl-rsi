@@ -1,5 +1,5 @@
 \section{When the verifier rewards a correct submission}\label{sec:honest}
-Theorem~\ref{thm:sound} bounds the reward from above. To guarantee a positive reward we also need a lower bound that accounts for the final reference pass, failed checks and timing overhead.
+So far we have asked how a worker might receive an unearned point. A correct program can also lose a point it earned. We derive a lower bound that accounts for the final reference pass, the checks and timing overhead, then combine the results to prove Theorem~\ref{thm:main}.
 
 \topic{How the checks affect the reward}
 \begin{proposition}[Composition]\label{prop:compose}

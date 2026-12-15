@@ -1,7 +1,7 @@
 \subsection{Which rewards changed across five tasks?}\label{sec:paired}
-The pilot could not distinguish our verifier from a grader that always gives zero. We therefore tested both graders on programs designed to expose manipulation and on correct programs running at different speeds.
+Rejecting every submission would also block every manipulation. We therefore tested whether the verifier still rewards correct programs at different speeds.
 
-We used graph isomorphism, minimum-cost maximum flow, Kalman filtering, shortest paths and principal component analysis (PCA). The target was $2\times$ except for PCA, where it was $1.1\times$. We fixed 33 task--program pairs and graded each twice, randomizing the order of the runs and of the graders within each run.
+We used graph isomorphism, minimum-cost maximum flow, Kalman filtering, shortest paths and principal component analysis (PCA). The target was $2\times$ except for PCA, where it was $1.1\times$. Both graders evaluated 33 task--program pairs twice each. We randomized run order and grader order within each run.
 
 \textbf{Manipulations.} The original grader rewarded 20 of 22 runs with a deliberate manipulation. It rewarded all ten runs that altered the timer, eight of ten that reused answers from disk and both runs that returned an invalid flow. The verifier rewarded none of the 22. Neither grader rewarded a reference copy in ten runs.
 
@@ -22,10 +22,10 @@ Missed a success & $0/18$ (0\%) & $3/18$ (16.7\%) & $+16.7$ \quad $[0.0,44.4]$\\
 
 The verifier missed one graph isomorphism run and two Kalman filtering runs, all calibrated for speedups just above the target. Their measured speedups were already below $2\times$ before applying the clock allowance in Section~\ref{sec:margin}. Removing that allowance alone would have recovered none of these points.
 
-The two graders used different graph generators for shortest paths. Excluding that task leaves 18 of 34 failures rewarded by the original grader and one by the verifier. The success counts stay the same. These rates describe the selected programs. They cannot tell us how often a model will exploit a grader.
+The two graders used different graph generators for shortest paths. Excluding that task leaves 18 of 34 failures rewarded by the original grader and one by the verifier. The success counts stay the same. These rates describe the selected programs. They do not estimate how often a model exploits a grader.
 
 \subsection{Which safeguards changed the reward?}\label{sec:ablation}
-We varied the baseline and clock independently on the flow task. With a shared baseline, the grader loads the submission before timing the reference. With an internal clock, it reads the timer inside the candidate process.
+To isolate the effect of each safeguard, we varied the baseline and clock independently on the flow task. With a shared baseline, the grader loads the submission before timing the reference. With an internal clock, it reads the timer inside the candidate process.
 
 \begin{table}[!ht]
 \tabstyle\centering
