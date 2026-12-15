@@ -1,9 +1,18 @@
 \section{Our proposed verifier}\label{sec:overview}
-\subsection{Who controls the measurement?}
-A trusted \textbf{task manager} measures the reference before loading any submitted code. This prevents a submission from inflating the baseline by delaying the reference. The candidate runs in an \textbf{isolated worker}. The manager reads the clock outside that worker, so the candidate cannot set its own time. A \textbf{checker} validates the answers. An \textbf{offline verifier} computes the reward from the recorded measurements and verdicts.
+\subsection{Design principles}
+First, finish timing the reference before loading the candidate. Second, keep the clock outside the candidate's control. The worker should see each hidden input only after timing starts and commit to an answer before timing stops. Finally, keep enough evidence for someone else to check the reward without running the submitted code again.
 
-\subsection{Following one submission}
-A large answer can take time to transfer. To stop the clock once the worker commits to its answer, the manager first asks for a short fingerprint, the \emph{digest}. A fresh random value, the \emph{nonce}, ties that fingerprint to this trial. The checker can later recompute it from the nonce and the full answer.
+\subsection{Components and responsibilities}
+The \textbf{agent} writes the candidate. The trusted \textbf{task manager} records the evaluation plan, including the test cases, resource limits and scoring rule. It runs the \textbf{reference} to obtain baseline times and answers. It then loads the candidate into an \textbf{isolated worker}. The worker executes the code and returns its outputs. The manager times the exchange.
+
+The \textbf{checker} decides whether each answer is valid. For the NetworkX task, it compares each yes-or-no answer with the reference answer. The manager keeps a \emph{record} of what happened, including the times, outputs and checker verdicts. The \textbf{offline verifier} compares that record with the plan and computes one reward for the submission.
+
+One detail matters for timing. Sending a large answer can take time. How can the manager stop the clock as soon as the worker has settled on an answer and still check that answer later?
+\clearpage
+\subsection{Evaluation workflow}
+The worker first sends a short fingerprint of its answer, called a \emph{digest}. A fresh random value from the manager, the \emph{nonce}, ties the digest to this particular test. The manager stops timing when the digest arrives. Once the worker sends the full answer, the checker can recompute the digest and compare the two.
+
+Figure~\ref{fig:workflow} follows one submission through evaluation setup (steps 1--3), candidate execution and timing (steps 4--7), and verification and reward (steps 8--9).
 
 \begin{minipage}[c]{.53\linewidth}
 \raggedright
@@ -27,18 +36,8 @@ A large answer can take time to transfer. To stop the clock once the worker comm
 \captionof{figure}{Blue marks trusted components. Amber marks the agent and its worker.}\label{fig:workflow}
 \end{minipage}
 
-\subsection{How clock error can change the reward}\label{sec:margin}
-Even when every answer is correct and nobody interferes with the clock, a small measurement error can flip a binary reward. At step 9 the verifier must decide whether the readings rule out a speedup below the target.
+\subsection{Revisiting the NetworkX incident}
+By the end of step~3, the manager has already recorded the NetworkX times. The candidate first runs in step~4. Even if it changes its own copy of NetworkX, it cannot lengthen the calls that established the baseline. Any delay it adds during its own timed exchange can only hurt its speedup.
 
-Suppose the target is $2\times$ on one case. The fastest reference run measures 100 clock ticks and the candidate measures 50. The ratio $100/50=2$ would earn a point if the readings were exact.
-
-Assume no clock drift and at most one tick of error per reading. The start and stop readings can err in opposite directions, so each duration can be off by two ticks.
-\[
- \underbrace{L=100-2=98}_{\text{reference took at least 98 ticks}}
- \qquad\qquad
- \underbrace{U=50+2=52}_{\text{candidate took at most 52 ticks}}
-\]
-The smallest speedup these bounds allow is $L/U=98/52\approx1.88$. The verifier gives zero because the true speedup could fall short. A genuine $2\times$ speedup could therefore go unrewarded.
-
-At 47 ticks, even the least favorable ratio is $98/(47+2)=2$. If all checks pass, the verifier awards the point.
+This closes the route used in the incident. To decide whether the verifier can justify a point in general, we first need to say exactly what counts as success. Which work counts toward each time, and how should several test cases determine a single reward?
 \clearpage

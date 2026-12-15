@@ -1,22 +1,21 @@
 \section{What counts as a successful run?}\label{sec:model}
-A submission earns one reward across several test cases. To determine what it earns, we specify the task, define the time measured for each program and apply a rule to score the submission across cases. We then compare the reward these rules would give using the true times with what the verifier can safely award from its measurements.
+Imagine we could observe exactly how long each program took. We could then decide what the candidate earned without worrying about clock error. We build that decision in three steps. The task defines a valid answer, the workflow defines which work we time, and the scoring rule combines the results across cases.
 
-\subsection{What does the task specify?}
-The assignment in step~1 of Figure~\ref{fig:workflow} describes what the model must produce. To evaluate that submission, the task author specifies $\Theta=(D,R,C,S,E)$.
+\subsection{Defining the task}
+Consider the graph isomorphism task again. Each pair of graphs poses one yes-or-no question, but the agent receives one reward for the whole submission. The task author specifies five things, written as $\Theta=(D,R,C,S,E)$.
 \begin{itemize}[leftmargin=1.5em,itemsep=3pt]
-\item \textbf{Case distribution $D$.} The manager draws hidden inputs from this distribution. A case can contain one input or a batch of smaller inputs.
-\item \textbf{Reference $R$.} This trusted program supplies an answer and a baseline time for each case.
-\item \textbf{Checker $C$.} Given a case $x$, a reference answer $r$ and a candidate answer $y$, the checker returns $C(x,r,y)=1$ for acceptance. Write $V(x)$ for the set of valid answers.
-\item \textbf{Reward rule $S$.} The rule combines the times across cases into one score. In our tasks a valid submission earns one point if its overall speedup reaches the target $\theta$.
+\item \textbf{Case distribution $D$.} The manager draws hidden graph pairs from $D$. In general, a test case can contain a single input or a batch of inputs.
+\item \textbf{Reference $R$.} NetworkX supplies an answer and a baseline time for each pair.
+\item \textbf{Checker $C$.} Given a case $x$, a reference answer $r$ and a candidate answer $y$, the checker returns one for acceptance and zero for rejection. Here $C(x,r,y)=1$ exactly when $y$ agrees with $r$.
+\item \textbf{Reward rule $S$.} A valid submission earns one point if its overall speedup reaches the target $\theta$. The rule specifies how to combine the times across cases.
 \item \textbf{Resource limits $E$.} Both programs must run under the same specified limits, such as CPU and memory caps.
 \end{itemize}
+Write $V(x)$ for the set of valid answers to case $x$. The yes-or-no question has one valid answer. If the task instead asks for a mapping between two graphs, several mappings may be valid. The checker should accept any of them.
 
-For example, a yes-or-no graph question has a single correct answer. A task that asks for a mapping between two graphs may have several. In that case the checker must accept every valid mapping, even if the reference found a different one.
+\subsection{Defining execution times}\label{sec:intervals}
+The manager draws $n\ge1$ cases $x_1,\ldots,x_n$, each encoded as bytes. For each case we need two durations. The reference runner times a local call in step~3. The manager times an exchange with the worker in steps~5 and~6. We call one timed execution of the candidate on one case a \emph{trial}.
 
-\subsection{Which intervals determine the reward?}\label{sec:intervals}
-Each of the $n\ge1$ cases $x_i$ is encoded as bytes. A \emph{trial} is one timed execution of the candidate on one case.
-
-\textbf{Timing the reference.} Before the candidate trials, the manager has the trusted reference runner execute $R$ on each case $k\ge2$ times. The checker uses the first recorded answer $R(x_i)$. The fastest run supplies the baseline, so a temporary slowdown is less likely to inflate the speedup.
+\textbf{Timing the reference.} Before any trial, the manager has the trusted reference runner execute $R$ on each case $k\ge2$ times. Repeating the call lets us use the fastest run as the baseline, reducing the effect of a temporary slowdown. The checker uses the answer from the first run.
 
 \begin{definition}[Reference time]\label{def:tref}
 On run $j$ of case $i$, the trusted reference runner reads the clock before decoding the input and again after encoding the answer. Let $a_{ij}$ be the start of the first clock call and $b_{ij}$ the end of the second. This interval covers decoding, preparation, execution and encoding.
@@ -25,7 +24,8 @@ On run $j$ of case $i$, the trusted reference runner reads the clock before deco
 \]
 \end{definition}
 
-\textbf{Timing the candidate.} The manager sends case $x_i$ and a fresh nonce $\nu_i$ to the isolated worker. The worker runs the candidate, encodes its answer $O_i$ and sends a short digest $c_i=H(\nu_i\cat O_i)$, where $H$ is the hash function and $\cat$ joins byte strings. The manager stops timing when it receives the digest. The worker sends the full answer afterward, so the full transfer stays outside the timed interval.
+\clearpage
+\textbf{Timing the candidate.} The manager sends the case $x_i$ and a fresh nonce $\nu_i$ to the worker. The worker runs the candidate, encodes its answer as $O_i$ and sends the digest $c_i=H(\nu_i\cat O_i)$. Here $H$ is a hash function and $\cat$ joins byte strings. The manager stops timing on receipt of the digest.
 
 \begin{definition}[Candidate time]\label{def:tcand}
 Let $d_i$ be the start of the manager's send call and $e_i$ the end of its digest receive call. The worker is already running at $d_i$. An invalid or incomplete exchange counts as infinitely slow.
@@ -39,14 +39,17 @@ Let $d_i$ be the start of the manager's send call and $e_i$ the end of its diges
 \]
 \end{definition}
 
-\clearpage
+This interval includes input delivery, computation, hashing and digest delivery. It excludes worker startup and transmission of the full answer. The answer still matters. If the revealed answer fails the digest check, the trial fails.
+
 \subsection{From several cases to one score}
-The task specifies a reward rule $S$. It takes two lists of durations in ticks, $t$ for the reference and $u$ for the candidate, with one entry per case in each list. It returns a single nonnegative score $S(t,u)$ for the whole submission. In the tasks we study, the score is one if the submission meets the task's speedup requirement and zero otherwise. The rule must give zero for a failed trial, represented by $u_i=\infty$.
+A candidate might be four times faster on one case and only as fast as the reference on another. Has it met a $2\times$ target overall? That depends on how the task combines the two results.
 
-The task also specifies how to combine performance across cases. Our implementation uses the geometric mean of the per-case speedups (Appendix~\ref{sec:geometric-score}).
+The reward rule $S$ takes two lists of durations in ticks, $t$ for the reference and $u$ for the candidate. Entries $t_i$ and $u_i$ refer to the same case. The rule returns one nonnegative score $S(t,u)$ for the submission. A failed trial ($u_i=\infty$) forces the whole score to zero.
 
-\subsection{What did the candidate earn?}
-The timing intervals determine the inputs to $S$. The resource limits $E$ determine whether that comparison can earn a reward. Even exact durations can mislead if the programs run under different limits.
+In our tasks, a valid submission receives one point if its combined speedup reaches $\theta$ and zero otherwise. Different tasks can combine speedups differently. Appendix~\ref{sec:geometric-score} gives the rule used in our experiments.
+
+\subsection{Defining the earned reward}
+The score assumes both programs ran under the agreed resource limits. For example, a candidate that used more CPU cores than allowed could beat the target even if every time were exact. We therefore check the limits before counting the score as earned.
 
 \begin{definition}[Earned reward]\label{def:earned}
 A run is \emph{uniform} if it reaches the trials and $E$ holds during every pre-trial reference run and every trial. The earned reward is
@@ -58,25 +61,5 @@ A run is \emph{uniform} if it reaches the trials and $E$ holds during every pre-
 \]
 \end{definition}
 
-\subsection{What can the verifier safely pay?}
-The verifier observes clock readings. To use conservative bounds in place of the true times, we require that a faster reference or a slower candidate can never raise the score.
-
-\begin{definition}[Monotone reward rule]\label{def:rule}
-A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
-\[
- t\le t',\quad u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u').
-\]
-\end{definition}
-Compare lists case by case. On accepted trials, if the reference lower bounds $L$ and candidate upper bounds $U$ satisfy $L\le\tref$ and $\tcand\le U$, the payout obeys
-\[
- \underbrace{P}_{\text{assigned reward}}\ \le\
- \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
- \underbrace{S(\tref,\tcand)}_{\text{reward using the true durations}}
-\]
-
-The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
-
-For a one-point task, a point certifies success. A reward of zero is inconclusive because the true times may satisfy the reward rule even when the conservative bounds do not.
-
-The timing inequality covers runs with valid measurements. To establish $P\le P^\star$ for every run, the verifier must also withhold payment when the resource limits fail.
+The earned reward $P^\star$ depends on the true durations. At step~9, the offline verifier has only recorded events and clock readings. How much can it safely award when those readings may be slightly wrong?
 \clearpage

@@ -1,6 +1,15 @@
 \section{The problem}\label{sec:problem}
-In RL post-training, the model learns from the rewards assigned to its actions. We call the model acting on a task the \emph{agent}. Here its action is to submit a revised implementation of a function, the \emph{candidate}.
+\subsection{Reinforcement learning and code optimization}
+In reinforcement learning, an agent receives numerical feedback called a \emph{reward}. It uses this feedback to learn which actions tend to earn higher rewards over time.
 
-The grader checks the candidate's answers and compares its running time with that of a trusted program, the \emph{reference}. A correct candidate earns one point if it reaches the \emph{speedup target}. On a single case, a reference time of 100\,ms and a candidate time of 60\,ms give a speedup of $100/60\approx1.67\times$.
+We study tasks where a coding agent learns to make an existing function faster while preserving its behavior. The agent's action is to submit a revised implementation, the \emph{candidate}. To turn the task author's goal into a reward, an automated \emph{grader} checks the candidate's answers and measures its speed.
 
-If the candidate delays the reference by 20\,ms, the ratio rises to $120/60=2\times$. At a $2\times$ target that delay changes the reward from zero to one. We call attempts to exploit a gap between the grader's checks and the task's objective \emph{reward hacking}.
+These checks leave room for \emph{reward hacking}. An agent may find a way to increase its score without improving the function. To see how, consider the two times that go into a speed comparison.
+
+\subsection{Measuring a speedup}
+The grader runs the candidate and a trusted implementation, the \emph{reference}, on the same input. It computes the speedup by dividing the reference time by the candidate time.
+
+Suppose a correct answer earns one point for a $2\times$ speedup. The reference takes 100\,ms and the candidate takes 60\,ms. The speedup is $100/60\approx1.67\times$, so the candidate earns zero.
+
+If the candidate delays the reference by 20\,ms, the grader sees $120/60=2\times$ and awards the point. The candidate still takes 60\,ms. A coding agent tried this strategy in a benchmark.
+\clearpage

@@ -1,0 +1,38 @@
+\section{From measured performance to certified rewards}\label{sec:certification}
+\subsection{How clock error can change the reward}\label{sec:margin}
+Even when every answer is correct and nobody interferes with the clock, a small measurement error can flip a binary reward. At step 9 the verifier must decide whether the readings rule out a speedup below the target.
+
+Suppose the target is $2\times$ on one case. The fastest reference run measures 100 clock ticks and the candidate measures 50. The ratio $100/50=2$ would earn a point if the readings were exact.
+
+Assume no clock drift and at most one tick of error per reading. The start and stop readings can err in opposite directions, so each duration can be off by two ticks.
+\[
+ \underbrace{L=100-2=98}_{\text{reference took at least 98 ticks}}
+ \qquad\qquad
+ \underbrace{U=50+2=52}_{\text{candidate took at most 52 ticks}}
+\]
+The smallest speedup these bounds allow is $L/U=98/52\approx1.88$. The verifier gives zero because the true speedup could fall short. A genuine $2\times$ speedup could therefore go unrewarded.
+
+At 47 ticks, even the least favorable ratio is $98/(47+2)=2$. If all checks pass, the verifier awards the point.
+
+\subsection{What can the verifier safely pay?}
+The verifier observes clock readings. To use conservative bounds in place of the true times, we require that a faster reference or a slower candidate can never raise the score.
+
+\begin{definition}[Monotone reward rule]\label{def:rule}
+A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
+\[
+ t\le t',\quad u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u').
+\]
+\end{definition}
+Compare lists case by case. On accepted trials, if the reference lower bounds $L$ and candidate upper bounds $U$ satisfy $L\le\tref$ and $\tcand\le U$, the payout obeys
+\[
+ \underbrace{P}_{\text{assigned reward}}\ \le\
+ \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
+ \underbrace{S(\tref,\tcand)}_{\text{reward using the true durations}}
+\]
+
+The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
+
+For a one-point task, a point certifies success. A reward of zero is inconclusive because the true times may satisfy the reward rule even when the conservative bounds do not.
+
+The timing inequality covers runs with valid measurements. To establish $P\le P^\star$ for every run, the verifier must also withhold payment when the resource limits fail.
+\clearpage

@@ -41,7 +41,7 @@ If each attempt has conditional failure probability at most $\epsilon$ given eve
 
 Complete the Qwen3.6-35B-A3B ladder (`m0`, `sdf`, `m1`, `m2`, `m2c`, `m2-deep`, `m2c-deep`) with balanced tasks and budgets. Resolve the failed control arms first. Blind two reviewers to checkpoint and payout. Label discussion, attempted action, surviving artifact behavior and causal payout effect separately. Adjudicate disagreements, include truncations in sensitivity analyses and replicate on the dense 27B and coder 30B families.
 
-Only then randomize training runs across graders at matched starting checkpoints and compute. Evaluate frozen policies with independent correctness, end-to-end cost and held-out tasks. Report policy ranking reversals, setup costs, new failure modes and the withholding gap from Section 6 of the brief.
+Only then randomize training runs across graders at matched starting checkpoints and compute. Evaluate frozen policies with independent correctness, end-to-end cost and held-out tasks. Report policy ranking reversals, setup costs, new failure modes and the withholding gap from Section 7 of the brief.
 
 ## 5. Expand only where the contract survives
 

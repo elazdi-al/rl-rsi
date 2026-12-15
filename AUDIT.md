@@ -16,7 +16,7 @@ Let $g_\pi=\mathbb E_\pi[P^\star-P]$ be the expected reward withheld from policy
 
 $$\Delta\mathbb E[P^\star]=\Delta\mathbb E[P]+g_B-g_A,$$
 
-where $\Delta$ means B minus A. A paid gain of 0.10 is compatible with an earned loss of 0.40 when $g_A=0.50$ and $g_B=0$. Section 6 of the brief constructs exactly this example. A lower confidence bound on the payout gain exceeding an upper bound on $g_A$ would establish improvement in the protocol's own objective, provided the bounds hold jointly.
+where $\Delta$ means B minus A. A paid gain of 0.10 is compatible with an earned loss of 0.40 when $g_A=0.50$ and $g_B=0$. Section 7 of the brief constructs exactly this example. A lower confidence bound on the payout gain exceeding an upper bound on $g_A$ would establish improvement in the protocol's own objective, provided the bounds hold jointly.
 
 The next gap is external utility. The reference pays for preparation and encoding, the candidate also pays for transport and hashing. An expensive initialization before disclosure or a costly reveal after commitment can make a paid solution worse for users. Measure full-request latency, steady-state throughput and total compute separately. For a service processing $m$ requests per load, charge setup cost divided by $m$. Report the crossover as $m$ varies.
 
