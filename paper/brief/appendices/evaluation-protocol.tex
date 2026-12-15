@@ -104,4 +104,17 @@ With a minimum reference reading difference of 100 ticks, \eqref{eq:bounds} give
 \]
 The three-tick margin between 50 and 47 accounts for uncertainty in both measurements.
 
+\subsection{The speedup rule used in the implementation}\label{sec:geometric-score}
+For positive reference times and finite candidate times, the implementation combines per-case speedups using the geometric mean
+\[
+ G(t,u)=\left(\prod_{i=1}^n\frac{t_i}{\max\{1,u_i\}}\right)^{1/n}.
+\]
+The one-tick floor keeps each denominator positive. The rule scores one if $G(t,u)\ge\theta$ and zero otherwise. It also scores zero if any reference time is zero or any candidate time is infinite. For example, speedups of $4\times$ and $1\times$ meet a $2\times$ target because $\sqrt{4\cdot1}=2$.
+
+For a rational target $\theta=p/q$ with $p,q>0$, the verifier tests the threshold by comparing integer products. On valid measurements, raising both sides to the $n$th power gives
+\[
+ q^n\prod_{i=1}^n t_i\ \ge\ p^n\prod_{i=1}^n\max\{1,u_i\}.
+\]
+In the payout calculation, $L$ and $U$ supply the reference and candidate times for this test.
+
 \clearpage

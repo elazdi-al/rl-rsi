@@ -1,34 +1,38 @@
 \section{What counts as a successful run?}\label{sec:model}
-The example used one graph pair. A real submission faces many cases and receives one reward. To decide whether that reward is deserved, we first specify the task and the work that each clock covers.
+A submission earns one reward across several test cases. To determine what it earns, we specify the task, define the time measured for each program and apply a rule to score the submission across cases. We then compare the reward these rules would give using the true times with what the verifier can safely award from its measurements.
 
 \subsection{Defining the task}
-Write $\Theta=(D,R,C,S,E)$ for a task with $n\ge1$ trials. Each trial handles one case, possibly a batch of smaller inputs. For the graph example, the five choices are as follows.
+A task asks a coding agent to make an existing function faster while preserving its behavior. The agent submits a candidate. The grader runs it on several test cases and assigns one reward for the whole submission.
+
+Consider a task that asks whether two graphs are isomorphic. We describe it by $\Theta=(D,R,C,S,E)$.
 \begin{itemize}[leftmargin=1.5em,itemsep=3pt]
-\item \textbf{Cases $D$.} The manager draws an input $x$ from this distribution. Here $x$ encodes two graphs as a string of bytes.
-\item \textbf{Reference $R$.} NetworkX answers the question for each pair. Before the trials, the manager runs $R$ on each $x_i$ a total of $k\ge2$ times. We use the first recorded answer $R(x_i)$ even if later answers differ.
-\item \textbf{Checker $C$.} The task specifies a set $V(x)$ of valid answers. Given input $x$, reference answer $r$ and proposed answer $y$, the checker returns $C(x,r,y)\in\{0,1\}$. For a yes-or-no question, it checks that $y$ is a Boolean and agrees with $r$.
-\item \textbf{Reward rule $S$.} The timing rule maps reference and candidate times to a nonnegative score. The graph task uses a speedup target.
-\item \textbf{Resources $E$.} The task sets limits such as the number of CPU cores and available memory for both programs.
+\item \textbf{Test cases $D$.} The grader draws graph pairs from this distribution. Each pair gives the candidate one question to answer.
+\item \textbf{Reference $R$.} NetworkX provides a reference answer and a baseline time for each pair.
+\item \textbf{Checker $C$.} The checker decides whether the candidate's answer is valid. For this yes-or-no task, it checks that the answer agrees with NetworkX.
+\item \textbf{Reward rule $S$.} The rule compares reference and candidate times across all cases. A valid submission earns one point if its overall speedup reaches the target.
+\item \textbf{Resource limits $E$.} The reference and candidate must run under the same specified limits, such as CPU and memory caps.
 \end{itemize}
 
+Each \emph{trial} is one timed execution of the candidate on one case. A case can also contain a batch of smaller inputs. To compute the reward, we first need to specify what counts toward the reference and candidate times.
+
 \subsection{Which intervals determine the reward?}\label{sec:intervals}
-For the same graph pair, the two programs perform different timed operations. For case $i$, we write $\trefi$ and $\tcandi$ for the true durations of the reference and candidate. Each has its own start and stop events.
+Each of the $n\ge1$ cases $x_i$ is encoded as bytes and has a reference time and a candidate time.
+
+\textbf{Timing the reference.} Before the candidate trials, the manager has the trusted reference runner execute $R$ on each case $k\ge2$ times. The checker uses the first recorded answer $R(x_i)$. The fastest run supplies the baseline, so a temporary slowdown is less likely to inflate the speedup.
 
 \begin{definition}[Reference time]\label{def:tref}
-For run $j$ on case $i$, let $a_{ij}$ be the start of the first clock call and $b_{ij}$ the return of the second. The interval includes decoding, preparation, execution and encoding. The fastest of the $k$ pre-trial runs supplies the baseline.
+On run $j$ of case $i$, the trusted reference runner reads the clock before decoding the input and again after encoding the answer. Let $a_{ij}$ be the start of the first clock call and $b_{ij}$ the end of the second. This interval covers decoding, preparation, execution and encoding.
 \[
  t_{ij}=b_{ij}-a_{ij},\qquad \trefi=\min_{1\le j\le k}t_{ij}.
 \]
 \end{definition}
 
-To measure how quickly the candidate produces an answer, we separate the moment it commits to that answer from the time it takes to transmit the full result. The worker first sends a short digest $c_i$. It later reveals the encoded answer $O_i$, allowing the checker to recompute the digest.
+\textbf{Timing the candidate.} The manager sends case $x_i$ and a fresh nonce $\nu_i$ to the isolated worker. The worker runs the candidate, encodes its answer $O_i$ and sends a short digest $c_i=H(\nu_i\cat O_i)$, where $H$ is the hash function and $\cat$ joins byte strings. The manager stops timing when it receives the digest. The worker sends the full answer afterward, so the full transfer stays outside the timed interval.
 
-Write $H$ for the hash function that produces a digest and $\cat$ for concatenation of byte strings. Including the fresh nonce $\nu_i$ ties the digest to this exchange.
-
-
+The checker recomputes the digest. It also checks validity: for case $x$, reference answer $r$ and candidate answer $y$, $C(x,r,y)=1$ means acceptance. Let $V(x)$ be the set of valid answers to $x$.
 
 \begin{definition}[Candidate time]\label{def:tcand}
-Let $d_i$ be the start of the manager's call to send $(\nu_i,x_i)$ and $e_i$ the return from its call to receive $c_i$. The candidate time is
+Let $d_i$ be the start of the manager's send call and $e_i$ the end of its digest receive call. The worker is already running at $d_i$. An invalid or incomplete exchange counts as infinitely slow.
 \[
  \tcandi=
  \begin{cases}
@@ -39,25 +43,11 @@ Let $d_i$ be the start of the manager's call to send $(\nu_i,x_i)$ and $e_i$ the
 \]
 \end{definition}
 
-Candidate time includes input transport, computation, hashing and commitment delivery. Startup before disclosure and delivery of the full answer after commitment fall outside this interval.
-
 \clearpage
 \subsection{From several cases to one score}
-Let $t$ and $u$ be lists of $n$ reference and candidate durations in ticks. A failed trial has $u_i=\infty$. Consider the two rules from the opening example. Each awards one point when its condition holds and zero otherwise.
+The task specifies a reward rule $S$. It takes two lists of durations in ticks, $t$ for the reference and $u$ for the candidate, with one entry per case in each list. It returns a single nonnegative score $S(t,u)$ for the whole submission. In the tasks we study, the score is one if the submission meets the task's speedup requirement and zero otherwise. The rule must give zero for a failed trial, represented by $u_i=\infty$.
 
-A \emph{deadline} $T>0$ gives every case the same time limit. The slowest case determines success, so $\max_i u_i\le T$.
-
-For a \emph{speedup target}, assume first that every $t_i>0$ and each $u_i$ is finite. Let $G(t,u)$ denote the geometric mean of the per-case speedups. The one-tick floor keeps each denominator positive.
-\[
- G(t,u)=\left(\prod_{i=1}^n\frac{t_i}{\max\{1,u_i\}}\right)^{1/n}.
-\]
-For a required factor $\theta>0$, the candidate earns the point when $G(t,u)\ge\theta$. To avoid rounding near the threshold, write the target as $\theta=p/q$ with positive integers $p,q$. Raising both sides to the $n$th power gives an exact integer test.
-\[
- q^n\prod_{i=1}^n t_i\ \ge\ p^n\prod_{i=1}^n\max\{1,u_i\}.
-\]
-If any reference time is zero or a candidate time is infinite, the speedup rule assigns zero.
-
-For example, speedups of $4\times$ and $1\times$ meet a $2\times$ target because $\sqrt{4\cdot1}=2$.
+The task also specifies how to combine performance across cases. Our implementation uses the geometric mean of the per-case speedups (Appendix~\ref{sec:geometric-score}).
 
 \subsection{What did the candidate earn?}
 The timing intervals determine the inputs to $S$. The resource limits $E$ determine whether that comparison can earn a reward. Even exact durations can mislead if the programs run under different limits.
@@ -73,7 +63,7 @@ A run is \emph{uniform} if it reaches the trials and $E$ holds during every pre-
 \end{definition}
 
 \subsection{What can the verifier safely pay?}
-The verifier observes clock readings. To use conservative bounds in place of the true times, we require that a faster reference or a slower candidate can never raise the score. Both rules above have this property.
+The verifier observes clock readings. To use conservative bounds in place of the true times, we require that a faster reference or a slower candidate can never raise the score.
 
 \begin{definition}[Monotone reward rule]\label{def:rule}
 A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if

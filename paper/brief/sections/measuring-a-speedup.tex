@@ -1,9 +1,6 @@
 \section{The problem}
-In reinforcement learning, an agent learns which actions tend to earn a higher score, called a \emph{reward}. Here the agent writes a program, called the \emph{candidate}. A grader runs it on test inputs. If the agent exploits the scoring procedure to seek credit for an improvement it did not make, we call this \emph{reward hacking}. The attempt can fail.
+Reinforcement learning uses \emph{rewards} as feedback to learn how to choose \emph{actions}. Our tasks aim to teach a coding agent to speed up existing functions. Its action is to produce and submit a revised implementation (the \emph{candidate}), and its reward depends on whether the candidate still gives the right answers and how fast it runs.
 
-\textbf{Two ways to reward speed.}
-A correct answer may earn a point in two ways. A \emph{deadline} sets a time limit for each case, such as 100 milliseconds. A \emph{speedup target} instead asks the program to beat a trusted program, the \emph{reference}, by a given factor on the same workload.
-\[
- \text{Measured speedup}=\frac{\text{measured reference time}}{\text{measured candidate time}}.
-\]
-If the reference takes 100 milliseconds and the candidate takes 60, the speedup is $1.67\times$. The candidate meets the deadline but misses a $2\times$ target. Adding a 20-millisecond delay to the reference raises the ratio to $120/60=2$. The candidate now earns the point with exactly the same performance.
+The task author translates this intent into automated checks. An agent may pass those checks without making the function faster. We call attempts to exploit this gap \emph{reward hacking}.
+
+In our tasks, a correct submission earns a point if it reaches a specified \emph{speedup target}. On one case, the grader divides the time taken by a trusted program, the \emph{reference}, by the candidate's time. A reference that takes 100\,ms and a candidate that takes 60\,ms give a speedup of $100/60\approx1.67\times$.

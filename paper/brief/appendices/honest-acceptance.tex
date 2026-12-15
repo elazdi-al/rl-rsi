@@ -25,7 +25,7 @@ If $P>0$, then $\zenv=1$. Both readings for each interval agree with $E$. A1(b) 
 Write $\tmini=\min_{j\le k+1}t_{ij}$ for the fastest true reference run including the final pass. The bound requires four conditions. It cannot predict how often an honest program will time out or fail a check.
 
 \begin{enumerate}[label=\textbf{H\arabic*},leftmargin=2.45em,itemsep=5pt]
-\item The trusted stages finish within their deadlines on a valid, nonempty plan with the required isolation, schedule, counts and matching digests.
+\item The trusted stages finish within their time limits on a valid, nonempty plan with the required isolation, schedule, counts and matching digests.
 \item Each worker becomes ready, commits to a valid answer and reveals the same bytes within limits. The record faithfully captures the exchange.
 \item Environment and external tests pass. Case digests are distinct, nonces are distinct and all reference self-checks succeed.
 \item Each reference clock call costs at most $\mu$. The manager spends at most $\lambda$ extra ticks around each exchange, so $(d_i-\sigma_i^0)+(\sigma_i^1-e_i)\le\lambda$.
@@ -61,14 +61,10 @@ The reference bound $L_i$ and the candidate bound $U_i$ satisfy
  L_i\ge\frac{\tmini-e_r}{\alpha},\qquad
  U_i\le\alpha(\tcandi+e_c).
 \end{equation}
-Each rule assigns a reward of one if the corresponding condition holds for every case.
-\begin{itemize}[leftmargin=1.5em]
-\item For a deadline, require $\alpha(\tcandi+e_c)\le T$.
-\item For a speedup target, require $\tmini-e_r\ge\alpha^2\theta(\tcandi+e_c)$.
-\end{itemize}
+The rule in Appendix~\ref{sec:geometric-score} awards one point if $\tmini-e_r\ge\alpha^2\theta(\tcandi+e_c)$ for every case.
 \end{corollary}
 \begin{proof}
-Use $\lceil z\rceil\le z+1$ and $\max\{0,\lfloor z\rfloor\}\ge z-1$ in Theorem~\ref{thm:tight} and collect terms. The deadline follows from \eqref{eq:margin}. For speedup, $g\ge1$ implies $U_i\ge1$. The margin gives $L_i\ge\theta U_i>0$. Multiply across cases.
+Use $\lceil z\rceil\le z+1$ and $\max\{0,\lfloor z\rfloor\}\ge z-1$ in Theorem~\ref{thm:tight} and collect terms. Since $g\ge1$, we have $U_i\ge1$. The margin gives $L_i\ge\theta U_i>0$. Multiply across cases.
 \end{proof}
 
 To see how much time remains for computation, write candidate time as work plus transport time $t_{\mathrm{tran},i}$. The speedup condition holds if the time spent on work is at most

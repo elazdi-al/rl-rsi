@@ -84,10 +84,10 @@ The same calibrated budget can arise from different machine states. Extending th
 
 \topic{Can clock error inflate the reward?}
 \begin{lemma}[Monotonicity]\label{lem:rules}
-Both rules in Section~\ref{sec:model} satisfy Definition~\ref{def:rule}.
+The rule in Appendix~\ref{sec:geometric-score} satisfies Definition~\ref{def:rule}.
 \end{lemma}
 \begin{proof}
-A shorter candidate time preserves any deadline already met and cannot increase $\max\{1,u_i\}$. A longer reference time preserves positivity and cannot decrease the reference product.
+A shorter candidate time preserves finiteness and cannot increase $\max\{1,u_i\}$. A longer reference time preserves positivity and cannot decrease the reference product.
 \end{proof}
 
 \begin{theorem}[Measurement soundness]\label{thm:sound}
@@ -104,8 +104,8 @@ For the reference, Lemma~\ref{lem:clock} and Theorem~\ref{thm:refine} give $L_{i
 For the candidate, acceptance and A6 give $\tcandi=e_i-d_i\le\sigma^1_i-\sigma^0_i\le U_i$. Apply monotonicity and \eqref{eq:reward}. A rejection gives zero reward and $S$ is nonnegative.
 \end{proof}
 
-\begin{corollary}[Binary rewards]\label{cor:rules}
-If $P=1$, the true durations meet the chosen target. For a deadline, $\tcandi\le T$ for every $i$. For a speedup, $G(\tref,\tcand)\ge\theta$. In both cases $1=P\le S(\tref,\tcand)\le1$ [Lemma~\ref{lem:rules}, Theorem~\ref{thm:sound}].
+\begin{corollary}[Certified speedup]\label{cor:rules}
+For the rule in Appendix~\ref{sec:geometric-score}, if $P=1$, the true durations meet the speedup target $G(\tref,\tcand)\ge\theta$, since $1=P\le S(\tref,\tcand)\le1$ [Lemma~\ref{lem:rules}, Theorem~\ref{thm:sound}].
 \end{corollary}
 When $P>0$, every case satisfies $L_i/\max\{1,U_i\}\le\trefi/\max\{1,\tcandi\}$. This bounds time to commitment. We still need to establish when the worker had the answer.
 
