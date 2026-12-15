@@ -1,0 +1,20 @@
+% From paper/brief/: latexmk -pdf -outdir=build -jobname=brief main.tex && cp build/brief.pdf .
+\documentclass[11pt,a4paper]{article}
+\input{preamble}
+
+\begin{document}
+\input{sections/abstract}
+\input{sections/measuring-a-speedup}
+\input{sections/networkx-incident}
+\input{sections/proposed-verifier}
+\input{sections/evaluation-model}
+\input{sections/evaluation-protocol}
+\input{sections/timing-guarantees}
+\input{sections/commitments-and-guessing}
+\input{sections/honest-acceptance}
+\input{sections/implementation-and-proof-scope}
+\input{sections/pilot-study}
+\input{sections/implications-for-rl}
+\input{sections/conclusion}
+\input{references}
+\end{document}

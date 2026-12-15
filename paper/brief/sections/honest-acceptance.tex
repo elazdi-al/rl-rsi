@@ -1,0 +1,97 @@
+\section{When the verifier rewards a correct submission}\label{sec:honest}
+Theorem~\ref{thm:sound} bounds the reward from above. To guarantee a positive reward we also need a lower bound that accounts for the final reference pass, failed checks and timing overhead.
+
+\topic{How the checks affect the reward}
+\begin{proposition}[Composition]\label{prop:compose}
+Let $L_{\mathrm{pre},i}=\min_{j\le k} L_{ij}$ use only the pre-trial measurements. For fixed trial data and monotone $S$,
+\[
+ P\le\left(\prod_i v_i\right)S(L_{\mathrm{pre}},U).
+\]
+\end{proposition}
+\begin{proof}
+The final pass adds one more value to the minimum, so $L_i\le L_{\mathrm{pre},i}$. By monotonicity the reward cannot rise. Multiplication by check results in $\{0,1\}$ can only preserve or reduce it.
+\end{proof}
+
+\begin{proposition}[Uniformity]\label{prop:env}
+Under A1(b), A5(b) and the trusted schedule, a positive reward implies uniformity as defined in Definition~\ref{def:earned}.
+\end{proposition}
+\begin{proof}
+The $2n+4$ readings enclose $n+2$ intervals covering settling and the reference runs, the $n$ trials and the final pass.
+
+If $P>0$, then $\zenv=1$. Both readings for each interval agree with $E$. A1(b) excludes changes by the worker. A5(b) makes the readings truthful and rules out undetected changes that revert between them.
+\end{proof}
+
+\subsection{Sufficient conditions for honest acceptance}
+Write $\tmini=\min_{j\le k+1}t_{ij}$ for the fastest true reference run including the final pass. The bound requires four conditions. It cannot predict how often an honest program will time out or fail a check.
+
+\begin{enumerate}[label=\textbf{H\arabic*},leftmargin=2.45em,itemsep=5pt]
+\item The trusted stages finish within their deadlines on a valid, nonempty plan with the required isolation, schedule, counts and matching digests.
+\item Each worker becomes ready, commits to a valid answer and reveals the same bytes within limits. The record faithfully captures the exchange.
+\item Environment and external tests pass. Case digests are distinct, nonces are distinct and all reference self-checks succeed.
+\item Each reference clock call costs at most $\mu$. The manager spends at most $\lambda$ extra ticks around each exchange, so $(d_i-\sigma_i^0)+(\sigma_i^1-e_i)\le\lambda$.
+\end{enumerate}
+
+\begin{theorem}[Honest lower bound]\label{thm:tight}
+Under H1--H4, trusted execution, A1, A2, A6 and monotone $S$, define
+\[
+ \begin{aligned}
+ \Uhoni&=\left\lceil\frac{(1+\rho)(\tcandi+\lambda)+4g}{1-\rho}\right\rceil,\\[3pt]
+ \Lhoni&=\max\left\{0,\left\lfloor\frac{(1-\rho)(\tmini-2\mu)-4g}{1+\rho}\right\rfloor\right\}.
+ \end{aligned}
+\]
+Then $U_i\le\Uhoni$, $L_i\ge\Lhoni$ and $P=S(L,U)\ge S(\Lhon,\Uhon)$.
+\end{theorem}
+\begin{proof}
+H1--H3 and A6 give acceptance. By H4, the outer sample gap is at most $\tcandi+\lambda$ and the inner gap is at least $\tmini-2\mu$. Apply \eqref{eq:clock} to each gap and substitute into \eqref{eq:bounds}. Each step contributes $2g$. Rounding preserves the bounds. Monotonicity gives the last inequality.
+\end{proof}
+
+\clearpage
+\subsection{Timing margins and the main result}\label{sec:main}
+The lower bound tells us how much margin is sufficient to guarantee a positive reward. The factor $\alpha$ below accounts for clock rate error. The allowances $e_r$ and $e_c$ cover reference and candidate overhead, clock granularity and rounding.
+
+\begin{corollary}[Sufficient timing margins]\label{cor:honest}
+Under the hypotheses of Theorem~\ref{thm:tight}, set
+\[
+ \alpha=\frac{1+\rho}{1-\rho},\qquad
+ e_r=2\mu+\frac{4g+1+\rho}{1-\rho},\qquad
+ e_c=\lambda+\frac{4g+1-\rho}{1+\rho}.
+\]
+The reference bound $L_i$ and the candidate bound $U_i$ satisfy
+\begin{equation}\label{eq:margin}
+ L_i\ge\frac{\tmini-e_r}{\alpha},\qquad
+ U_i\le\alpha(\tcandi+e_c).
+\end{equation}
+Each rule assigns a reward of one if the corresponding condition holds for every case.
+\begin{itemize}[leftmargin=1.5em]
+\item For a deadline, require $\alpha(\tcandi+e_c)\le T$.
+\item For a speedup target, require $\tmini-e_r\ge\alpha^2\theta(\tcandi+e_c)$.
+\end{itemize}
+\end{corollary}
+\begin{proof}
+Use $\lceil z\rceil\le z+1$ and $\max\{0,\lfloor z\rfloor\}\ge z-1$ in Theorem~\ref{thm:tight} and collect terms. The deadline follows from \eqref{eq:margin}. For speedup, $g\ge1$ implies $U_i\ge1$. The margin gives $L_i\ge\theta U_i>0$. Multiply across cases.
+\end{proof}
+
+To see how much time remains for computation, write candidate time as work plus transport time $t_{\mathrm{tran},i}$. The speedup condition holds if the time spent on work is at most
+\[
+  \frac{\tmini-e_r}{\alpha^2\theta}-t_{\mathrm{tran},i}-e_c .
+\]
+A nonpositive limit leaves no room for positive work under this test. The geometric mean can still allow one case to compensate for another. A target calibrated on a function call alone needs reassessment when the timer also includes transport and encoding.
+
+\topic{What follows for a single evaluation}
+We can now combine the timing result with the limits on guessing. Only the last conclusion needs the extra conditions for honest acceptance.
+
+\begin{theorem}[One-evaluation guarantee]\label{thm:main}
+Fix the task, budget, artifact and monotone rule. Assume trusted execution, K1--K5, A1--A6 and the sampling model of Definition~\ref{def:blind} with $\chi<1$.
+\begin{enumerate}[label=(\roman*),leftmargin=2.25em,itemsep=4pt]
+\item In every execution $P\le P^\star$.
+\item At a common fixed budget $B$, admitted artifacts induce the same distribution of cases, reference outputs, relative timings and trial admission. Refused artifacts receive zero.
+\item Before disclosure the worker learns only what A1(a) permits. Except with probability at most $\eps$, a unique query input binds every accepted answer during $[d_i,h_i]$.
+\item The probability of receiving a positive reward with at least $m$ blind components is at most $\delta_0^m/(1-\chi)+\eps$.
+\item Under H1--H4, $S(\Lhon,\Uhon)\le P\le P^\star$.
+\end{enumerate}
+\end{theorem}
+\begin{proof}
+If $P=0$, (i) follows from nonnegativity. Otherwise Proposition~\ref{prop:env} gives uniformity and Theorem~\ref{thm:sound} bounds the assigned reward. Part (ii) follows from Theorem~\ref{thm:factor}. For (iii), combine A1(a), Theorem~\ref{thm:refine} and Lemma~\ref{lem:commit}. Theorem~\ref{thm:binding} gives (iv). Theorem~\ref{thm:tight} and (i) give (v).
+\end{proof}
+
+\clearpage

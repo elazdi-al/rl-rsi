@@ -1,0 +1,164 @@
+\section{Commitments and guessing}\label{sec:binding}
+A worker could send an arbitrary digest and wait until the manager stops the clock to look for a matching answer. We first bound the chance of this happening. Then we ask how much the answer depends on the input.
+
+\topic{Binding an answer to the timed exchange}
+Let $h_i$ be the instant the worker finishes sending $c_i$, so $h_i\le e_i$. The set of answers the adversary has hashed by then is
+\[
+ A_i=\{y:\ \text{the adversary queried }H(\nu_i\cat y)\text{ by }h_i\}.
+\]
+Write $\blindi$ for the unique $y\in A_i$ satisfying $H(\nu_i\cat y)=c_i$. If there is no unique match, set $\blindi=\bot$, a symbol invalid for every case. This definition uses only queries made by the time the worker sent the commitment.
+
+\begin{lemma}[Commitment binding]\label{lem:commit}
+Assume A1, A3, A4 and trusted execution with no trusted hash queries during the exchange. Except on an event of probability at most
+\[
+ \eps=\frac{(Q+2n)^2}{2^{256}},
+\]
+every timely, matching reveal satisfies $\blindi=O_i$. The adversary queried the full input $\nu_i\cat O_i$ during $[d_i,h_i]$. No distinct queried input has digest $c_i$.
+\end{lemma}
+\begin{proof}
+There are $N=2^{256}$ possible digests and at most $M=Q+n$ queries including the final checks. Three events could invalidate the claim.
+\begin{steps}
+\item A query could contain the nonce before disclosure. The earlier query history is independent of that nonce. At most $M$ prefixes of length 256 bits have appeared. The chance that any trial's nonce matches an earlier prefix is at most $nM/N$.
+\item Two distinct inputs could have the same digest. A new input has a uniform digest given the past. There are at most $\binom M2$ pairs of queries. Adding their collision probabilities gives at most $\binom M2/N\le M^2/N$.
+\item A worker could try to match $c_i$ after sending it. Given the history up to that point, a previously unqueried answer must produce this fixed digest. Summing over trials and queries, including the checker's own, gives at most $nM/N$.
+\end{steps}
+The probability of any of these events is at most $(M^2+2nM)/N\le\eps$. Otherwise the matching query occurred between disclosure and commitment. Only the adversary could have made it, and the absence of collisions makes the answer unique.
+\end{proof}
+
+\topic{Did the answer depend on the input?}
+A worker can commit to a guess. For example, consider a case consisting of two independent fair bits.
+
+\begin{itemize}[leftmargin=1.5em]
+\item A worker always returning $(0,1)$ guesses both bits. It succeeds with probability $1/4$.
+\item A worker copying the first bit and always returning $1$ for the second guesses only once. It succeeds with probability $1/2$.
+\end{itemize}
+
+To count such guesses, we hold fixed everything the worker knew beforehand and vary the current case. An answer component that stays constant is called \emph{blind}.
+
+\clearpage
+\subsection{Counting blind answers}\label{sec:guess}
+Two probabilities matter. One measures how often the same answer works on different inputs. The other measures how often the sampler rejects a draw because an input repeats.
+
+\topic{The best fixed answer}
+For the guessing results, each case contains $b\ge1$ independent sub-cases drawn from $D_0$, so $D=D_0^b$. A valid answer splits in a fixed way into $b$ valid sub-answers. Write $V_0(x)$ for the valid answers to sub-case $x$.
+
+For a fixed sub-answer $y$, define its chance of being valid and the best possible such chance by
+\[
+ p_0(y)=\Pr_{X\sim D_0}[y\in V_0(X)],\qquad
+ \delta_0=\sup_y p_0(y),\qquad \delta=\delta_0^b .
+\]
+Independence makes $\delta$ an upper bound for any fixed whole answer. For the two fair bits above, $\delta_0=1/2$ and $\delta=1/4$.
+
+\begin{definition}[Blind answers]\label{def:blind}
+Let $Z_i$ collect the previous cases and all randomness independent of the draws, including the nonces and the random oracle. By A1(a), the committed answer has the form $\blindi=F_i(Z_i,x_i)$ on reachable inputs.
+
+Fix an extension of $F_i$ to other inputs before sampling. Treat missing or malformed answers as $b$ invalid components.
+
+For fixed $Z_i$, a component is \emph{blind} if it stays constant as $x_i$ ranges over every possible current case. A trial is blind if all its components are blind.
+\end{definition}
+
+The definition varies the whole case because answers can depend on other components. Suppose the worker simply swaps the two input bits. Both are correct when the bits agree, with probability $1/2$. Neither component is blind. Counting two independent guesses would incorrectly give $1/4$.
+
+\topic{The cost of rejecting repeated inputs}
+Let $\widetilde X\sim D^n$ be one unrestricted draw. Let $\chi<1$ be the chance of a repeated whole case or a repeated sub-case within any one case. The min-entropy $\eta=-\log_2\sup_x\Pr_{X\sim D}[X=x]$ measures how concentrated the input distribution is.
+
+The largest case probability is $2^{-\eta}$ and the largest sub-case probability is $2^{-\eta/b}$. There are $\binom n2$ pairs of cases and $\binom b2$ pairs of sub-cases in each case. Adding the risks gives
+\begin{equation}\label{eq:collision}
+ \chi\le \binom n2 2^{-\eta}+n\binom b2 2^{-\eta/b}.
+\end{equation}
+A most probable input has a valid answer by A6, so $2^{-\eta}\le\delta$. Even if every input is rare, the same answer could work on many of them.
+
+\begin{lemma}[Conditioning on an admissible draw]\label{lem:cond}
+Under A3, let $F$ mean that one of 16 attempts succeeds. Let $X$ be the first admissible draw. For any event $A$ and independent randomness $\zeta$,
+\[
+ \Pr[F\land A(\zeta,X)]\le
+ \frac{\Pr[A(\zeta,\widetilde X)]}{1-\chi},\qquad \Pr[F^c]=\chi^{16}.
+\]
+\end{lemma}
+\begin{proof}
+Fix $\zeta=z$. Let $q_z$ be the probability that one draw is admissible and satisfies $A(z,\cdot)$. First success on attempt $t$ together with $A$ has probability $\chi^{t-1}q_z$. Summing gives $q_z(1-\chi^{16})/(1-\chi)$. Drop the admissibility requirement in $q_z$ for an upper bound and average over $z$. Independence gives the failure probability.
+\end{proof}
+
+\clearpage
+\subsection{Guessing before and after seeing a case}\label{sec:limits}
+We bound the probability that the worker gives at least $m$ blind sub-answers \emph{and} the agent receives a positive reward. To find the fraction of rewarded runs containing such guesses, we would also need to know how often any run receives a reward.
+
+\begin{theorem}[Adaptive blind answers]\label{thm:binding}
+Under A1, A3, A4, A6, trusted execution and Definition~\ref{def:blind}, for every integer $m\ge0$,
+\begin{equation}\label{eq:blind}
+ \Pr[P>0\ \land\ \text{at least }m\text{ blind sub-answers}]
+ \ \le\ \frac{\delta_0^m}{1-\chi}+\eps .
+\end{equation}
+For $m'$ blind trials, replace $\delta_0^m$ by $\delta^{m'}$.
+\end{theorem}
+
+Each blind position contributes a factor $\delta_0$. Rejecting repeated inputs can raise the bound by a factor of $1/(1-\chi)$. The final term allows for commitment failure.
+
+\begin{proof}
+Work first with unrestricted draws. Let $N_i$ count blind components through trial $i$. Let $J_i$ mean that all those components are valid. Start with $N_0=0$ and $J_0$ true.
+
+Given $Z_i$, the new blind positions and their answers are fixed. Even if earlier results determined which positions to guess, independence bounds the chance they all succeed by $\delta_0^{N_i-N_{i-1}}$.
+
+For $\delta_0>0$, weight a successful history by $M_i=\ind_{J_i}\delta_0^{-N_i}$. Each new guess increases the weight by the reciprocal of its maximum success probability. Thus
+\[
+ \E[M_i\mid Z_i]\le \ind_{J_{i-1}}\delta_0^{-N_i}\delta_0^{N_i-N_{i-1}}=M_{i-1}.
+\]
+On $J_n$ with $N_n\ge m$, the weight is at least $\delta_0^{-m}$. Since $\E[M_0]=1$, we get
+\[
+ \Pr[J_n\land N_n\ge m]\le\delta_0^m\,\E[M_n]\le\delta_0^m.
+\]
+If $\delta_0=0$, take a positive upper bound tending to zero. Outside the exceptional event of Lemma~\ref{lem:commit}, $P>0$ implies $F$ and $J_n$. Apply Lemma~\ref{lem:cond}, add $\eps$ and count $b$ positions for each blind trial.
+\end{proof}
+
+\topic{Selecting a prepared answer after disclosure}
+Suppose the correct answer is a fair bit. A worker prepares zero for every trial, inspects the bit and uses zero only when it is correct. It returns one otherwise. Over $n$ independent trials it uses at least one prepared zero with probability $1-2^{-n}$. Its answer always depends on the input.
+
+\begin{proposition}[Prepared answers]\label{prop:prepared}
+Assume A1, A3, A6, trusted execution and the sampling and validity model of Definition~\ref{def:blind}. For each trial, let $y_i$ be one answer determined by $Z_i$. For $1\le m\le n$,
+\[
+ \Pr\!\left[P>0\ \land\ |\{i:O_i=y_i\}|\ge m\right]
+ \le \binom nm\frac{\delta^m}{1-\chi}.
+\]
+\end{proposition}
+\begin{proof}
+Fix $m$ trials on an unrestricted draw. In order, each prepared answer has conditional validity probability at most $\delta$. Multiplying gives $\delta^m$. There are $\binom nm$ possible sets of $m$ trials. Sum over them and apply Lemma~\ref{lem:cond}. A positive reward requires valid reveals, so no commitment error term is needed.
+\end{proof}
+
+\clearpage
+\subsection{What a numerical risk bound requires}
+Applying Theorem~\ref{thm:binding} to a real task requires more than a large number of possible inputs. We need to count the inputs on which a single answer passes. We also need to know how much information the worker sees before the clock starts.
+
+\topic{From a generator to a probability}
+Suppose a deterministic generator starts from one of $N$ equally likely seeds. Let $K$ be the largest number of seeds for which any one sub-answer is valid. Then $\delta_0=K/N$.
+
+For $N=2^{32}-1$ and $b=1$, the goal $\delta_0\le2^{-20}$ requires $K\le4{,}095$. The generator gives us $N$. Establishing $K$ requires an argument about the checker.
+
+Even a small $\delta$ can hide the risk of partial guessing. Guessing four independent fair bits succeeds with probability $1/16$ before conditioning.
+
+A worker can prepare one answer per position and choose which ones to use after seeing the case. Summing over all sets of $m$ positions bounds the chance of a positive reward with at least $m$ matches by
+\[
+ \min\left\{1,\binom{nb}{m}\frac{\delta_0^m}{1-\chi}\right\},\qquad 1\le m\le nb .
+\]
+
+The worker might instead store answers for a table $T_i$ of at most $M$ cases fixed by $Z_i$. The probability of any exact match satisfies
+\[
+ \Pr[F\land\exists i:\ x_i\in T_i]\le \frac{nM2^{-\eta}}{1-\chi}.
+\]
+On an unrestricted draw, each stored input has conditional probability at most $2^{-\eta}$. Sum over entries and trials and apply Lemma~\ref{lem:cond}. A shortcut that works on a whole class of inputs can succeed without any exact match.
+
+\topic{Leakage and repeated attempts}
+Suppose the worker can observe one extra signal with at most $2^\beta$ values over the whole run. For each possible value, give it in advance to a worker that otherwise follows A1(a). Count blindness separately for that fixed strategy.
+
+Summing over strategies multiplies the first term of \eqref{eq:blind} by $2^\beta$. The hash term remains $\eps$ only if nonce secrecy and the random oracle assumptions still hold.
+
+A training run may give the worker many chances to guess. Suppose every attempt has probability at most $\epsilon$ of a bad event conditional on every previous history, including feedback and selection. Averaging and summing over $r$ attempts gives an upper bound of $\min\{1,r\epsilon\}$ for at least one occurrence. Independence is unnecessary. A bound on one fixed submission alone cannot justify this step.
+
+\topic{Example of a design target}
+For one or more blind trials in a single evaluation, suppose $\delta\le2^{-20}$, $\chi\le1/100$ and $Q+2n\le2^{80}$. Then the probability of a positive reward together with such a trial is bounded by
+\[
+ \frac{\delta}{1-\chi}+\eps
+ \le \frac{100}{99}\,2^{-20}+2^{-96}<10^{-6}.
+\]
+This one-in-a-million figure is conditional. The pilot does not establish these premises. We next examine the opposite error, withholding a reward that the candidate earned.
+
+\clearpage

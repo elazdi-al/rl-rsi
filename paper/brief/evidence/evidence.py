@@ -8,7 +8,7 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 RUN = ROOT / "runs/eval-qwen"
 VERIFIER = ROOT / "proofs/.lake/build/bin/timing-verifier"
 

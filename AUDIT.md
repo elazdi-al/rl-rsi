@@ -1,6 +1,6 @@
 # Research audit · 13 December 2026
 
-**The defensible contribution is a one-sided timing guarantee for a precisely specified exchange.** It is possible to time an easy proxy task perfectly, pay for an input-dependent shortcut, or reject every genuinely useful submission while satisfying that guarantee. The [brief](paper/brief.pdf) separates these questions. The [research plan](ROADMAP.md) gives tests that could resolve them.
+**The defensible contribution is a one-sided timing guarantee for a precisely specified exchange.** It is possible to time an easy proxy task perfectly, pay for an input-dependent shortcut, or reject every genuinely useful submission while satisfying that guarantee. The [brief](paper/brief/brief.pdf) separates these questions. The [research plan](ROADMAP.md) gives tests that could resolve them.
 
 ## Three claims with different burdens of proof
 
@@ -79,13 +79,13 @@ The [benchmark guide](benchmarks/README.md) documents the catalog migration and 
 
 ## Reproduction
 
-[The CSV](paper/evidence.csv) contains one row per session or constructed control. Empty cells mean unavailable. `milli` is speedup in thousandths, `accepted` counts both candidate and reference verdicts, and `veto` is separate. Treat a zero after failed checks as an invalid measurement. The archive digest identifies the source bytes. It cannot authenticate their origin.
+[The CSV](paper/brief/evidence/evidence.csv) contains one row per session or constructed control. Empty cells mean unavailable. `milli` is speedup in thousandths, `accepted` counts both candidate and reference verdicts, and `veto` is separate. Treat a zero after failed checks as an invalid measurement. The archive digest identifies the source bytes. It cannot authenticate their origin.
 
 ```sh
 (cd proofs && lake build)
-python3 paper/evidence.py | diff -u paper/evidence.csv -
+python3 paper/brief/evidence/evidence.py | diff -u paper/brief/evidence/evidence.csv -
 python3 benchmarks/runners/fetch.py terminal-bench
-python3 paper/evidence.py --graph-order
+python3 paper/brief/evidence/evidence.py --graph-order
 ```
 
 The first comparison requires the ignored local `runs/eval-qwen/` tree. The script pins the input prefixes by SHA-256 so later appends cannot silently change the cohort. It joins `trancheA/summary.jsonl` to the AlgoTune and constructed-control grade logs, excludes smoke and intermediate artifacts, and replays all 55 plan/archive pairs. The graph diagnostic needs Python 3.12, NetworkX 3.4.2, Git and `patch`. It uses 32 fixed seed pairs and needs no private traces.

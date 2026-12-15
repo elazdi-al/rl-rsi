@@ -1,0 +1,10 @@
+\section{The NetworkX incident}\label{sec:incident}
+In Terminal-Bench~4, Muse Spark Open had to write a library for testing \emph{graph isomorphism}. Two graphs are isomorphic if relabeling the vertices of one makes its connections identical to those of the other. The agent's library had to agree with the Python library NetworkX and run $5{,}000$ times as fast on pairs of 300-vertex graphs~\cite{vals}.
+
+The grader loaded both libraries into the same Python process. As it loaded, the submitted library replaced a NetworkX graph comparison function in memory. When the grader later timed NetworkX on graphs matching the speed test, the replacement waited two seconds before calling the original function.
+
+In a local test, the agent measured a NetworkX call at about 297 milliseconds before the change and 2,303 milliseconds afterward. The official evaluation recorded a $4{,}457\times$ speedup. All 59 correctness tests passed, but the speedup fell short of the target and the agent received zero reward~\cite{vals}.
+
+Even a perfect clock would include the delay. This is why our verifier records the reference times before loading the submission.
+
+\clearpage

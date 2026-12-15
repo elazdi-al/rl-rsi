@@ -1,0 +1,75 @@
+\section{Implications for reinforcement learning}\label{sec:research}
+Theorem~\ref{thm:main} compares the assigned reward $P$ with the earned reward $P^\star$. The agent learns from $P$. If the verifier misses more genuine successes for one strategy than for another, the agent may learn to prefer the less successful strategy.
+
+\subsection{How a conservative reward can reverse policy rankings}
+A \emph{policy} specifies how the agent chooses its actions. Consider two policies on the same task distribution. Suppose their long-run outcomes are as follows.
+\begin{itemize}[leftmargin=1.5em]
+\item \textbf{Policy A} meets the target on every run. Half its successes fall within the timing margin, so the verifier rewards only half of its runs.
+\item \textbf{Policy B} meets the target on three runs in five. The verifier rewards every one of those successes.
+\end{itemize}
+
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\small]
+\node[font=\sffamily\bfseries\small] at (0,2.45) {Expected earned reward $\E[P^\star]$};
+\node[font=\sffamily\bfseries\small] at (8.7,2.45) {Expected assigned reward $\E[P]$};
+\foreach \x in {0,8.7} \draw[line] (\x,-.20) -- (\x,2.05);
+\draw[ink,line width=1.35pt] (0,1.85) -- (8.7,0);
+\draw[muted,line width=1.35pt,densely dashed] (0,.37) -- (8.7,.37);
+\foreach \x/\y/\side/\score in {0/1.85/left/{A\quad 1.00},8.7/0/right/{0.50\quad A}}
+ \fill[ink] (\x,\y) circle (2.65pt) node[\side=4pt] {\score};
+\foreach \x/\side/\score in {0/left/{B\quad 0.60},8.7/right/{0.60\quad B}}
+ \node[rectangle,fill=muted,minimum size=5pt,inner sep=0pt,label={[\side=3pt,text=muted]\side:{\score}}] at (\x,.37) {};
+\end{tikzpicture}
+\caption{Policy A succeeds more often. The verifier assigns a higher average reward to policy B.}\label{fig:ranking}
+\end{figure}
+
+Every run obeys $P\le P^\star$. An agent maximizing the expected assigned reward would still prefer B. This is the policy-ordering problem studied by Skalse et al.~\cite{skalse}.
+
+\subsection{How much improvement would be enough?}
+For policy $\pi$, let $g_\pi=\E_\pi[P^\star-P]\ge0$ be the expected reward withheld. Here $\E_\pi$ denotes the average over runs under $\pi$. The difference in earned rewards is
+\[
+ \underbrace{\E_B[P^\star]-\E_A[P^\star]}_{\text{change in earned reward}}
+ =
+ \underbrace{\E_B[P]-\E_A[P]}_{\text{change in assigned reward}}
+ +\underbrace{g_B-g_A}_{\text{change in amount withheld}}
+\]
+
+In Figure~\ref{fig:ranking}, the assigned reward increases by $0.60-0.50=0.10$. The average reward withheld is $g_A=0.50$ for A and $g_B=0$ for B. The change in earned reward is therefore
+\[
+ 0.10+0-0.50=-0.40 .
+\]
+Because $g_B\ge0$, an increase in assigned reward greater than $g_A$ guarantees a gain in earned reward. Measuring how often the grader misses genuine successes for the baseline policy can therefore help interpret a training result.
+
+\topic{What a user experiences}
+Even a gain in earned reward concerns only the interval in Definition~\ref{def:tcand}. A program can shift work into startup or take a long time to deliver its full answer.
+
+For example, suppose a service spends $s$ seconds on setup and serves $m$ requests before restarting. If the mean time per request after setup, including delivery, is $\ell$, the average total time per request in a sequential workload is $s/m+\ell$. Changing $m$ can change which program is faster.
+
+A training study should therefore compare the grader's ranking with an independent measure of performance on the intended workload.
+
+\clearpage
+\subsection{An experiment to compare reward decisions}
+In the pilot, a verifier that always returned zero would have matched every paired result. A useful comparison needs both genuine successes and failures, identified independently.
+
+Let $P_g\in\{0,1\}$ be the reward from grader $g$. Let $Y=1$ if an independent evaluation confirms correctness and speed on the same workload, and $Y=0$ if it confirms failure. Measure both errors.
+\[
+ \underbrace{F_g=\Pr(P_g=1\mid Y=0)}_{\text{unearned reward rate}}\qquad\qquad
+ \underbrace{M_g=\Pr(P_g=0\mid Y=1)}_{\text{missed success rate}}
+\]
+The first rate is the fraction of failures that receive a reward. The second is the fraction of successes that receive none. A rate cannot be estimated if its group is empty. Report unresolved cases separately.
+
+\topic{Design the comparison}
+\begin{steps}
+\item Use identical programs, workloads and validity criteria. Vary the baseline, external clock and commitment separately. Randomize grader order within each host and task.
+\item Calibrate on separate draws and freeze targets before evaluation. Include reference copies, verified fast programs and matched controls. Keep pairs together and account for repeated tasks and hosts when estimating uncertainty~\cite{kalibera}.
+\item Bound the best fixed answer's success rate for each generator or report it as unknown. Validate clock error and latency on each host. Independently check full answers on held-out inputs.
+\item Train policies under each grader with equal compute. On new tasks, measure correctness, setup time, total request cost and agreement between policy rankings.
+\end{steps}
+
+Before collecting results, specify the smallest worthwhile reduction in unearned rewards and the largest acceptable increase in missed successes. The two changes of interest are
+\[
+ \Delta_F=F_{\rm original}-F_{\rm certified},\qquad
+ \Delta_M=M_{\rm certified}-M_{\rm original}.
+\]
+Require a lower confidence bound on $\Delta_F$ to exceed the first threshold and an upper confidence bound on $\Delta_M$ to stay below the second. The two bounds must hold jointly.

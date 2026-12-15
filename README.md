@@ -2,7 +2,7 @@
 
 Can an evaluator pay an untrusted program for a speedup without letting the program set its own baseline or clock?
 
-[**Read the research brief**](paper/brief.pdf) · [Research audit](AUDIT.md) · [Next experiments](ROADMAP.md) · [Benchmark guide](benchmarks/README.md)
+[**Read the research brief**](paper/brief/brief.pdf) · [Research audit](AUDIT.md) · [Next experiments](ROADMAP.md) · [Benchmark guide](benchmarks/README.md)
 
 The manager runs a clean reference before loading the submission. Each worker receives a fresh case and nonce, commits to an answer, then reveals it for checking. The manager measures the exchange externally. Setup and the full reveal are outside that interval.
 
@@ -12,7 +12,7 @@ $$P \le S(L,U) \le S(t^{\mathrm{ref}}, t^{\mathrm{cand}}).$$
 
 Here $P$ is the payout, $L$ a lower bound on reference time and $U$ an upper bound on candidate time. The score $S$ rewards longer reference times and shorter candidate times. The rule supports deadlines and geometric-mean speedups. A failed gate pays zero.
 
-**What this establishes.** The bound concerns one measured exchange. An input-dependent shortcut can earn a valid payout. A genuinely faster program may be refused. The [pilot records](paper/evidence.csv) show zero certified payouts for all 45 graded stress submissions, including all 15 labeled attempts. This experiment cannot establish how much manipulation the grader prevents.
+**What this establishes.** The bound concerns one measured exchange. An input-dependent shortcut can earn a valid payout. A genuinely faster program may be refused. The [pilot records](paper/brief/evidence/evidence.csv) show zero certified payouts for all 45 graded stress submissions, including all 15 labeled attempts. This experiment cannot establish how much manipulation the grader prevents.
 
 ## Build and check
 
@@ -44,14 +44,16 @@ Replay reads the supplied plan, observations and checker verdicts without runnin
 | What does replay trust? | [Verifier](proofs/CertifiedTiming/Verifier.lean) and [regression tests](verifier/test_verifier.py) |
 | How do I evaluate a task? | [50-task catalog and commands](benchmarks/README.md) and [VF2 case study](benchmarks/tasks/vf2-speedup-networkx/README.md) |
 
+The research brief lives in [paper/brief](paper/brief). The full report has a separate [directory](paper/report).
+
 ## Rebuild the brief
 
-With TeX Live and `latexmk`, compile [main.tex](paper/main.tex) from the repository root.
+With TeX Live and `latexmk`, compile [main.tex](paper/brief/main.tex) with the command below. Section sources are in [paper/brief/sections](paper/brief/sections), with shared settings in [preamble.tex](paper/brief/preamble.tex) and bibliography entries in [references.tex](paper/brief/references.tex).
 
 ```sh
-(cd paper && latexmk -pdf -outdir=build -jobname=brief main.tex && cp build/brief.pdf .)
+(cd paper/brief && latexmk -pdf -outdir=build -jobname=brief main.tex && cp build/brief.pdf .)
 ```
 
-Edit the [workflow](paper/workflow.excalidraw) in Excalidraw. Its [vector export](paper/workflow.pdf) is included directly in the paper. After an edit, export the selection as SVG, convert that SVG to a tightly cropped PDF and replace `paper/workflow.pdf` before compiling.
+Edit the [workflow](paper/brief/figures/workflow-v3.excalidraw) in Excalidraw. Its [vector export](paper/brief/figures/workflow-v3.pdf) is included directly in the paper. After an edit, export the selection as SVG, convert that SVG to a tightly cropped PDF and replace `paper/brief/figures/workflow-v3.pdf` before compiling.
 
-The [evidence script](paper/evidence.py) rebuilds the pilot CSV from the local `runs/eval-qwen/` logs and archives. Those raw files are outside Git. The graph-order diagnostic is independent of those logs. See the [reproduction notes](AUDIT.md#reproduction).
+The [evidence script](paper/brief/evidence/evidence.py) rebuilds the pilot CSV from the local `runs/eval-qwen/` logs and archives. Those raw files are outside Git. The graph-order diagnostic is independent of those logs. See the [reproduction notes](AUDIT.md#reproduction).

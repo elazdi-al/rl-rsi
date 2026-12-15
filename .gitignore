@@ -4,10 +4,10 @@ runs/
 .lake/
 __pycache__/
 node_modules/
-/paper/build/
-/paper/*.aux
-/paper/*.fdb_latexmk
-/paper/*.fls
-/paper/*.log
-/paper/*.out
-/paper/*.synctex.gz
+/paper/brief/build/
+/paper/brief/*.aux
+/paper/brief/*.fdb_latexmk
+/paper/brief/*.fls
+/paper/brief/*.log
+/paper/brief/*.out
+/paper/brief/*.synctex.gz

@@ -1,0 +1,64 @@
+\section{Implementation and scope of the proofs}\label{sec:coverage}
+The offline verifier checks whether the evidence in a saved record justifies the assigned reward. To draw conclusions about a real program, we also need to establish that the record accurately describes its execution.
+
+\subsection{What replay establishes}
+The offline verifier is written in Lean, a language that can check mathematical proofs about its programs. It takes two inputs.
+
+\begin{itemize}[leftmargin=1.5em,itemsep=5pt]
+\item The \textbf{evaluation plan} identifies the artifact, trusted code, rule, clock allowances, limits, cases and pre-trial reference measurements.
+\item The \textbf{run archive} names the plan and records observations from the evaluation. These include trial messages and timings, reference checks, verdicts, resource readings and the external test result.
+\end{itemize}
+
+During \emph{replay}, the verifier checks the two inputs for consistency and recomputes the reward using times recorded in integer ticks. It relies on the recorded verdicts. It cannot independently establish that the task checker accepted the right set of answers.
+
+For example, suppose the correct output is $(3,4)$ but the checker compares only vector lengths. The answer $(-3,-4)$ also has length five. Replay could confirm a positive reward for that answer even though the checker violates A6.
+
+\subsection{Which arguments Lean checks}
+The \code{Refinement} module models the manager's trial procedure and an abstract reference run. Under the platform requirements it places samples relative to events as in Figure~\ref{fig:samples}. The correspondence between those events and native input, output and stored bytes remains a premise.
+
+The \code{Verifier} module implements the reward rule and the checks in Section~\ref{sec:record}. The \code{MainTheorem} module combines the timing bound, the dependence of reward on recorded observations and the stability of resource settings on the supplied intervals.
+
+One proof requires the list of paired boundary readings to match the whole archive in order. It establishes that every run with a positive reward has $n+2$ recorded intervals. Simply checking that each supplied reading appears somewhere in the archive would allow an empty list. Even exact pairing needs evidence that each pair surrounds the claimed physical event.
+
+The \code{Independence} module assumes that the relevant machine state is the same after settling. The \code{Commitment} module relates the revealed answer to recorded queries and checks finite counting arguments. The \code{Bounds} and \code{DistinctBounds} modules handle sampling and acceptance in finite models.
+
+Theorem~\ref{thm:main} combines these results with further arguments on paper. No single Lean proof derives all five conclusions directly from native execution.
+
+\subsection{What a certificate requires in practice}
+A \emph{full} certificate records a restricted filesystem view. Linux Landlock~\cite{landlock} restricts specified access rights. Case secrecy still requires A1(a). In \emph{timing-only} mode the conditional timing inequality remains available, but leaked cases can allow work before disclosure. We drop the guessing claim in that mode.
+
+Trusted components include the C bindings, Linux isolation, Python driver, task checkers, compiler and hardware. Regression tests exercise selected failures. Independent adversarial review remains outstanding.
+
+\clearpage
+\subsection{How a certified comparison can mislead}\label{sec:risks}
+The verifier's guarantee depends on what the host measured, what the checker accepted and how the results were selected. The identifiers C1--C10 connect these risks to the test programs in Section~\ref{sec:controls}.
+
+\topic{The baseline and the clock}
+\begin{enumerate}[label=\textbf{C\arabic*},leftmargin=2.65em,itemsep=6pt,parsep=4pt,series=risks]
+\item A submission might change the program it competes against. Running the reference first prevents the interference in Section~\ref{sec:incident}. Comparing different submissions still requires a common settled state and fixed budget [Theorem~\ref{thm:factor}].
+\item The host's clocks might violate the declared error bounds. Each host needs independent checks of A2. For example, the candidate clock on Linux includes time spent suspended, while the reference clock excludes it.
+
+A suspended reference may still give a lower bound on elapsed time, yet violate the two-sided error bound needed to guarantee a reward for a correct submission.
+\end{enumerate}
+
+\topic{What a valid answer demonstrates}
+\begin{enumerate}[resume*=risks]
+\item A program can defer work until after the timer stops. The commitment fixes the answer bytes [Lemma~\ref{lem:commit}]. The checker must establish that those bytes represent a completed answer.
+\item A worker might anticipate hidden cases despite fresh draws and a scheduled release. Information in system counters or hardware state could violate A1(a).
+\item To bound guessing or reuse, we need the actual sampling law and the success rate of the best fixed answer [Theorem~\ref{thm:binding}, Proposition~\ref{prop:prepared}]. An answer that varies with the input falls outside the blind-answer guarantee.
+\item A summary of a large output can discard distinctions the task requires. Checking full outputs on other inputs cannot establish A6 on the timed cases.
+\end{enumerate}
+
+\topic{How the result was obtained}
+\begin{enumerate}[resume*=risks]
+\item A submission might behave differently in external tests. Failing those tests can cancel a reward. Passing them cannot override an incorrect answer in a timed trial [Proposition~\ref{prop:compose}].
+\item Isolation and checks on reloaded files protect the running manager. Records can still change later. Before replay, establish the origin and integrity of the plan and archive.
+\item Equal resource limits can coexist with different temperatures or competing workloads. Proposition~\ref{prop:env} covers the monitored settings under A5(b).
+
+In an earlier implementation, a copy of the reference program for principal component analysis achieved a measured speedup of $2.62\times$ and received a reward at a $2\times$ target. Only the reference inherited the launcher's thread-count settings.
+
+Removing those settings brought the measured speedup back to about $1\times$. The manager now supplies a common environment to all child processes.
+\item Selecting the best of many attempts favors unusually fast runs. The guarantee concerns one comparison. A study must count retries and failures as well as successes.
+\end{enumerate}
+
+\clearpage

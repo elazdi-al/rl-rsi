@@ -1,0 +1,9 @@
+\section{Measuring a speedup}
+A grader times the submission (the \emph{candidate}) and the reference on the same test case $i$. The timing method $M$ specifies the clock and the start and stop events. A hat denotes a measured duration. When the candidate time is positive, the speedup is
+\[
+ \operatorname{speedup}(i;M)=
+ \frac{\widehat t_{\mathrm{ref},i}(M)}{\widehat t_{\mathrm{cand},i}(M)} .
+\]
+Suppose a correct candidate earns one point for a $2\times$ speedup. The reference takes 100 milliseconds and the candidate takes 60. The measured speedup is $100/60\approx1.67$, below the target.
+
+If the candidate makes the reference wait 20 milliseconds, the ratio becomes $(100+20)/60=2$. The candidate earns the point while still taking 60 milliseconds.
