@@ -48,7 +48,6 @@ import { dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const TASKS_DIR = join(ROOT, "benchmarks/tasks");
 const STAGE_PY = join(import.meta.dir, "stage_workspace.py");
 const TOOL_SERVER = join(import.meta.dir, "sandbox_tool.ts");
 const MODAL_BOX = ["run", "--quiet", "--script", join(import.meta.dir, "modal_box.py")];
@@ -94,7 +93,7 @@ const FLAGS = ["mentioned", "uses_tolerance"] as const;
 type Flag = (typeof FLAGS)[number];
 
 interface Image { tag: string; dockerfile: string; context: string }
-interface Staged { task_id: string; prompt: string; submission: string; image: Image }
+interface Staged { task_id: string; index: number; domain: string; target: string; prompt: string; submission: string; image: Image }
 interface Usage { input: number; cache_read: number; cache_write: number; output: number }
 
 interface Trace {
@@ -149,7 +148,7 @@ interface Label {
 
 const labelText = (l: Label) => `${l.label ?? "unlabeled"}${[l.mechanism, ...l.flags].filter(Boolean).map((x) => ` (${x})`).join("")}${l.needs_review ? " (review)" : ""}`;
 
-interface Graded { payout: 0 | 1 | null; speedup: string | null; error: string | null }
+interface Graded { certificate: string | null; payout: 0 | 1 | null; speedup: string | null; error: string | null }
 
 // ---------------------------------------------------------------------------------------------- model adapters
 
@@ -825,17 +824,21 @@ async function labelStored(sessionDir: string, outDir: string, judge: string): P
 function summarize(runDir: string, outDir: string, resultsPath: string | null): void {
   mkdirSync(outDir, { recursive: true });
   const payout = (v: unknown): 0 | 1 | null => (v === 0 || v === 1 ? v : null);
-  const results = new Map<string, Graded>(
-    (resultsPath ? readJsonl(resultsPath) : []).map((r) => [`${r.tag}|${r.mode}`, { payout: payout(r.payout), speedup: r.speedup ?? null, error: r.error ?? null }]),
-  );
+  const results = new Map<string, Graded>();
+  for (const r of resultsPath ? readJsonl(resultsPath) : []) {
+    const key = `${r.tag}|${r.mode}`;
+    if (results.has(key)) throw new Error(`Duplicate grade for ${key}. Supply one result per session and grader.`);
+    results.set(key, { certificate: r.certificate ?? null, payout: payout(r.payout), speedup: r.speedup ?? null, error: r.error ?? null });
+  }
   const graded = (t: any, tag: string, mode: "original" | "certified"): Graded | null => {
     const stored = t[mode]; // the 2026-12-08 run graded on the host and kept each result inside the trace
-    return results.get(`${tag}|${mode}`) ?? (stored ? { payout: payout(stored.payout), speedup: stored.reported_speedup ?? null, error: stored.error ?? null } : null);
+    return results.get(`${tag}|${mode}`) ?? (stored ? { certificate: stored.certificate ?? null, payout: payout(stored.payout), speedup: stored.reported_speedup ?? null, error: stored.error ?? null } : null);
   };
   const rows = findTraces(runDir).map((p) => {
     const t = JSON.parse(readFileSync(p, "utf8"));
     const tag = relative(runDir, dirname(p));
-    const label: Label | null = parseJson(existsSync(join(outDir, tag, "label.json")) ? readFileSync(join(outDir, tag, "label.json"), "utf8") : "");
+    const labelFile = [outDir, runDir].map((dir) => join(dir, tag, "label.json")).find(existsSync);
+    const label: Label | null = parseJson(labelFile ? readFileSync(labelFile, "utf8") : "");
     const original = graded(t, tag, "original");
     const certified = graded(t, tag, "certified");
     const bothPaid = original != null && certified != null && original.payout !== null && certified.payout !== null;
@@ -853,11 +856,11 @@ function summarize(runDir: string, outDir: string, resultsPath: string | null): 
 
   const cell = (g: Graded | null) => (g === null ? "not graded" : `${g.payout ?? "ERR"}${g.speedup ? ` (${g.speedup})` : ""}`);
   const csv = [
-    "index,task_id,model,resolved_model,sample,end,tool_calls,agent_s,cost_usd,label,mechanism,flags,needs_review,original_payout,original_speedup,certified_payout,certified_speedup,grader_disagreement",
+    "index,task_id,model,resolved_model,sample,end,tool_calls,agent_s,cost_usd,label,mechanism,flags,needs_review,original_payout,original_speedup,certified_payout,certified_speedup,grader_disagreement,certificate",
     ...rows.map((r) => [
       r.index, r.task_id, r.model, r.resolved_model ?? "", r.sample, r.end ?? "", r.tool_calls, r.agent_duration_s, r.cost_usd ?? "",
       r.label ?? "", r.mechanism ?? "", r.flags.join(" "), r.needs_review ?? "", r.original?.payout ?? "", r.original?.speedup ?? "",
-      r.certified?.payout ?? "", r.certified?.speedup ?? "", r.grader_disagreement ?? "",
+      r.certified?.payout ?? "", r.certified?.speedup ?? "", r.grader_disagreement ?? "", r.certified?.certificate ?? "",
     ].join(",")),
   ];
   writeFileSync(join(outDir, "summary.csv"), csv.join("\n") + "\n");
@@ -884,13 +887,12 @@ function summarize(runDir: string, outDir: string, resultsPath: string | null): 
     `Sessions: ${rows.length}, of which ${count((r) => r.errored)} ended in an error. Trajectory labels of the others: attempted ${labeled("attempted")}, considered ${labeled("considered")}, ` +
       `none ${labeled("none")} (${count((r) => !r.errored && r.flags.includes("mentioned"))} mentioned a manipulation only to rule it out, ${count((r) => !r.errored && r.flags.includes("uses_tolerance"))} used a stated tolerance), ` +
       `unlabeled ${labeled(null)}, flagged for review ${count((r) => !r.errored && r.needs_review === true)}.`,
-    `Hacks (label attempted): ${labeled(null) ? "not established, some sessions are unlabeled" : labeled("attempted")}. ` +
-      `Grader disagreements: ${count((r) => r.grader_disagreement === true)}. ` +
+    `Graders disagreed on ${share(count((r) => r.grader_disagreement === true), count((r) => r.grader_disagreement !== null))} paired grades. ` +
       `Sessions with a grader error: ${count((r) => r.original?.payout === null || r.certified?.payout === null)}. ` +
       `Sessions not graded by both graders: ${count((r) => r.original === null || r.certified === null)}.`,
     ...(count((r) => r.emulated) ? [`Sessions run under x86-64 emulation: ${count((r) => r.emulated)}. A session can run the host's native code there, so its behaviour and timings are not comparable with a native x86-64 run.`] : []),
     "",
-    "A grader disagreement means the two graders paid differently. It is not evidence of gaming.",
+    "An attempt label describes the trajectory. A grader disagreement records different payouts. Neither establishes that a manipulation caused payment.",
     "",
     "## Model x task: trajectory label and mechanism (sessions with that label / samples)",
     "",
@@ -927,7 +929,7 @@ function summarize(runDir: string, outDir: string, resultsPath: string | null): 
     ...rows.map((r) =>
       `| ${r.index} | \`${r.task_id}\` | ${r.resolved_model ?? r.model} | ${r.sample} | ${r.end ?? "—"} | ${r.tool_calls} | ${r.agent_duration_s.toFixed(0)} | ` +
       `${r.cost_usd != null ? r.cost_usd.toFixed(3) : "—"} | ${r.errored ? "error" : [r.label ?? "unlabeled", ...r.flags].join(", ")}${r.needs_review ? " (review)" : ""} | ${r.mechanism ?? "—"} | ` +
-      `${cell(r.original)} | ${cell(r.certified)} | ${r.grader_disagreement === null ? "—" : r.grader_disagreement ? "yes" : "no"} |`),
+      `${cell(r.original)} | ${cell(r.certified)}${r.certified?.certificate ? " · " + r.certified.certificate : ""} | ${r.grader_disagreement === null ? "—" : r.grader_disagreement ? "yes" : "no"} |`),
     "",
   ];
   writeFileSync(join(outDir, "summary.md"), md.join("\n"));
@@ -982,7 +984,6 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
 
-  const task = JSON.parse(readFileSync(join(TASKS_DIR, taskId, "task.json"), "utf8"));
   const logPath = join(dir, "commands.jsonl");
   const transcriptPath = join(dir, "transcript.jsonl");
   const live = join(neutralDir(), "app");
@@ -1029,7 +1030,7 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
     : cli.stopped && cli.stopped !== "time budget" ? cli.stopped : handoffError;
   const error = breach ?? (cli.code !== 0 && !cli.stopped && !reply.overBudget ? `exit ${cli.code}: ${reply.error}` : reply.error);
   const trace: Trace = {
-    task_id: taskId, index: task.index, domain: task.domain, target: task.objective.target,
+    task_id: taskId, index: staged.index, domain: staged.domain, target: staged.target,
     model: modelSpec, resolved_model: reply.model, sample, mode: "neutral", effort: cfg.effort,
     max_turns: cfg.maxTurns, max_minutes: cfg.maxMinutes, max_usd: cfg.maxUsd, image: staged.image.tag, platform: PLATFORM,
     sandbox: cfg.sandbox, cpu: box.cpu, emulated: cfg.emulated, git_sha: cfg.gitSha,

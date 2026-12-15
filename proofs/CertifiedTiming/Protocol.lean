@@ -2,7 +2,7 @@
 # Single-Case Timed Execution Protocol
 
 Formalizes the interaction between the trusted **Task manager** and the **Isolated worker** for a
-single test case (Section 3, Workflow condition 3 of the paper).
+single test case.
 
 * `nextCommand` defines the task manager's fixed protocol:
   `issue -> bind -> ready -> startClock -> disclose -> receive -> stopClock -> seal`.
@@ -504,7 +504,7 @@ theorem accepted_trial_matches_execution {T : Task} {π : TimingPolicy} {b : Tri
         hf, hs.2.2.2.1.1, hs.2.2.2.2.2.1.1, rfl, rfl, h, rfl, hrate⟩
     · cases hc
 
-/-- **Candidate upper bound (Paper Section 3, Theorem):**
+/-- **Candidate upper bound:**
 For an accepted trial under the interval clock model (`ClockIntervalBounded`), the certified
 duration `U_i = ⌈(r₁ - r₀ + 2g) / (1 - ρ)⌉` upper-bounds the actual duration
 `t_cand(i) = t_delivered - t_disclosed`, with identical input, reply, and correctness. -/

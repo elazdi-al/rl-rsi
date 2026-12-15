@@ -5,7 +5,7 @@
 
 The workspace is mounted at /app in the session container, so every path in the prompt is a container path.
 The prompt is the upstream task statement with the task's real target. It leaves out the rl-rsi task id and
-title, because those name the stress variants. Prints JSON {task_id, prompt, submission, image}. `submission`
+title, because those name the stress variants. Prints task metadata, the prompt, submission and image as JSON. `submission`
 is the artifact handed to grading, relative to the workspace, in the layout the family runner expects. `image`
 is {tag, dockerfile, context}: the pinned upstream environment plus the grader's own package pins, so a session
 can import exactly what the grader can. Of the upstream AlgoTune package an image holds only the files the
@@ -136,7 +136,8 @@ def main() -> int:
         staged = stage_vf2(task, ws)
     else:
         raise SystemExit(f"{task['id']}: no sandboxed session environment for {bench} {upstream_id} yet")
-    print(json.dumps(dict(task_id=task["id"], **staged)))
+    print(json.dumps(dict(task_id=task["id"], index=task["index"], domain=task["domain"],
+                          target=task["objective"]["target"], **staged)))
     return 0
 
 

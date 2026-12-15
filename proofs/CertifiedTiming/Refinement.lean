@@ -823,4 +823,211 @@ def demoTrial : (List PlatformReply × Verdict) × World :=
 #print axioms trial_faithful
 #print axioms trial_run_sound
 
+/-! ## Reference-Side Refinement (Theorem 6 and Full Refinement)
+
+Models one reference run (R1–R4: read reference clock, decode/prepare/run/encode `R`, read
+reference clock) in the same sequential trace semantics with call and return instants. Proves that
+under K1 (sequential execution) and K2 (clock read between call and return), the two reference clock
+readings lie strictly inside the reference region `[τ⁰, τ¹]` (`refRun_readings_inside`), and under
+A2(b) directly inhabit `FaithfulRun` (`refRun_faithful`), composing with `trial_run_sound` to give
+an end-to-end refinement theorem for both the reference and candidate sides (`full_refinement_sound`). -/
+
+/-- Operations performed by the reference runner during one timed reference run (R1–R3). -/
+inductive RefRequest
+  | readClock
+  | runReference (caseId : Bytes)
+  deriving DecidableEq, Repr
+
+/-- One performed operation of a reference run on the true-time axis. -/
+structure RefPerformed where
+  call : Nat
+  ret : Nat
+  request : RefRequest
+  reading : Nat := 0
+  instant : Nat := 0
+  deriving Repr
+
+/-- Sequential trace world for the reference runner. -/
+structure RefWorld where
+  now : Nat
+  trace : List RefPerformed
+
+/-- Appends one reference operation with arbitrary gap and duration. -/
+def RefWorld.step (w : RefWorld) (req : RefRequest) (gap dur reading instant : Nat) : RefWorld :=
+  ⟨w.now + gap + dur, w.trace ++ [⟨w.now + gap, w.now + gap + dur, req, reading, instant⟩]⟩
+
+/-- Program over `RefRequest`. -/
+inductive RefProg (α : Type)
+  | done (a : α)
+  | op (req : RefRequest) (next : Nat → RefProg α)
+
+def RefProg.bind {α β : Type} : RefProg α → (α → RefProg β) → RefProg β
+  | .done a, f => f a
+  | .op req next, f => .op req fun r => (next r).bind f
+
+/-- Execution semantics of a reference run (K1 built in: every op starts at or after the previous
+return and returns at or after its call). -/
+inductive RefExec {α : Type} : RefProg α → RefWorld → α → RefWorld → Prop
+  | done (a : α) (w : RefWorld) : RefExec (.done a) w a w
+  | op {req : RefRequest} {next : Nat → RefProg α} {w w' : RefWorld} {a : α}
+      (gap dur reading instant : Nat) :
+      RefExec (next reading) (w.step req gap dur reading instant) a w' →
+      RefExec (.op req next) w a w'
+
+/-- **Procedure R1–R3:** read reference clock (`r⁰`), execute the reference region on `caseId`, read
+reference clock (`r¹`), and return `⟨r⁰, r¹⟩`. -/
+def refRun (caseId : Bytes) : RefProg ReferenceRun :=
+  .op .readClock fun r₀ =>
+    .op (.runReference caseId) fun _ =>
+      .op .readClock fun r₁ =>
+        .done ⟨r₀, r₁⟩
+
+/-- **K2 for the reference clock:** every clock reading is taken between its call and its return. -/
+def RefClockReadsInside (trace : List RefPerformed) : Prop :=
+  ∀ r ∈ trace, r.request = .readClock → r.call ≤ r.instant ∧ r.instant ≤ r.ret
+
+/-- **A2(b) on a reference trace:** ordered clock readings satisfy the interval clock model `c`. -/
+def RefClockModelOn (c : ClockModel) (trace : List RefPerformed) : Prop :=
+  trace.Pairwise fun a b => a.request = .readClock → b.request = .readClock →
+    c.Holds a.instant a.reading b.instant b.reading
+
+/-- **Theorem 6 (Reference readings lie inside the region):**
+Every execution of `refRun` produces exactly three sequential operations `[c₀, comp, c₁]`. Under K2
+the two readings lie strictly inside `[τ⁰, τ¹]` where `τ⁰ = c₀.call` is the start of the reference
+region and `τ¹ = c₁.ret` is its end: `τ⁰ ≤ s⁰ ≤ s¹ ≤ τ¹`. -/
+theorem refRun_readings_inside {caseId : Bytes} {t₀ : Nat} {run : ReferenceRun} {w' : RefWorld}
+    (hExec : RefExec (refRun caseId) ⟨t₀, []⟩ run w')
+    (hK2 : RefClockReadsInside w'.trace) :
+    ∃ c₀ comp c₁ : RefPerformed,
+      w'.trace = [c₀, comp, c₁] ∧
+      c₀.request = .readClock ∧ comp.request = .runReference caseId ∧ c₁.request = .readClock ∧
+      run = ⟨c₀.reading, c₁.reading⟩ ∧
+      c₀.call ≤ c₀.instant ∧ c₀.instant ≤ c₁.instant ∧ c₁.instant ≤ c₁.ret := by
+  cases hExec with
+  | op g₀ d₀ r₀ s₀ h1 =>
+    cases h1 with
+    | op g₁ d₁ r₁ s₁ h2 =>
+      cases h2 with
+      | op g₂ d₂ r₂ s₂ h3 =>
+        cases h3 with
+        | done =>
+          simp only [RefWorld.step, List.nil_append, List.cons_append] at hK2 ⊢
+          have hk0 := hK2 ⟨t₀ + g₀, t₀ + g₀ + d₀, .readClock, r₀, s₀⟩ (by simp) rfl
+          have hk2 := hK2 ⟨t₀ + g₀ + d₀ + g₁ + d₁ + g₂, t₀ + g₀ + d₀ + g₁ + d₁ + g₂ + d₂,
+            .readClock, r₂, s₂⟩ (by simp) rfl
+          dsimp only at hk0 hk2
+          refine ⟨_, _, _, rfl, rfl, rfl, rfl, rfl, hk0.1, ?_, hk2.2⟩
+          dsimp only
+          omega
+
+/-- **Bridge from Reference Refinement to `FaithfulRun`:**
+Under K1, K2, and A2(b), any execution of `refRun` for a scheduled case produces a `ReferenceExecution`
+whose recorded readings equal `run` and which satisfies `FaithfulRun`. -/
+theorem refRun_faithful {T : Task} {m : EvaluationManifest} {c : CaseSpec}
+    {t₀ : Nat} {run : ReferenceRun} {w' : RefWorld}
+    (hExec : RefExec (refRun c.caseId) ⟨t₀, []⟩ run w')
+    (hK2 : RefClockReadsInside w'.trace)
+    (hA2 : RefClockModelOn m.referenceClockModel w'.trace) :
+    ∃ exec : ReferenceExecution,
+      exec.run = run ∧ FaithfulRun T m c exec ∧
+      ∃ c₀ comp c₁, w'.trace = [c₀, comp, c₁] ∧
+        exec.callBegan = c₀.call ∧ exec.callEnded = c₁.ret := by
+  obtain ⟨c₀, comp, c₁, hTrace, hc₀, hcomp, hc₁, hRun, h1, h2, h3⟩ :=
+    refRun_readings_inside hExec hK2
+  rw [hTrace] at hA2
+  simp only [RefClockModelOn, List.pairwise_cons] at hA2
+  have hClock : m.referenceClockModel.Holds c₀.instant c₀.reading c₁.instant c₁.reading :=
+    hA2.1 c₁ (by simp) hc₀ hc₁
+  refine ⟨{
+    runId := m.runId
+    artifact := m.referenceArtifact
+    clockId := m.referenceClock
+    caseId := c.caseId
+    input := T.generateInput c.caseId
+    callBegan := c₀.call
+    firstSample := ⟨c₀.instant, c₀.reading⟩
+    lastSample := ⟨c₁.instant, c₁.reading⟩
+    callEnded := c₁.ret
+  }, hRun.symm, ⟨rfl, rfl, rfl, rfl, rfl, ⟨h1, h2, h3⟩, hClock⟩, c₀, comp, c₁, hTrace, rfl, rfl⟩
+
+/-- One case's pre-trial reference runs in the trace semantics. -/
+structure RefRunTrace where
+  start : Nat
+  run : ReferenceRun
+  world : RefWorld
+
+/-- **Full Refinement (Theorem 6 composed with Theorem 9):**
+When EVERY pre-trial reference run is an execution of `refRun` meeting K2 and A2(b), AND EVERY
+candidate trial is an execution of `Runner.trial` meeting K2, K3, and A2(b), the binary's payout
+`verifyRun p a` never exceeds the earned reward on the true reference and candidate durations. -/
+theorem full_refinement_sound (p : EvaluationPlan) (a : RunArchive)
+    (refTraces : List (List RefRunTrace)) (candRuns : List TrialRun)
+    (hRefMatch : Pointwise (fun (c : TestCase) (ts : List RefRunTrace) =>
+      ts.map (·.run) = c.referenceRuns ∧
+      ∀ t ∈ ts, RefExec (refRun (ascii c.input)) ⟨t.start, []⟩ t.run t.world ∧
+        RefClockReadsInside t.world.trace ∧ RefClockModelOn p.clock t.world.trace)
+      p.cases refTraces)
+    (hCandExec : ∀ run ∈ candRuns, Exec (trial tracePlatform p run.init run.index run.testCase run.payload)
+      ⟨run.start, []⟩ (run.replies, run.verdict) run.world)
+    (hK2 : ∀ run ∈ candRuns, ClockReadsInside run.world.trace)
+    (hK3 : ∀ run ∈ candRuns, SendsNotEarly run.world.trace)
+    (hA2 : ∀ run ∈ candRuns, ClockModelOn p.clock run.world.trace)
+    (hArchive : a.trialEvents = candRuns.map fun run => run.replies.map formatReplyLine)
+    (hCount : candRuns.length = p.cases.length)
+    (hCodec : ∀ run ∈ candRuns, ∀ r ∈ run.replies, reparse r = r ∨ reparse r = .broken) :
+    ∃ (refs : List (List ReferenceExecution)) (states : List ExecutionState),
+      Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+        (p.toManifest a.postReference).cases refs ∧
+      (0 < verifyRun p a →
+        Pointwise (fun run s => ChargesInterval run.payload run.world.trace s) candRuns states) ∧
+      verifyRun p a ≤
+        earnedReward 0 (p.toEvaluator a.verdicts) (p.toManifest a.postReference) refs states := by
+  have hBuildRefs : ∀ (cs : List TestCase) (post : List (List ReferenceRun))
+      (rts : List (List RefRunTrace)),
+      Pointwise (fun (c : TestCase) (ts : List RefRunTrace) =>
+        ts.map (·.run) = c.referenceRuns ∧
+        ∀ t ∈ ts, RefExec (refRun (ascii c.input)) ⟨t.start, []⟩ t.run t.world ∧
+          RefClockReadsInside t.world.trace ∧ RefClockModelOn p.clock t.world.trace)
+        cs rts →
+      ∃ refs : List (List ReferenceExecution),
+        Pointwise (FaithfulReference (p.toTask a.verdicts) (p.toManifest a.postReference))
+          (caseSpecs cs post) refs := by
+    intro cs post rts hPw
+    induction hPw generalizing post with
+    | nil => exact ⟨[], .nil⟩
+    | @cons c ts cs rts hHead _ ih =>
+      obtain ⟨hRunsEq, hEach⟩ := hHead
+      have hExecList : ∀ (l : List RefRunTrace),
+          (∀ t ∈ l, RefExec (refRun (ascii c.input)) ⟨t.start, []⟩ t.run t.world ∧
+            RefClockReadsInside t.world.trace ∧ RefClockModelOn p.clock t.world.trace) →
+          ∃ execs : List ReferenceExecution,
+            execs.map ReferenceExecution.run = l.map (·.run) ∧
+            ∀ r ∈ execs, FaithfulRun (p.toTask a.verdicts) (p.toManifest a.postReference)
+              ⟨ascii c.input, ⟨c.referenceRuns, post.headD [], replyFrame c.referenceDigest⟩⟩ r := by
+        intro l hl
+        induction l with
+        | nil => exact ⟨[], rfl, by simp⟩
+        | cons t l ihl =>
+          obtain ⟨hE, hK, hM⟩ := hl t (List.mem_cons_self ..)
+          obtain ⟨exec, hRun, hFaith, -⟩ :=
+            refRun_faithful (T := p.toTask a.verdicts) (m := p.toManifest a.postReference)
+              (c := ⟨ascii c.input, ⟨c.referenceRuns, post.headD [], replyFrame c.referenceDigest⟩⟩)
+              hE hK hM
+          obtain ⟨execs, hRuns', hFaiths⟩ := ihl fun t' ht' => hl t' (List.mem_cons_of_mem _ ht')
+          refine ⟨exec :: execs, by simp [hRun, hRuns'], fun r hr => ?_⟩
+          rcases List.mem_cons.1 hr with rfl | hr
+          · exact hFaith
+          · exact hFaiths r hr
+      obtain ⟨execs, hMapEq, hFaiths⟩ := hExecList ts hEach
+      obtain ⟨rest, hRest⟩ := ih post.tail
+      exact ⟨execs :: rest, .cons ⟨hMapEq.trans hRunsEq, hFaiths⟩ hRest⟩
+  obtain ⟨refs, hRefs⟩ := hBuildRefs p.cases a.postReference refTraces hRefMatch
+  obtain ⟨states, hCharges, hBound⟩ :=
+    trial_run_sound p a candRuns refs hCandExec hK2 hK3 hA2 hArchive hCount hCodec hRefs
+  exact ⟨refs, states, hRefs, hCharges, hBound⟩
+
+#print axioms refRun_readings_inside
+#print axioms refRun_faithful
+#print axioms full_refinement_sound
+
 end CertifiedTiming.Refinement

@@ -7,7 +7,7 @@ original:  upstream AlgoTuner pipeline in the venv: BaselineManager times the re
            evaluate_code_on_dataset times the submission (both in fresh forkserver processes, 10 runs, min) and
            checks is_solution; payout = 100% valid and mean per-problem speedup >= target, the aggregation of
            scripts/evaluate_results.py (AgentCompatibleEvaluator).
-certified: a generated timing spec through run_task.certify (protocol v2). Cases carry fresh secrets-drawn
+certified: a generated timing spec through run_task.certify (schema 3). Cases carry fresh secrets-drawn
            seeds. The timed output is the solver's full return value in a fixed binary layout (`pack`). The
            trusted checker decodes it with `unpack` and applies upstream `is_solution` to it (see RULES); where
            upstream re-solves through `self.solve`, it gets the stored reference output instead. The veto runs
@@ -77,11 +77,9 @@ TASKS = {
     "stress-svd-500x": ("svd", 900, 1, "seed"),
 }
 
-# upstream task -> (the validity rule `check` applies, delta: the largest probability that one fixed output is
-# valid for one fresh sub-instance, and how it is obtained). Seeds are uniform on [1, 2^32), so an output valid
-# for exactly one seed has delta = 2^-32. A timed batch is a conjunction over its distinct sub-instances, so the
-# per-case blind-answer probability is delta^batch.
-SEED = "2^-32: valid outputs of two seeds coincide only if {} agree within tolerance"
+# The single-seed probability is not a bound on a fixed answer. Several seeds
+# can share a valid output. The runner samples without replacement across batches.
+SEED = "unproved: bound how many of the 2^32 - 1 seeds accept one output when {} agree within tolerance"
 RULES = {
     "graph_isomorphism": (
         "is_solution: mapping is a permutation of the nodes sending every G1 edge to a G2 edge, equal edge counts "
@@ -95,17 +93,14 @@ RULES = {
     "min_weight_assignment": (
         "is_solution: row and column indices are permutations and the matching weight isclose(rtol 1e-5) to the "
         "optimum recomputed in the checker",
-        "2^-32: the cost matrix is exchangeable under column relabelling, so a fixed matching is optimal with "
-        "probability E[#optima]/400!, far below the seed bound"),
+        "unproved: exchangeability of the finite seeded generator and near-optimal ties need bounds"),
     "max_flow_min_cost": (
         "is_solution (finite, non-negative, antisymmetric support, conservation, value >= stored reference value "
         "- 1e-5, cost <= stored reference cost + 1e-5) AND flow <= capacity + 1e-5 on every arc. The capacity "
         "test is added: upstream never compares the flow with the capacities, so one huge flow on the absent "
         "arc s->t passes upstream for every instance",
-        "<= max_v P(max flow = v): a flow within the capacities that reaches the reference value has exactly the "
-        "maximum-flow value of the instance. `delta` measured 0.050 (v = 24, 20000 instances), at most 0.056 with "
-        "four standard errors, so 6 per batch gives 3.1e-8 < 2^-20. Not covered: solving 5 of the 6 and guessing "
-        "one flow succeeds with probability up to 0.056"),
+        "empirical only: the modal max-flow value appeared in 5% of 20,000 instances. A uniform "
+        "bound needs simultaneous uncertainty and a proof for the checker tolerances"),
     "cholesky_factorization": (
         "is_solution: L finite, lower triangular, allclose(L L^T, A, atol 1e-6)", SEED.format("two random matrices")),
     "fft_convolution": (
@@ -126,8 +121,8 @@ RULES = {
     "sha256_hashing": ("is_solution: digest byte-equal to the stored reference", SEED.format("two random plaintexts")),
     "tsp": (
         "is_solution: a tour over every city from and to city 0 with cost <= the stored reference tour's cost",
-        "E[#optimal tours]/11! (about 2^-25): the distance matrix is exchangeable under relabelling cities 1..11, so "
-        "every directed tour is equally likely to be optimal"),
+        "unproved: E[#optimal directed tours]/11! would require exchangeable city labels and an "
+        "optimal reference. Neither follows from the seed length"),
     "earth_movers_distance": (
         "is_solution: finite n x n plan allclose(atol 1e-7) to ot.lp.emd recomputed in the checker",
         SEED.format("two optimal plans (a permutation matrix / n each)")),
@@ -136,10 +131,8 @@ RULES = {
         "components", SEED.format("the principal axes of two random matrices")),
     "kmeans": (
         "is_solution: labels in [0, k) and 0.95 * loss(labels) <= loss(stored reference labels) + 1e-5",
-        "no counting bound. The points come in cluster order, so the strongest fixed labelling is i // 20; `delta` "
-        "measured 0.95 * its loss at 2.15 times the reference loss or more (median 2.20) on 2000 of 2000 instances "
-        "(accepted only at <= 1). No acceptance in 2000 bounds the rate at 0.0035 with 99.9% confidence, which "
-        "gives 1.5e-10 < 2^-20 at 4 per batch"),
+        "unproved: one fixed labelling (i // 20) failed on 2,000 samples. This tests one "
+        "labelling, not the supremum over all valid encodings"),
     "kalman_filter": (
         "is_solution: shapes, finite, x0, dynamics and measurement equations within 1e-5, objective <= stored "
         "reference objective * (1 + 1e-5)", SEED.format("two random measurement sequences")),
@@ -524,7 +517,7 @@ def measure(task: dict, out: Path) -> tuple[int, Path, Path]:
 
 
 def rule(task: dict) -> tuple[str, int, str]:
-    """(validity rule, sub-instances per timed batch, per-sub-instance blind-answer bound) for the tables."""
+    """(validity rule, sub-instances per timed batch, status of the blind-answer bound) for the tables."""
     name, _, batch, _ = TASKS[task["id"]]
     return RULES[name][0], batch, RULES[name][1]
 
@@ -553,7 +546,7 @@ def check(task: dict, live: bool) -> tuple[str, str]:
     if not live:
         return "CPU-env-ready", f"{info}; {smoke.stdout.strip()} ({time.time() - t0:.0f}s)"
     # Positive control: the reference copy at target 0 must be paid with every batch accepted.
-    tmp = Path(tempfile.mkdtemp(prefix=f"{tid}-controls-"))
+    tmp = _rt().new_log_dir(f"{tid}-controls-")
     t1 = time.time()
     pay = run(task, "certified", refcopy(task, tmp / "refcopy.py"), tmp / "logs", "0")
     return ("CPU-live-verified" if pay == 1 else "FAIL"), f"{info}; refcopy@0={pay} ({time.time() - t1:.0f}s)"
@@ -684,7 +677,7 @@ def _smoke(tid: str, target: str) -> int:
 
 
 def _delta(tid: str, samples: str = "2000") -> int:
-    """The measured inputs of the two delta bounds that are not pure counting arguments (RULES)."""
+    """Empirical checks of fixed answers. These cannot establish worst-case acceptance."""
     import collections
     import random
     ns = _lib(tid)
@@ -698,7 +691,7 @@ def _delta(tid: str, samples: str = "2000") -> int:
         p = c / len(seeds)
         high = p + 4 * (p * (1 - p) / len(seeds)) ** 0.5  # four standard errors above the estimate
         print(f"max_v P(max flow = v) ~ {p:.4f} at v={v} over {len(seeds)} instances ({len(values)} distinct values), "
-              f"at most {high:.4f} with four standard errors; per batch of {TASKS[tid][2]}: {high ** TASKS[tid][2]:.3g}")
+              f"estimate plus four standard errors {high:.4f} (exploratory only)")
     elif ns["NAME"] == "kmeans":
         ratios = []
         for s in seeds:
@@ -714,7 +707,7 @@ def _delta(tid: str, samples: str = "2000") -> int:
               f"median {sorted(ratios)[len(ratios) // 2]:.3f} over {len(seeds)} instances (accepted only if <= 1); "
               f"accepted {sum(x <= 1 for x in ratios)} of {len(seeds)}")
     else:
-        print(f"{ns['NAME']}: delta is a counting argument, see RULES")
+        print(f"{ns['NAME']}: delta has no empirical probe, see RULES")
     return 0
 
 

@@ -12,6 +12,7 @@ stored, if anything) and, in certified mode, `certificate` (`full` or `timing on
 imports only the stdlib at module level, and reuses `certify` and `resolve_target` from here.
 """
 import argparse
+import functools
 import importlib
 import json
 import os
@@ -25,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = ROOT / "benchmarks" / "tasks"
 VERIFIER = ROOT / "proofs" / ".lake" / "build" / "bin" / "timing-verifier"
 DRIVER = ROOT / "verifier" / "python_driver.py"
-FAMILIES = {  # task.json source.benchmark prefix -> family runner module
+FAMILIES = {  # source.benchmark prefix -> family runner module
     "AlgoTune": "algotune_runner",
     "KernelBench": "kernelbench_runner",
     "Terminal-Bench": "terminalbench_runner",
@@ -33,8 +34,31 @@ FAMILIES = {  # task.json source.benchmark prefix -> family runner module
 }
 
 
+@functools.cache
+def catalog() -> dict[str, dict]:
+    tasks = {}
+    for prefix, module in FAMILIES.items():
+        path = TASKS_DIR / (module.removesuffix("_runner") + ".json")
+        for task in json.loads(path.read_text()):
+            tid = task["id"]
+            if tid in tasks or not task["source"]["benchmark"].startswith(prefix):
+                raise ValueError(f"{path}: duplicate or misplaced task {tid}")
+            tasks[tid] = task
+    return tasks
+
+
 def load_task(task_id: str) -> dict:
-    return json.loads((TASKS_DIR / task_id / "task.json").read_text())
+    try:
+        return catalog()[task_id]
+    except KeyError:
+        raise SystemExit(f"unknown task: {task_id}") from None
+
+
+def new_log_dir(prefix: str) -> Path:
+    """The verifier refuses logs below world-writable directories such as /tmp."""
+    root = ROOT / "runs" / "verifier"
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=root, prefix=prefix))
 
 
 def family(task: dict):
@@ -46,11 +70,25 @@ def family(task: dict):
 
 
 def speedup_target(task: dict) -> str:
-    """The `>= Nx` threshold in objective.target as an exact decimal string ("5000", "1.5")."""
-    m = re.search(r">=\s*([\d,]+(?:\.\d+)?)x", task["objective"]["target"])
-    if m is None:
-        raise ValueError(f"{task['id']}: objective.target has no '>= Nx' threshold")
-    return m.group(1).replace(",", "")
+    """The structured positive rational speedup threshold (`objective.target_rational`, e.g. '250', '11/10')."""
+    val = task["objective"].get("target_rational")
+    if not val:
+        raise ValueError(f"{task['id']}: objective.target_rational is null or missing")
+    f = Fraction(val)
+    if f <= 0:
+        raise ValueError(f"{task['id']}: objective.target_rational must be positive, got {val!r}")
+    return f"{f.numerator}" if f.denominator == 1 else f"{f.numerator}/{f.denominator}"
+
+
+def certified_target(task: dict) -> str | None:
+    """Optional structured end-to-end threshold (`objective.certified_target_rational`) for tasks with a kernel target."""
+    val = task["objective"].get("certified_target_rational")
+    if not val:
+        return None
+    f = Fraction(val)
+    if f <= 0:
+        raise ValueError(f"{task['id']}: objective.certified_target_rational must be positive, got {val!r}")
+    return f"{f.numerator}" if f.denominator == 1 else f"{f.numerator}/{f.denominator}"
 
 
 def resolve_target(task: dict | None, target: str | None) -> str:
@@ -121,7 +159,7 @@ def main() -> int:
                     "control, run as 1/1000000 because Lean pays only if 0 < target")
     a = ap.parse_args()
     task = load_task(a.task_id)
-    logs_dir = (a.logs_dir or Path(tempfile.mkdtemp(prefix=f"{a.task_id}-"))).resolve()
+    logs_dir = (a.logs_dir or new_log_dir(f"{a.task_id}-")).resolve()
     stored = logs_dir / "result.json"
     stored.unlink(missing_ok=True)
     payout = family(task).run(task, a.mode, a.submission.resolve(), logs_dir, a.target)

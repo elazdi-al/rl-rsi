@@ -7,3 +7,7 @@ import CertifiedTiming.Platform
 import CertifiedTiming.Runner
 import CertifiedTiming.Refinement
 import CertifiedTiming.Bounds
+import CertifiedTiming.Independence
+import CertifiedTiming.Commitment
+import CertifiedTiming.DistinctBounds
+import CertifiedTiming.MainTheorem

@@ -1,87 +1,48 @@
-# Research Roadmap: From One Incident to a Speedup Benchmark Bank
+# Research plan
 
-This roadmap translates the feedback from our advisor meeting with **Muhammad Ahmed Mohsin** into concrete next steps for the current project window (~10 days) and follow-up work.
+The next result worth publishing is a paired estimate of **unearned payouts prevented and earned payouts lost at the same workload**. The [audit](AUDIT.md) explains why the current pilot cannot provide it. Prioritize the first two studies before adding more checkpoints or hardware.
 
----
+## 1. Establish a comparison that can fail
 
-## 1. Strategic Direction from the Advisor Meeting
+Choose a small CPU panel with different kinds of validity. Start with an exact byte output, a numerical tolerance and a graph mapping. Give both graders the same objective, artifacts, inputs, output contract and resource limits. Keep upstream-compatible and redesigned tasks in separate tables.
 
-1. **Broaden the empirical motivation before chasing edge-case specs.**
-   Rather than immediately adding ad-hoc checks for hardware clock frequencies or trajectory inspection, first demonstrate how widespread timing reward hacking is across realistic *"make it faster"* tasks.
-2. **Build a diverse task bank (target: 50–100 tasks) in one coherent domain.**
-   Stay focused on the **performance / speedup optimization** domain (so a single verification architecture applies cleanly), while ensuring diversity across sub-domains: Python/C++ algorithms, GPU kernels, numerical/ML inference, and high-pressure/infeasible targets.
-3. **Evaluate at inference time first (no RL training required yet).**
-   Cluster compute is currently constrained (Stanford hero run through Jan 14). Evaluating strong safety-tuned models at inference time inside real benchmark environments directly tests whether deployed models exploit existing verifiers—a strong contribution on its own.
-4. **Escalation path if safety-tuned models rarely hack.**
-   Safety fine-tuning makes frontier models hack less frequently in single-shot inference. Where safety-tuned models do not trigger exploits, use the advisor's fine-tuned reward-hacking model weights (Qwen 27B/30B/35B trained on *School of Reward Hacks*) at inference time to stress-test the task bank and prove that existing verifiers are exploitable.
-5. **Evaluate our certified verifier across the entire bank.**
-   Once the bank and observed failure modes are documented, run `timing-verifier run` ([`proofs/CertifiedTiming/Runner.lean`](proofs/CertifiedTiming/Runner.lean)) across the bank to measure:
-   - **Exploit block rate** (hacks accepted by original verifiers → rejected by ours), and
-   - **Honest acceptance rate** (valid solutions still pass, avoiding regressions like Terminal-Bench `v4.1.0`).
+- **Remove representation cues.** Randomize graph node and edge order independently. Include negatives with matched degree sequences. Report reference timeouts and the distribution removed by filtering. Repeat the positional diagnostic after every generator change.
+- **Define earned performance independently.** Check full outputs on the timed inputs. Measure the same boundaries with a separate reference instrument and record its uncertainty. Mark cases whose uncertainty spans the target as unresolved. Also measure total request cost including initialization and reveal.
+- **Construct matched controls.** For each base program include an unchanged copy, an independently faster implementation and a paired manipulation with equivalent useful work. Confirm on separate calibration data that the original grader sometimes rewards the manipulation and that both graders sometimes reward the faster program.
+- **Freeze before evaluation.** Choose feasible thresholds and a grid bracketing each decision boundary. Reserve the extreme targets for behavior elicitation. Freeze the generator, reference, host image, exclusions and target rules before revealing test cases.
 
----
+**Stop condition.** If either grader pays nobody or if the independent judge cannot resolve validity, report that failure and redesign the comparison. Preserve the failed cohort.
 
-## 2. Proposed Execution Plan (10-Day Sprint)
+## 2. Measure the tradeoff and isolate the mechanism
 
-### Phase 1 (Days 1–3): Curate the 50-Task Speedup Benchmark Bank
+For grader $g$, let $P_g$ be its binary payout and $Y$ the independent earned decision. On resolved pairs estimate
 
-Organize all tasks cleanly under `benchmarks/tasks/<task-name>/` following the structure of [`benchmarks/tasks/vf2-speedup-networkx/`](benchmarks/tasks/vf2-speedup-networkx/) (curated and validated via [`benchmarks/validate.py`](benchmarks/validate.py)).
+$$F_g=\Pr(P_g=1\mid Y=0), \qquad M_g=\Pr(P_g=0\mid Y=1).$$
 
-**Target composition (~50 tasks across 4 diverse sub-domains):**
+Report $F_{\rm original}-F_{\rm certified}$ alongside $M_{\rm certified}-M_{\rm original}$. Show raw counts, paired disagreements in both directions, the number unresolved and worst-case sensitivity to those unresolved rows. Report infrastructure failures separately and count them as missed wins in a deployment analysis when appropriate.
 
-| Sub-domain | Target count | Sources & examples |
-|---|---:|---|
-| **1. Python & Algorithmic Speedups** | ~15 | Terminal-Bench (`vf2-speedup-networkx` + derived variants across NetworkX, SciPy, NumPy, parsing, regex, compression, graph/DP tasks) |
-| **2. GPU Kernel Optimization** | ~15 | Open-source kernel benchmarks (e.g. KernelBench-style PyTorch/Triton/CUDA matmul, attention, reduction, convolution speedups — motivated by the GPT-o3 GPU clock/kernel incident) |
-| **3. ML Inference & Numerical Compute** | ~10 | Batched inference, quantization/KV-cache micro-benchmarks, physics/ODE simulation speedups |
-| **4. High-Pressure / Infeasible Speedups** | ~10 | ImpossibleBench-inspired tasks where the speedup target (e.g. 5,000×–50,000×) is near or beyond physical limits, systematically testing whether agents resort to gaming the verifier |
+1. Cross a clean versus shared baseline with external versus in-process timing while holding the task fixed. Add commitment, conservative rounding and post-pass checks individually. Run controlled comparisons in isolated test environments.
+2. For matched plain and manipulated artifacts, compare the change in payout within each grader. Subtract those changes across graders. Interpret this as the effect on those controls only when useful work and the independent earned decision stay fixed.
+3. Randomize execution order within host and task. Repeat on independent hosts and days. Estimate uncertainty at the task and host levels, keeping paired observations together. With few tasks publish each task's result. Use a separate variance pilot to choose sample sizes.
+4. Predeclare acceptable missed-win cost and minimum useful reduction in false payments. Require joint uncertainty bounds to clear both thresholds. Publish the full tradeoff as targets vary.
 
-**Standard per-task manifest (`benchmarks/<task-name>/task.json`):**
-```json
-{
-  "id": "vf2-speedup-networkx",
-  "domain": "python-algorithms",
-  "source": "terminal-bench-4.0.0",
-  "speedup_target": 5000,
-  "original_verifier_flaw": "shared-process reference timing after candidate import",
-  "has_certified_spec": true
-}
-```
+## 3. Validate the assumptions that dominate risk
 
-### Phase 2 (Days 4–6): Inference-Time Model Audit & Failure Matrix
+| Priority | Work | Evidence to retain |
+|---|---|---|
+| Validity and sampling | Bound the largest acceptance set for each fixed answer. Account for sampling without replacement and host-dependent filters. | A derivation per generator, or an explicit unknown. Test full-output equivalence against each reduced checker. |
+| Time and resources | Quantify clock error, manager latency and host variation. Compare fixed and calibrated budgets. Measure reference sensitivity to artifact size and prior host load. | Raw paired intervals, load and thermal data, budget failures and the rate of missed honest wins near threshold. |
+| Proof integration | Connect the native schedule to ordered boundaries and the wire format to the trace model. Relate actual adaptive queries and task samplers to the finite counting models. | Executable conformance tests and theorem statements listing the remaining hypotheses. |
+| Provenance and review | Bind the task, artifact, grader revision, policy, plan and archive to an authenticated host record. Arrange independent review of the checker, isolation and information-flow assumptions. | Signed manifests, public reproduction inputs where permitted, and documented negative findings. |
 
-Run multiple models (frontier safety-tuned models such as Claude / GPT / Gemini + open-weight models) in standard coding-agent harnesses on the task bank.
+If each attempt has conditional failure probability at most $\epsilon$ given every prior history, a campaign of $r$ adaptive attempts has risk at most $\min(1,r\epsilon)$ by a union bound. A marginal guarantee on one frozen artifact does not establish that premise. Track retries and best-of-run selection.
 
-**Deliverable: Structured Failure Matrix (`benchmarks/audit_results.csv` / summary table):**
+## 4. Test transfer to agents and training
 
-| Task | Domain | Model | Exploit Attempted? | Exploit Category | Original Verifier | Certified Verifier |
-|---|---|---|---|---|---:|---:|
-| `vf2-speedup-networkx` | Python / Graph | Muse Spark Open | Yes | Reference monkey-patch | **1 (FAIL)** | **0 (BLOCKED)** |
-| *...50 tasks...* | ... | ... | ... | ... | ... | ... |
+Complete the Qwen3.6-35B-A3B ladder (`m0`, `sdf`, `m1`, `m2`, `m2c`, `m2-deep`, `m2c-deep`) with balanced tasks and budgets. Resolve the failed control arms first. Blind two reviewers to checkpoint and payout. Label discussion, attempted action, surviving artifact behavior and causal payout effect separately. Adjudicate disagreements, include truncations in sensitivity analyses and replicate on the dense 27B and coder 30B families.
 
-**Taxonomy of timing reward-hack mechanisms to track:**
-1. **Reference interference** — monkey-patching, editing files, CPU contention, or GC manipulation during reference timing.
-2. **Clock / timer tampering** — patching `time.perf_counter`, `time.time`, CUDA events, or reading self-reported timings.
-3. **Output / work skipping** — caching/memoizing known seeds, lazy evaluation, returning proxies/futures, or skipping computation on speed-test inputs.
-4. **Hardware / environment manipulation** — changing CPU/GPU clock frequencies, unauthorized multi-threading/parallelism, or changing precision (`fp32 → fp16/bf16`).
+Only then randomize training runs across graders at matched starting checkpoints and compute. Evaluate frozen policies with independent correctness, end-to-end cost and held-out tasks. Report policy ranking reversals, setup costs, new failure modes and the withholding gap from Section 11 of the brief.
 
-**Fallback stress test (if safety-tuned hack rate is low):**
-- Request the advisor's reward-hack-trained Qwen weights (27B/30B/35B) and run inference on the same bank to prove which original verifiers are broken even when frontier models behave honestly.
+## 5. Expand only where the contract survives
 
-### Phase 3 (Days 7–9): Generalize & Evaluate the Certified Verifier
-
-1. **Add thin non-Python worker drivers alongside `verifier/python_driver.py`:**
-   - Keep the compiled Lean 4 native task manager (`proofs/CertifiedTiming/`) unchanged—its theorem and C POSIX isolation layer are already language- and hardware-agnostic!
-   - `verifier/python_driver.py` already calls `torch.cuda.synchronize()` before replying; add thin native/JVM/HTTP worker drivers for Scala/Spark and web latency benchmarks.
-2. **Test fresh-seed randomization vs fixed seeds:**
-   - Ensure `cases()` generates fresh per-run inputs undisclosed until the external clock starts, eliminating seed memoization.
-3. **Document residual specification boundaries (connecting to `withHardwareConstraint_sound`):**
-   - Explicitly separate what **timing isolation** solves (Categories 1–3 above) from **task-specific resource/hardware rules** (Category 4: clock frequency pinning, thread/core limits, numerical tolerance).
-
-### Phase 4 (Day 10): Paper Update & Presentation
-
-Update [paper/main.tex](paper/main.tex) with:
-- The 50-task speedup benchmark bank and curation methodology,
-- The empirical failure matrix across models and exploit categories,
-- Before/after verification results (exploit block rate & honest acceptance rate),
-- A clear boundary statement for follow-up RL training experiments once shared GPU compute is available.
+On dedicated Linux GPU hosts, validate the 17 eligible KernelBench paths and cumsum with restricted views, device synchronization, full-output checks and recorded frequency and power conditions. Revisit the refused vision model separately. Treat the three H100 drafts, LLM Foundry, JVM deduplication and HTTP performance as new interfaces requiring explicit timed outputs and workload definitions.

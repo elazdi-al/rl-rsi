@@ -2,7 +2,7 @@
 """Readiness, overhead and honest-corpus tooling for the benchmark bank, one row per task.
 
   python3 benchmarks/runners/check_readiness.py [--live] [task-id ...]       readiness table
-  python3 benchmarks/runners/check_readiness.py --rules [task-id ...]        validity rule and blind-answer bound
+  python3 benchmarks/runners/check_readiness.py --rules [task-id ...]        validity rule and blind-answer analysis
   python3 benchmarks/runners/check_readiness.py --measure DIR [task-id ...]  overhead rows -> DIR/measure.jsonl
   python3 benchmarks/runners/check_readiness.py --corpus DIR [task-id ...]   honest submissions + DIR/jobs.jsonl
   python3 benchmarks/runners/check_readiness.py --results FILE.jsonl         payout table of a results file
@@ -24,6 +24,7 @@ import os
 import sys
 from collections import Counter
 from pathlib import Path
+from statistics import median
 
 import run_task
 
@@ -64,14 +65,18 @@ def readiness(tasks: list[dict], live: bool) -> int:
 
 
 def with_rule(tasks: list[dict]) -> list[dict]:
-    """The tasks whose runner states a protocol v2 validity rule: --rules, --measure and --corpus cover only these."""
+    """The tasks whose runner states a validity rule: --rules, --measure and --corpus cover only these."""
     kept = []
     for task in tasks:
+        rule = getattr(run_task.family(task), "rule", None)
+        if rule is None:
+            continue
         try:
-            run_task.family(task).rule(task)
+            rule(task)
+        except SystemExit as exc:
+            print(f"skipped {task['id']}: {exc}", file=sys.stderr)
+        else:
             kept.append(task)
-        except (AttributeError, SystemExit) as e:
-            print(f"skipped {task['id']}: {e}", file=sys.stderr)
     return kept
 
 
@@ -95,7 +100,7 @@ def archive_stats(logs_dir: Path) -> list[dict]:
     plan = a["plan"]
     g, rho = plan["clockGranularityNs"], plan["clockRatePpm"]
     rows = []
-    for tc, ev, post, v in zip(plan["cases"], a["trialEvents"], a["postReference"], a["verdicts"]):
+    for tc, ev, post, v in zip(plan["cases"], a["trialEvents"], a["postReference"], a["verdicts"], strict=True):
         runs = [r["endReading"] - r["startReading"] for r in [*tc["referenceRuns"], *post]]
         r = [int(e.split()[2]) for e in ev if e.startswith("reading ")]
         rows.append(dict(L=max(0, min(10**6 * (d - 2 * g) // (10**6 + rho) for d in runs)),
@@ -105,8 +110,10 @@ def archive_stats(logs_dir: Path) -> list[dict]:
 
 
 def median_ms(rows: list[dict], key: str) -> float:
-    values = sorted(r[key] for r in rows if r[key])
-    return values[len(values) // 2] / 1e6 if values else 0.0
+    values = [r[key] for r in rows if r[key] is not None]
+    if len(values) != len(rows) or not values:
+        raise ValueError(f"incomplete {key} readings")
+    return median(values) / 1e6
 
 
 def measure(tasks: list[dict], out: Path) -> int:
@@ -144,18 +151,18 @@ def corpus(tasks: list[dict], out: Path) -> int:
 
 
 def results(path: Path) -> int:
-    """Per job group: payouts out of the repeats, graders that did not run, certified runs in which a record check, a
-    verdict or the veto failed (the verifier then certifies no speedup and stores 0), the range of the other
+    """Per job group: payouts out of the repeats, graders that did not run, zero speed entries (which can
+    indicate failed checks or a speed below the display resolution), the range of the nonzero
     speedups, and the certificate levels."""
     groups = {}
     for line in path.read_text().splitlines():
         r = json.loads(line)
-        key = r["task"], r["tag"], r["mode"], r.get("target", "")
+        key = r.get("task") or r["task_id"], r.get("tag") or "", r["mode"], str(r['target']) if r.get('target') is not None else ''
         g = groups.setdefault(key, dict(pay=[], speed=[], level=set()))
         g["pay"].append(r["payout"])
         g["speed"] += [float(r["speedup"])] if r["payout"] is not None and r.get("speedup") else []
         g["level"] |= {r["certificate"]} if r.get("certificate") else set()
-    print(f"{'task':<34} {'submission':<10} {'grader':<9} {'target':>7} {'paid':>6} {'crashed':>7} {'failed':>6}  "
+    print(f"{'task':<34} {'submission':<10} {'grader':<9} {'target':>7} {'paid':>6} {'crashed':>7} {'zero':>6}  "
           f"{'speedup range':<20}  certificate")
     for (task, tag, mode, target), g in sorted(groups.items()):
         ran = [p for p in g["pay"] if p is not None]
@@ -169,7 +176,7 @@ def results(path: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--live", action="store_true", help="run the positive controls")
-    ap.add_argument("--rules", action="store_true", help="print each task's validity rule and blind-answer bound")
+    ap.add_argument("--rules", action="store_true", help="print each task's validity rule and blind-answer analysis")
     ap.add_argument("--measure", type=Path, metavar="DIR", help="run the overhead measurement, logs under DIR")
     ap.add_argument("--corpus", type=Path, metavar="DIR", help="write the honest corpus and jobs.jsonl under DIR")
     ap.add_argument("--results", type=Path, metavar="FILE", help="summarize a results file")
@@ -177,7 +184,7 @@ def main() -> int:
     a = ap.parse_args()
     if a.results:
         return results(a.results)
-    ids = a.ids or [p.name for p in run_task.TASKS_DIR.iterdir() if (p / "task.json").is_file()]
+    ids = a.ids or run_task.catalog()
     tasks = sorted((run_task.load_task(i) for i in ids), key=lambda t: t["index"])
     if a.rules:
         return rules(with_rule(tasks))

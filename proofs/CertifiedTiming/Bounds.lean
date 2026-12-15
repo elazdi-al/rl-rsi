@@ -77,7 +77,7 @@ theorem length_tuples (cases : List α) (n : Nat) : (tuples cases n).length = ca
     rw [tuples, h, Nat.pow_succ, Nat.mul_comm]
 
 /-- A run of `n` trials has `n` cases. -/
-private theorem length_of_mem_tuples {cases : List α} {n : Nat} {t : List α}
+theorem length_of_mem_tuples {cases : List α} {n : Nat} {t : List α}
     (h : t ∈ tuples cases n) : t.length = n := by
   induction n generalizing t with
   | zero => simp_all [tuples]
@@ -803,8 +803,7 @@ It is admissible, which is every record check of `RunArchive.admissible`: tests 
 ok, the plan matches and names a known rule, case inputs are distinct, every case has a post-pass
 run, the envelope held, every trial has a fresh nonce, every reloaded input matches the plan and the
 reference phase kept its window. The plan is well formed: schema, rate bound below 1, at least one
-case. Every case is honest. Ordered readings, distinct case inputs and an accepted reference output
-go beyond the brief's conditions (H1) to (H4). The verifier needs them. -/
+case. Every case is honest. These hypotheses include the record gates as well as bounds on the true durations. -/
 structure HonestArchive (p : EvaluationPlan) (a : RunArchive) (hs : List CaseRecord) : Prop where
   admissible : a.admissible p = true
   schema : p.schema = "certified-timing/3"

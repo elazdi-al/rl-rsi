@@ -4,8 +4,6 @@ import CertifiedTiming.Scoring
 /-!
 # The Timing Guarantee Theorem
 
-Formalizes Section 3 of the paper (*Certifying time-based rewards*):
-
 * **Reference lower bound (`L_i ≤ t_ref(i)`):**
   The reference region is the trusted harness run on one case: decode the input, prepare, run the
   reference, encode the output. The task manager runs it where the candidate cannot influence it and
@@ -379,8 +377,7 @@ structure FaithfulRun (T : Task) (m : EvaluationManifest)
   clockBounded : m.referenceClockModel.Holds r.firstSample.trueInstant r.firstSample.reading
     r.lastSample.trueInstant r.lastSample.reading
 
-/-- Faithfulness premise for the reference phase of one case (Paper Section 3, Workflow condition
-2): `execs` are the executions of exactly the runs the case records before the trials, in order,
+/-- Faithfulness premise for the reference phase of one case: `execs` are the executions of exactly the runs the case records before the trials, in order,
 and each was observed faithfully. Nothing is assumed about the runs recorded after the trials. -/
 structure FaithfulReference (T : Task) (m : EvaluationManifest)
     (c : CaseSpec) (execs : List ReferenceExecution) : Prop where
@@ -402,7 +399,7 @@ private theorem le_foldl_min {b : Nat} (xs : List Nat) (a : Nat) (ha : b ≤ a)
     exact ih (min a y) (Nat.le_min.2 ⟨ha, hxs y (List.mem_cons_self ..)⟩)
       fun x hx => hxs x (List.mem_cons_of_mem _ hx)
 
-/-- **Reference lower bound (Paper Section 3, Theorem):**
+/-- **Reference lower bound:**
 `L_i = min over all runs of max(0, ⌊(r_end - r_start - 2g) / (1 + ρ)⌋) ≤ t_ref(i)`, where
 `t_ref(i)` is the least true duration among the runs before the trials. The stored reference reply
 is valid for the case. -/
@@ -498,7 +495,7 @@ def earnedReward (noPay : α) (E : Evaluator α) (m : EvaluationManifest)
     ((states.mapM (actualResult E.task)).map (E.score m.policy (refs.map referenceTime))).getD noPay
   else noPay
 
-/-- **Main Theorem (Paper Section 3, Definition 3 & Theorem):**
+/-- **Timing guarantee under faithfulness:**
 For every run (valid, invalid, or incomplete), the paid reward never exceeds the earned reward:
   `P_M ≤ S(t_ref, t_cand)`. -/
 theorem timing_guarantee [LE α] (noPay : α) (hFloor : ∀ x, noPay ≤ x)

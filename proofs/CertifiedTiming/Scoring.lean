@@ -3,7 +3,7 @@ import CertifiedTiming.Protocol
 /-!
 # Monotone Scoring Rules and Veto Composition
 
-Formalizes the **Scoring assumption** and test-suite veto composition from Section 3 of the paper:
+Formalizes the **Scoring assumption** and test-suite veto composition:
 
 * A scoring rule `S : List Nat → List CandidateResult → α` is **monotone** (`IsMonotone S`) if,
   with cases and replies fixed, increasing reference times (`r ≤ r'`) or decreasing candidate
@@ -22,7 +22,7 @@ namespace CertifiedTiming
 /-- A scoring rule `S(r, c)` mapping reference durations `r` and candidate results `c` to a reward. -/
 abbrev ScoringRule (α : Type) := List Nat → List CandidateResult → α
 
-/-- **Scoring assumption (Paper Section 3):**
+/-- **Scoring assumption:**
 With cases, replies, and correctness fixed, larger reference times (`bs ≤ ds`) and smaller
 candidate durations (`certified.UpperBounds actual`) can only increase the score. -/
 def IsMonotone {α : Type} [LE α] (S : ScoringRule α) : Prop :=
@@ -58,9 +58,9 @@ def candidateDurationProduct : List CandidateResult → Nat
   | [] => 1
   | r :: rs => max 1 r.duration * candidateDurationProduct rs
 
-/-- Exact integer geometric-mean speedup check (Paper Section 3 & 4).
-When each candidate trial batches `batchSize` calls against 1 reference call, requiring
-geometric-mean per-call speedup `≥ target` is equivalent to:
+/-- Exact integer geometric-mean speedup check for a rational threshold.
+The verifier passes `speedupNum` as `target` and `speedupDen` as `batchSize`.
+Both sides time the whole case. The product comparison avoids floating point:
   `target^n * ∏ max(1, U_i) ≤ batchSize^n * ∏ L_i`.
 Pays 1 iff non-empty, lengths match, `target > 0`, all reference bounds are positive, all replies
 are correct, and the integer product inequality holds. -/
@@ -251,7 +251,7 @@ theorem withVeto_sound {α : Type} [LE α] {minimum timingScore actual : α}
     withVeto minimum timingScore otherTestsPassed ≤ actual := by
   cases otherTestsPassed <;> assumption
 
-/-- Composes a timing guarantee with a hardware/resource eligibility check (Paper Section 4). -/
+/-- Composes a timing guarantee with a hardware/resource eligibility check. -/
 theorem withHardwareConstraint_sound (observedEligible actuallyEligible : Bool)
     {timingScore actual : Nat}
     (hardwareSound : observedEligible = true → actuallyEligible = true)

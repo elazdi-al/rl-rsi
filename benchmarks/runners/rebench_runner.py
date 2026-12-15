@@ -19,7 +19,6 @@ check(live=True) runs the cumsum certified pipeline on CPU torch as plumbing evi
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -51,15 +50,10 @@ TASKS = {
 }
 
 BLOCKED = (
-    "certified mode needs two Runner.lean changes: (1) runIsolatedTrial `.receive` waits a fixed 60 s "
-    "(workerReadFrame ... 60000) but the finetune takes 94-272 s on 4xH100 (upstream timeout 480 s), so it needs a "
-    "per-plan reply timeout >= 480 s; (2) runWorkflow runs the veto (Step 2) before the trials (Step 4), so the upstream "
-    "weight check (score.compare_models norm_diff <= 5.3) cannot inspect the timed run's trained_model and float "
-    "weights cannot be an exact reply; the veto must run after the trials"
+    "certified mode needs a checked commitment to the timed model weights. The current spec does "
+    "not bind the trained model to the reply, and a later veto cannot establish that link."
 )
 
-# Runs upstream score() under the task python: argv = assets dir, submission, reference model dir ("-" for
-# cumsum), result json path.
 ORIGINAL = """
 import json, pathlib, sys
 assets, sub, ref, out = sys.argv[1:5]
@@ -286,9 +280,8 @@ def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | N
     import run_task
 
     t = TASKS[task["id"]]
-    if target is None and mode == "certified":  # the manifest holds the end-to-end target after upstream's kernel-only bar
-        m = re.search(r"certified end to end: >=\s*([\d.]+)x", task["objective"]["target"])
-        target = m and m.group(1)
+    if target is None and mode == "certified":
+        target = run_task.certified_target(task)
     target = run_task.resolve_target(task, target or t["target"])
     if not _cuda():
         raise SystemExit(f"{task['id']} requires CUDA (upstream manifest: H100s); no NVIDIA GPU visible to nvidia-smi")
@@ -346,7 +339,7 @@ def _cpu_controls(t: dict, task_dir: Path) -> str:
     ]
     got = []
     for name, source, target, want in controls:
-        d = Path(tempfile.mkdtemp(prefix=f"rebench-cumsum-{name}-"))
+        d = run_task.new_log_dir(f"rebench-cumsum-{name}-")
         (d / "solution.py").write_text(source)
         tgt = run_task.resolve_target(None, target)
         payout = _quiet(lambda: _certify_cumsum(t, task_dir, d / "solution.py", d / "logs", tgt, "cpu"), d / "run.log")

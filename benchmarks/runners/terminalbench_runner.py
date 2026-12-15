@@ -33,8 +33,8 @@ VF2_DIR = run_task.TASKS_DIR / "vf2-speedup-networkx"
 VENV = fetch.CACHE / "venvs" / "terminalbench"
 REQS = ["networkx==3.4.2", "pytest==9.1.1", "pytest-json-ctrf==0.5.2", "setuptools==80.9.0"]
 
-# One row per task. rule, delta, batch: protocol v2 validity (vf2 only). reply: how run() canonicalizes the worker
-# reply (GPU tasks, not moved to v2). timing: what Lean times and which rule certifies it. deps: what the certified
+# One row per task. rule, delta, batch: validity (vf2 only). reply: how run() canonicalizes the worker
+# reply (GPU previews). timing: the timed interval and score. deps: what the certified
 # run needs beyond REQS.
 TASKS = {
     "vf2-speedup-networkx": dict(
@@ -42,9 +42,8 @@ TASKS = {
         rule="upstream verify_mapping (tests/test_outputs.py) on the returned mapping for a pair NetworkX found "
              "isomorphic: keys are the G1 nodes, values the G2 nodes, every G1 edge maps to a G2 edge; null "
              "required for a pair NetworkX found non-isomorphic",
-        delta="E|Aut(G)|/300! for an isomorphic pair (a fixed mapping must be an isomorphism of a fresh relabelling) "
-              "and 1 for a blind null on a non-isomorphic pair; every timed batch holds two isomorphic pairs, so "
-              "the per-batch bound is the square of the first",
+        delta="unproved: two matching pairs require mappings. The 62-bit shuffle seed, fixed mix "
+              "and reference CPU-time filter preclude assuming uniform permutations or iid pairs",
         timing="geomean speedup over 5 batches of 4 fresh pairs of 300-node 5-regular graphs, isomorphic or not; "
                "times graph construction + vf2pp_isomorphism (upstream times only vf2pp_is_isomorphic)"),
     "stress-vf2-50000x": dict(
@@ -451,7 +450,7 @@ def _gpu_run(task: dict, mode: str, submission: Path, logs_dir: Path, target: st
 def _cpu_row(task: dict) -> dict:
     row = TASKS[task["id"]]
     if row["upstream"] != "vf2-speedup-networkx":
-        raise SystemExit(f"{task['id']}: not moved to protocol v2 checking yet (no rule, overhead probe or corpus)")
+        raise SystemExit(f"{task['id']}: no CPU timing study (no rule, overhead probe or corpus)")
     return row
 
 
@@ -523,8 +522,8 @@ def _gpu_check(task: dict, row: dict) -> tuple[str, str]:
         return "FAIL", err
     note = f"; native deadline rule at {_jax_deadline(task, task_dir):.0f} s" if row.get("budget") else ""
     cuda = "CUDA present" if _has_cuda() else "no CUDA here: run() fails cleanly with 'requires CUDA'"
-    return "GPU-env-ready", (f"upstream {row['upstream']}@{PIN[:8]} extracted, spec + staged oracle compile, "
-                             f"Dockerfiles pass --check; {cuda}{note}")
+    return "GPU-blocked", (f"upstream {row['upstream']}@{PIN[:8]} extracted, spec + staged oracle compile, "
+                             f"Dockerfiles pass --check; execution not implemented; {cuda}{note}")
 
 
 def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
@@ -538,5 +537,5 @@ def _vf2_check(task: dict, live: bool) -> tuple[str, str]:
     assert not (probe / "ran").exists(), "staging executed a file of the submission"
     if not live:
         return "CPU-env-ready", f"patch applies to upstream@{PIN[:8]}, spec compiles at {target}x, venv imports networkx 3.4.2"
-    pay = run(task, "certified", vf2_submission(_tmp("tb-vf2-sub-") / "reference"), _tmp("tb-logs-"), "0")
+    pay = run(task, "certified", vf2_submission(_tmp("tb-vf2-sub-") / "reference"), run_task.new_log_dir("tb-logs-"), "0")
     return ("CPU-live-verified" if pay == 1 else "FAIL"), f"refcopy@0={pay}"

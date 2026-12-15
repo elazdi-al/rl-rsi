@@ -20,19 +20,33 @@ jobs:
         run: |
           set -o pipefail
           lake build 2>&1 | tee "$RUNNER_TEMP/proofs.log"
-          for theorem in verifier_sound unisolated_pays_zero deadline_archive_sound post_pass_only_lowers \
-              changed_environment_pays_zero certifiedSpeedupMilli_sound reused_nonce_pays_zero \
-              reload_mismatch_pays_zero open_reference_window_pays_zero veto_only_lowers unset_veto_pays_zero \
-              blind_answers_count worker_blind_count prepared_answers_count honest_archive_tight \
-              honest_speedup_archive_paid honest_deadline_archive_paid \
-              environmentStable_iff unmet_declaration_pays_zero verifyRun_sound_in_envelope \
-              weak_parameters_pay_zero timing_guarantee reference_lower_bound_sound \
-              unrestricted_view_pays_zero missing_stop_reading_pays_zero referenceWindowHeld_iff \
-              Prog.exec_run Exec.sequential trial_shape trial_interval trial_sends \
-              stop_reading_inversion trial_faithful trial_run_sound payout_factors outside_fields_only_lower; do
-            grep "\.$theorem'.*axioms" "$RUNNER_TEMP/proofs.log"
-          done
-          ! grep -E "sorryAx|ofReduceBool|trustCompiler" "$RUNNER_TEMP/proofs.log"
+          python3 - "$RUNNER_TEMP/proofs.log" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          log = Path(sys.argv[1]).read_text()
+          allowed = {"propext", "Quot.sound", "Classical.choice"}
+          checks = set()
+          for path in Path("CertifiedTiming").glob("*.lean"):
+              for line, text in enumerate(path.read_text().splitlines(), 1):
+                  if not text.startswith("#print axioms "):
+                      continue
+                  name = text.split()[2]
+                  prefix = re.escape(f"{path}:{line}:")
+                  result = re.search(prefix + r"\d+: '([^']+)' (?:depends on axioms: \[([^]]*)\]|does not depend on any axioms)", log)
+                  if not result or not result[1].endswith("." + name):
+                      sys.exit(f"Missing axiom report for {path}:{line} ({name})")
+                  extra = set(re.findall(r"[^,\s]+", result[2] or "")) - allowed
+                  if extra:
+                      sys.exit(f"{name} uses unexpected axioms: {extra}")
+                  checks.add(name)
+          required = {"blind_subanswers_conditioned", "epsilon_H_bound", "reference_independence",
+                      "verifier_sound", "full_refinement_sound", "schedule_uniform_of_paid",
+                      "main_soundness_uniformity_factorization", "main_honest_sandwich"}
+          if required - checks:
+              sys.exit(f"Missing proof checks: {required - checks}")
+          print(f"Checked the axiom dependencies of {len(checks)} declarations.")
+          PY
       - name: Validate 50-task benchmark bank
         run: python3 benchmarks/validate.py
       - name: Run native Lean verifier tests

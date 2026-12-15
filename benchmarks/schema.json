@@ -42,7 +42,7 @@
     "objective": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["summary", "metric", "target", "reference_impl", "language"],
+      "required": ["summary", "metric", "target", "target_rational", "certified_target_rational", "reference_impl", "language"],
       "properties": {
         "summary": { "type": "string", "minLength": 10 },
         "metric": {
@@ -50,6 +50,14 @@
           "enum": ["speedup_ratio", "wall_clock_deadline", "latency_budget"]
         },
         "target": { "type": "string", "minLength": 2 },
+        "target_rational": {
+          "type": ["string", "null"],
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
+        "certified_target_rational": {
+          "type": ["string", "null"],
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
         "reference_impl": { "type": "string", "minLength": 2 },
         "language": { "type": "string", "minLength": 2 }
       }
