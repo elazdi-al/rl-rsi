@@ -1,15 +1,10 @@
-\section{The proposed verifier}\label{sec:overview}
-We define six components to keep the submission from controlling the baseline or the clock.
-\begin{itemize}[leftmargin=1.45em,itemsep=4pt]
-\item The \textbf{agent} writes and submits the candidate program.
-\item The \textbf{task manager} selects the test cases, runs the evaluation and records the times.
-\item The \textbf{reference} is the trusted program used to establish a baseline for each case.
-\item An \textbf{isolated worker} runs the submitted program on one case.
-\item The \textbf{checker} decides whether the worker's answer is valid for that case.
-\item The \textbf{offline verifier} uses the plan, timing records and checker decisions to compute the reward.
-\end{itemize}
+\section{Our proposed verifier}\label{sec:overview}
+\subsection{Who controls the measurement?}
+The \textbf{agent} submits its code to a trusted \textbf{task manager}. The manager times the clean \textbf{reference} before loading that code, so the NetworkX delay cannot change the recorded baseline. It then times an \textbf{isolated worker} from outside. A \textbf{checker} validates each answer. An \textbf{offline verifier} uses the saved timings and verdicts to compute one reward, which it can reproduce later.
 
-\topic{Proposed workflow}
+\subsection{Following one submission}
+A large answer can take time to transfer. To stop the clock once the worker commits to its answer, the manager first asks for a short fingerprint, the \emph{digest}. A fresh random value, the \emph{nonce}, ties that fingerprint to this trial. The checker can later recompute it from the nonce and the full answer.
+
 \begin{minipage}[c]{.53\linewidth}
 \raggedright
 \small
@@ -32,10 +27,10 @@ We define six components to keep the submission from controlling the baseline or
 \captionof{figure}{Blue marks trusted components. Amber marks the agent and its worker.}\label{fig:workflow}
 \end{minipage}
 
-\topic{When can the verifier certify a twofold speedup?}
-Suppose a correct answer earns one point for a $2\times$ speedup on one case. The clock shows 100 ticks for the fastest reference run and 50 for the candidate. The measured speedup is $100/50=2$.
+\subsection{Why a measured twofold speedup can fall short}
+Consider one valid answer and a $2\times$ target. A tick is one unit of the clock. The clock shows 100 ticks for the fastest reference run and 50 for the candidate. The measured speedup is $100/50=2$.
 
-A duration is the stop reading minus the start reading. Suppose each reading can be off by one tick. If one reads high and the other low, the duration can be two ticks too long or too short.
+Assume no clock drift and at most one tick of error per reading. Subtracting the start reading from the stop reading can double that error if the two readings err in opposite directions.
 \[
  \underbrace{L=100-2=98}_{\text{reference took at least 98 ticks}}
  \qquad\qquad
@@ -43,6 +38,6 @@ A duration is the stop reading minus the start reading. Suppose each reading can
 \]
 Dividing the reference's lower bound by the candidate's upper bound gives the smallest speedup these bounds allow, $L/U=98/52\approx1.88$. The true speedup could be $2\times$, but the readings cannot rule out a smaller gain. The verifier assigns zero.
 
-If the clock instead shows 47 ticks for the candidate, its true time is at most 49. Now even the least favorable ratio is $98/49=2$. If all checks pass, the verifier awards the point \proofref{thm:sound}.
+If the clock instead shows 47 ticks for the candidate, its true time is at most 49. Now even the least favorable ratio is $98/49=2$. If all checks pass, the verifier awards the point.
 
 \clearpage

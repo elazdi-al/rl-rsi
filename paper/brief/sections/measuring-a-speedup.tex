@@ -1,9 +1,9 @@
-\section{Measuring a speedup}
-A grader times the submission (the \emph{candidate}) and the reference on the same test case $i$. The timing method $M$ specifies the clock and the start and stop events. A hat denotes a measured duration. When the candidate time is positive, the speedup is
-\[
- \operatorname{speedup}(i;M)=
- \frac{\widehat t_{\mathrm{ref},i}(M)}{\widehat t_{\mathrm{cand},i}(M)} .
-\]
-Suppose a correct candidate earns one point for a $2\times$ speedup. The reference takes 100 milliseconds and the candidate takes 60. The measured speedup is $100/60\approx1.67$, below the target.
+\section{The problem}
+In reinforcement learning, an agent learns which actions tend to earn a higher score, called a \emph{reward}. Here the agent writes a program, called the \emph{candidate}. A grader runs it on test inputs. If the agent exploits the scoring procedure to seek credit for an improvement it did not make, we call this \emph{reward hacking}. The attempt can fail.
 
-If the candidate makes the reference wait 20 milliseconds, the ratio becomes $(100+20)/60=2$. The candidate earns the point while still taking 60 milliseconds.
+\textbf{Two ways to reward speed.}
+A correct answer may earn a point in two ways. A \emph{deadline} sets a time limit for each case, such as 100 milliseconds. A \emph{speedup target} instead asks the program to beat a trusted program, the \emph{reference}, by a given factor on the same workload.
+\[
+ \text{Measured speedup}=\frac{\text{measured reference time}}{\text{measured candidate time}}.
+\]
+If the reference takes 100 milliseconds and the candidate takes 60, the speedup is $1.67\times$. The candidate meets the deadline but misses a $2\times$ target. Adding a 20-millisecond delay to the reference raises the ratio to $120/60=2$. The candidate now earns the point with exactly the same performance.

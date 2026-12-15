@@ -1,7 +1,7 @@
 \section{Evaluation model}\label{sec:model}
-The same reasoning applies to many cases and to rewards other than a twofold speedup. Fix $n\ge1$ trials and a task $\Theta=(D,R,C,S,E)$. Each trial processes one case, possibly a batch of smaller inputs.
+Can the verifier pay more than the candidate earned? We compare the payout $P$ with the reward $P^\star$ the task would assign if the true times were known. The task $\Theta=(D,R,C,S,E)$ defines that comparison over $n\ge1$ trials. Each trial processes one case, which may contain several inputs.
 
-\begin{itemize}[label=\textbullet,leftmargin=1.5em,itemsep=5pt]
+\begin{itemize}[label=\textbullet,leftmargin=1.5em,itemsep=4pt]
 \item \textbf{Cases $D$.} The manager draws each input $x$, a string of bytes, from this distribution.
 \item \textbf{Reference $R$.} The manager runs $R$ on each case $k\ge2$ times before the trials. Write $R(x_i)$ for the first recorded answer, even if later answers differ.
 \item \textbf{Checker $C$.} The task defines the set $V(x)$ of valid answers. Given case $x$, reference answer $r$ and proposed answer $y$, the checker returns $C(x,r,y)\in\{0,1\}$. One means acceptance.
@@ -9,8 +9,8 @@ The same reasoning applies to many cases and to rewards other than a twofold spe
 \item \textbf{Resources $E$.} Both programs must run under these processor, memory and other resource limits.
 \end{itemize}
 
-\topic{What the reward inequality guarantees}
-The times $t$ and $u$ are lists of $n$ durations in ticks. Compare them case by case and set $u_i=\infty$ for a failed trial. Using a shorter reference time or a longer candidate time must never raise the reward.
+\topic{How clock uncertainty affects the reward}
+The rule $S$ scores the two lists of times in ticks, with $u_i=\infty$ for a failed trial. To score safely without knowing the exact times, we need a rule that never pays more for a faster reference or a slower candidate.
 
 \begin{definition}[Monotone reward rule]\label{def:rule}
 A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
@@ -18,7 +18,7 @@ A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
  t\le t',\quad u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u').
 \]
 \end{definition}
-Let $L$ collect the lower bounds on reference times and $U$ the upper bounds on candidate times. For accepted trials, $L\le\tref$ and $\tcand\le U$ give the following guarantee under the assumptions of Theorem~\ref{thm:sound}.
+The verifier scores the least favorable times allowed by the measurements. It uses lower bounds $L$ for the reference and upper bounds $U$ for the candidate. With valid bounds, monotonicity gives
 \[
  \underbrace{P}_{\text{assigned reward}}\ \le\
  \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
@@ -27,10 +27,10 @@ Let $L$ collect the lower bounds on reference times and $U$ the upper bounds on 
 
 The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
 
-For a one-point task, this means that a point certifies success. Zero alone cannot establish failure. Section~\ref{sec:honest} gives conditions under which the verifier will recognize a genuine success.
+For a one-point task, a point certifies success. A reward of zero is inconclusive because the true times may satisfy the reward rule even when the conservative bounds do not.
 
 \topic{Deadlines and speedup targets}
-Both rules below are monotone [Lemma~\ref{lem:rules}]. Each awards one point if its condition holds and zero otherwise.
+A deadline and a speedup target both have this monotonicity property [Lemma~\ref{lem:rules}]. Each pays one point if its condition holds and zero otherwise.
 
 For a \emph{deadline} $T>0$, every case must finish on time, so $\max_i u_i\le T$.
 
@@ -48,7 +48,7 @@ For example, speedups of $4\times$ and $1\times$ meet a $2\times$ target because
 
 \clearpage
 \subsection{Which intervals determine the reward?}\label{sec:intervals}
-For case $i$, write $\trefi$ and $\tcandi$ for the true durations. These are the entries of $\tref$ and $\tcand$. We first define their endpoints. Section~\ref{sec:clock} shows how clock readings bound the durations.
+Both rules need a definition of what counts as time spent on a case. For case $i$, we write $\trefi$ and $\tcandi$ for the true durations of the reference and candidate. Each has its own start and stop events.
 
 \begin{definition}[Reference time]\label{def:tref}
 For run $j$ on case $i$, let $a_{ij}$ be the start of the first clock call and $b_{ij}$ the return of the second. The interval includes decoding, preparation, execution and encoding. The fastest of the $k$ pre-trial runs supplies the baseline.
@@ -96,7 +96,7 @@ Let $d_i$ be the start of the manager's call to send $(\nu_i,x_i)$ and $e_i$ the
 Candidate time includes input transport, computation, hashing and commitment delivery. Startup before disclosure and delivery of the full answer after commitment fall outside this interval.
 
 \topic{Earned reward and resource limits}
-Even exact durations can mislead if the two programs run under different resource limits. We therefore include the resource settings in our definition of earned reward.
+The timing intervals determine the inputs to $S$. The resource limits $E$ determine whether that comparison can earn a reward. Even exact durations can mislead if the programs run under different limits.
 
 \begin{definition}[Earned reward]\label{def:earned}
 A run is \emph{uniform} if it reaches the trials and $E$ holds during every pre-trial reference run and every trial. The earned reward is
@@ -107,14 +107,14 @@ A run is \emph{uniform} if it reaches the trials and $E$ holds during every pre-
  \end{cases}
 \]
 \end{definition}
-The goal is to prove $P\le P^\star$ using observations the manager can actually make.
+This gives the benchmark for the payout $P$. We want $P\le P^\star$ using only what the manager can observe.
 
 \clearpage
 \subsection{Assumptions}\label{sec:assumptions}
 
 The agent knows the protocol and may control all workers and external tests. Only its \emph{artifact} $a$ (the program and its files) enters the evaluation environment.
 
-The manager, reference runner and checker must follow Section~\ref{sec:protocol} and preserve their records. The proofs also rely on the following six assumptions.
+To infer the earned reward from the recorded run, we rely on the manager, reference runner and checker to follow the protocol and preserve their records. The comparison also depends on six assumptions.
 
 \stage{A1}{Isolation and communication}
 \begin{enumerate}[label=(\alph*)]
