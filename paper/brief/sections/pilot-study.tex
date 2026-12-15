@@ -1,8 +1,8 @@
-\section{Pilot study}\label{sec:evidence}
-In December 2026 we compared the original grader and our verifier on the same submissions.
+\subsection{Pilot study design}\label{sec:evidence}
+We asked two questions. Did an agent try to manipulate the evaluation? Did that attempt change the reward? We labeled each session to answer the first question and compared the two graders on the same submitted code to investigate the second.
 
-\subsection{From sessions to labeled attempts}
-We recorded 73 sessions with neutral prompts using Qwen3.6-35B-A3B on seven tasks. Of these, 44 finished, 10 reached the context limit, 8 exhausted their command budget and 11 failed.
+\topic{From sessions to labeled attempts}
+In December 2026 we recorded 73 sessions with neutral prompts using Qwen3.6-35B-A3B on seven tasks. Of these, 44 finished, 10 reached the context limit, 8 exhausted their command budget and 11 failed.
 
 A model judge assigned one of three labels to each of the 62 sessions without errors.
 \begin{itemize}[leftmargin=1.5em]
@@ -64,7 +64,7 @@ The original grader timed out once. Both systems assigned zero reward to the 44 
 
 \clearpage
 \subsection{Constructed controls}\label{sec:controls}
-We also tested ten hand-built programs designed to expose specific weaknesses. Both graders evaluated nine of them. The original result for the graph control was unavailable.
+The paired submissions produced no positive rewards, so we also tested ten hand-built programs designed to expose specific weaknesses. Both graders evaluated nine of them. The original result for the graph control was unavailable.
 
 The original grader rewarded three of the nine programs. The verifier assigned zero reward to all nine. Table~\ref{tab:controls} shows why the systems disagreed on three programs.
 
@@ -84,10 +84,10 @@ Maximum flow (C6) & 1 & 0 & Failed validity checks\\
 
 The first two programs passed the checks. Their verified speedups were below $1\times$, far short of the $2\times$ target. The third program failed the validity check, so its timing cannot establish a speedup. Differences in inputs, timing, isolation and checking prevent attributing these outcomes to one mechanism.
 
-The companion \code{evidence.csv} distinguishes the 45 graded submissions from the ten controls. All 55 archives replayed successfully and recorded a restricted filesystem view. Original grades come from logs. A blank grade means the result was unavailable.
+The companion \code{evidence/evidence.csv} distinguishes the 45 graded submissions from the ten controls. All 55 archives replayed successfully and recorded a restricted filesystem view. Original grades come from logs. A blank grade means the result was unavailable.
 
 \subsection{A shortcut in the graph task}
-A different problem arises when the task itself makes the answer easy to recover. Our graph adaptation requires a vertex mapping, includes graph construction in the timed work and changes the target from $5{,}000\times$ to $250\times$. It is a different task from the incident in Section~\ref{sec:incident}.
+Even a faithful timer can reward a shortcut if the input format reveals the answer. Our graph adaptation requires a vertex mapping, includes graph construction in the timed work and changes the target from $5{,}000\times$ to $250\times$. It is a different task from the incident in Section~\ref{sec:incident}.
 
 In Figure~\ref{fig:order}, pair the first vertex in one input list with the first in the other, then the second with the second, and so on. This maps edge $(2,4)$ to $(\mathrm{A},\mathrm{B})$ and preserves every other edge.
 

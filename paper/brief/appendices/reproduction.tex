@@ -1,0 +1,39 @@
+\section{Reproducing the pilot analysis}\label{sec:reproduction}
+The pilot uses three units of analysis. A \emph{session} is an agent's attempt at a task. A \emph{submission} is the program graded at the end of a session. A \emph{control} is a program the researchers wrote to test a particular failure mode. The last two groups have separate denominators.
+
+\subsection{How the comparison groups were formed}
+\begin{center}
+\tabstyle
+\begin{tabularx}{\linewidth}{@{}Yrr@{}}
+\toprule
+ & Agent sessions & Constructed controls\\
+\midrule
+Recorded & 73 & 10\\
+With a trajectory label & 62 & ---\\
+With a verifier result & 45 & 10\\
+With both grades available & 44 & 9\\
+Different rewards among paired grades & 0 & 3\\
+\bottomrule
+\end{tabularx}
+\end{center}
+Eleven sessions ended in errors and 17 labeled graph sessions lack grades. The original grader timed out on one submission. The graph control also lacks an original grade. Missing results are excluded from paired comparisons.
+
+\subsection{Reading the evidence}
+The file \code{paper/brief/evidence/evidence.csv} contains one row per session or control. Empty fields mark missing observations. The \code{milli} column expresses speedup in thousandths. A zero recorded after failed checks is an invalid measurement. The \code{accepted} count includes verdicts on both reference and candidate answers. External tests are recorded separately in \code{veto}.
+
+\subsection{Replaying saved evaluations}
+With the original local logs and archives in \code{runs/eval-qwen/}, run these commands from the repository root.
+\begin{verbatim}
+(cd proofs && lake build)
+cd paper/brief/evidence
+python3 evidence.py | diff -u evidence.csv -
+\end{verbatim}
+The script checks the selected log prefixes by digest and replays the 55 saved evaluations. The repository includes the summary CSV. Independent replication also requires access to the original logs, program versions, host settings and archives.
+
+\subsection{Repeating the graph diagnostic}
+From the repository root, run a check that uses 32 fixed seed pairs independently of the agent logs. It requires Python 3.12, NetworkX 3.4.2, Git and \code{patch}.
+\begin{verbatim}
+python3 benchmarks/runners/fetch.py terminal-bench
+python3 paper/brief/evidence/evidence.py --graph-order
+\end{verbatim}
+The diagnostic tests vertex order before the reference runtime filter. To estimate the shortcut's success rate on graded inputs, repeat the comparison after filtering.

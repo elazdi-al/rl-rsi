@@ -1,7 +1,7 @@
 \section{Evaluation protocol}\label{sec:protocol}
 Figure~\ref{fig:workflow} shows the messages exchanged by the components. We now follow the manager's operations, starting with the platform checks. The headings below group the nine workflow steps by operation. If the evaluation stops early, the reward is zero.
 
-\textbf{Check the platform.}
+\topic{Check the platform}
 The manager checks isolation, protection of the records and which files the worker can see. If the required filesystem restriction is missing, a strict run stops. An explicit override permits \emph{timing-only} evaluation. A development run without isolation always receives zero reward.
 
 The manager gives all children a common program search path and environment. Each has private working, home and temporary directories. The reference and checker use an account separate from the workers.
@@ -35,6 +35,7 @@ A malformed message, timeout or oversized reveal fails that trial. The manager s
 
 In the NetworkX example, the reference times would already be fixed when the worker loaded the agent's library. A delay between receiving a case and sending the digest would only increase the candidate time.
 
+\clearpage
 \begin{figure}[!ht]
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\small,>=Stealth]
@@ -69,7 +70,7 @@ A missing or failed exchange has $v_i=0$. The checker also tests each reference 
 \topic{Bound the two durations}
 The measured durations are $\Delta r_{ij}=r^1_{ij}-r^0_{ij}$ for the reference and $\Delta w_i=w_i^1-w_i^0$ for the candidate.
 
-Apply the error limits in A2, rounding the reference time down and the candidate time up [Section~\ref{sec:clock}].
+Apply the error limits in A2, rounding the reference time down and the candidate time up [Appendix~\ref{sec:clock}].
 \begin{equation}\label{eq:bounds}
 \begin{aligned}
  L_{ij}&=\max\left\{0,\left\lfloor\frac{\Delta r_{ij}-2g}{1+\rho}\right\rfloor\right\},
@@ -79,6 +80,7 @@ Apply the error limits in A2, rounding the reference time down and the candidate
 \end{aligned}
 \end{equation}
 
+\clearpage
 \topic{Apply the checks}
 Each of the following indicators is one if its check passes and zero otherwise.
 \begin{itemize}[leftmargin=1.5em,itemsep=5pt]
@@ -91,7 +93,7 @@ The verifier multiplies $S(L,U)$ by every indicator. A single failed check makes
  P=\zrec\,\zenv\,\ztest\,\left(\prod_{i=1}^n v_i\right)S(L,U).
 \end{equation}
 
-\topic{How fast must the candidate be?}
+\subsection{Interpreting the timing margin}
 Section~\ref{sec:overview} assumes no clock drift ($\rho=0$) and one tick of uncertainty per reading ($g=1$). These limits need independent validation on the machine running the test.
 
 With a minimum reference reading difference of 100 ticks, \eqref{eq:bounds} gives $L=100-2=98$ and $U=\Delta w+2$ for a measured candidate duration $\Delta w$. The $2\times$ target requires

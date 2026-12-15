@@ -2,7 +2,7 @@
 We ask whether an agent can inflate the score, whether a timely answer could be a guess, and how much margin an honest solution needs. Each question depends on what the evaluator can trust.
 
 \subsection{Assumptions and threat model}
-\begingroup\small\label{sec:assumptions}
+\label{sec:assumptions}\begingroup\small
 
 The agent knows the protocol and may control all workers and external tests. Only its \emph{artifact} $a$ (the program and its files) enters the evaluation environment.
 
@@ -45,7 +45,7 @@ A tolerance window around a variable reference can violate A6 by changing which 
 
 \par\endgroup\clearpage
 \subsection{Can the submission inflate its speedup?}
-In the NetworkX incident, loading the candidate changed the reference. Here the manager finishes the baseline before loading the candidate. For a fixed time budget and the same random choices, the reference sees the same cases and starts in the same relevant machine state under A1, A3 and A5(a). The final reference pass can only reduce the time credited to the reference.
+In the NetworkX incident, loading the candidate changed the reference. Here the manager finishes the baseline before loading the candidate. For a fixed time budget and the same random choices, the reference sees the same cases and starts in the same relevant machine state under A1, A3 and A5(a). The manager repeats the reference after the trials. Taking the minimum over all passes can only preserve or lower the credited reference time.
 
 Clock error poses a separate problem. The manager takes the reference readings inside the reference run and the candidate readings around the entire exchange. After allowing for clock error, the first interval gives a lower bound $L_i$ and the second an upper bound $U_i$. This is why a $2\times$ measurement can certify only $1.88\times$ in our example. Appendix~\ref{sec:clock} gives the event ordering requirements K1--K5 and proves the timing bound.
 

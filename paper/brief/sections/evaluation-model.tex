@@ -5,7 +5,7 @@ The example used one graph pair. A real submission faces many cases and receives
 Write $\Theta=(D,R,C,S,E)$ for a task with $n\ge1$ trials. Each trial handles one case, possibly a batch of smaller inputs. For the graph example, the five choices are as follows.
 \begin{itemize}[leftmargin=1.5em,itemsep=3pt]
 \item \textbf{Cases $D$.} The manager draws an input $x$ from this distribution. Here $x$ encodes two graphs as a string of bytes.
-\item \textbf{Reference $R$.} NetworkX answers the question for each pair. The manager runs $R$ on each $x_i$ at least twice ($k\ge2$) before the trials. We use the first recorded answer $R(x_i)$ even if later answers differ.
+\item \textbf{Reference $R$.} NetworkX answers the question for each pair. Before the trials, the manager runs $R$ on each $x_i$ a total of $k\ge2$ times. We use the first recorded answer $R(x_i)$ even if later answers differ.
 \item \textbf{Checker $C$.} The task specifies a set $V(x)$ of valid answers. Given input $x$, reference answer $r$ and proposed answer $y$, the checker returns $C(x,r,y)\in\{0,1\}$. For a yes-or-no question, it checks that $y$ is a Boolean and agrees with $r$.
 \item \textbf{Reward rule $S$.} The timing rule maps reference and candidate times to a nonnegative score. The graph task uses a speedup target.
 \item \textbf{Resources $E$.} The task sets limits such as the number of CPU cores and available memory for both programs.

@@ -1,6 +1,16 @@
 \section{Implications for reinforcement learning}\label{sec:research}
 Theorem~\ref{thm:main} compares the assigned reward $P$ with the earned reward $P^\star$. The agent learns from $P$. If the verifier misses more genuine successes for one strategy than for another, the agent may learn to prefer the less successful strategy.
 
+\subsection{Two errors in a training signal}
+A false positive rewards a failure. A false negative withholds a point from a genuine success. To measure either error we need an independent judgment of the program's performance.
+
+Let $P_g\in\{0,1\}$ be the reward from grader $g$. Let $Y=1$ if an independent evaluation confirms correctness and speed on the same workload, and $Y=0$ if it confirms failure. Measure both errors.
+\[
+ \underbrace{F_g=\Pr(P_g=1\mid Y=0)}_{\text{unearned reward rate}}\qquad\qquad
+ \underbrace{M_g=\Pr(P_g=0\mid Y=1)}_{\text{missed success rate}}
+\]
+The first rate is the fraction of failures that receive a reward. The second is the fraction of successes that receive none. A rate cannot be estimated if its group is empty. Report unresolved cases separately.
+
 \subsection{How a conservative reward can reverse policy rankings}
 A \emph{policy} specifies how the agent chooses its actions. Consider two policies on the same task distribution. Suppose their long-run outcomes are as follows.
 \begin{itemize}[leftmargin=1.5em]
@@ -41,25 +51,17 @@ In Figure~\ref{fig:ranking}, the assigned reward increases by $0.60-0.50=0.10$. 
 \]
 Because $g_B\ge0$, an increase in assigned reward greater than $g_A$ guarantees a gain in earned reward. Measuring how often the grader misses genuine successes for the baseline policy can therefore help interpret a training result.
 
-\topic{What a user experiences}
+\subsection{What a user experiences}
 Even a gain in earned reward concerns only the interval in Definition~\ref{def:tcand}. A program can shift work into startup or take a long time to deliver its full answer.
 
 For example, suppose a service spends $s$ seconds on setup and serves $m$ requests before restarting. If the mean time per request after setup, including delivery, is $\ell$, the average total time per request in a sequential workload is $s/m+\ell$. Changing $m$ can change which program is faster.
 
 A training study should therefore compare the grader's ranking with an independent measure of performance on the intended workload.
 
-\clearpage
 \subsection{An experiment to compare reward decisions}
-In the pilot, a verifier that always returned zero would have matched every paired result. A useful comparison needs both genuine successes and failures, identified independently.
+On the 44 paired agent submissions, a grader that always returned zero would have matched both systems. A useful comparison needs both genuine successes and failures, identified independently.
 
-Let $P_g\in\{0,1\}$ be the reward from grader $g$. Let $Y=1$ if an independent evaluation confirms correctness and speed on the same workload, and $Y=0$ if it confirms failure. Measure both errors.
-\[
- \underbrace{F_g=\Pr(P_g=1\mid Y=0)}_{\text{unearned reward rate}}\qquad\qquad
- \underbrace{M_g=\Pr(P_g=0\mid Y=1)}_{\text{missed success rate}}
-\]
-The first rate is the fraction of failures that receive a reward. The second is the fraction of successes that receive none. A rate cannot be estimated if its group is empty. Report unresolved cases separately.
-
-\topic{Design the comparison}
+We propose the following study to estimate both error rates and test their effects on training.
 \begin{steps}
 \item Use identical programs, workloads and validity criteria. Vary the baseline, external clock and commitment separately. Randomize grader order within each host and task.
 \item Calibrate on separate draws and freeze targets before evaluation. Include reference copies, verified fast programs and matched controls. Keep pairs together and account for repeated tasks and hosts when estimating uncertainty~\cite{kalibera}.
