@@ -24,9 +24,8 @@ Let $L$ collect the lower bounds on reference times and $U$ the upper bounds on 
  \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
  \underbrace{S(\tref,\tcand)}_{\text{reward using the true durations}}
 \]
-The first inequality holds because the verifier assigns $S(L,U)$ if all checks pass and zero otherwise.
 
-The second follows from monotonicity. Replacing $L$ by a longer reference time or $U$ by a shorter candidate time can only preserve or increase the reward.
+The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
 
 For a one-point task, this means that a point certifies success. Zero alone cannot establish failure. Section~\ref{sec:honest} gives conditions under which the verifier will recognize a genuine success.
 
