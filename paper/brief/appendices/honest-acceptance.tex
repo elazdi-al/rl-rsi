@@ -46,7 +46,7 @@ H1--H3 and A6 give acceptance. By H4, the outer sample gap is at most $\tcandi+\
 \end{proof}
 
 \clearpage
-\subsection{Timing margins and the main result}\label{sec:main}
+\subsection{Timing margins and proof of the main result}\label{sec:main}
 The lower bound tells us how much margin is sufficient to guarantee a positive reward. The factor $\alpha$ below accounts for clock rate error. The allowances $e_r$ and $e_c$ cover reference and candidate overhead, clock granularity and rounding.
 
 \begin{corollary}[Sufficient timing margins]\label{cor:honest}
@@ -80,17 +80,7 @@ A nonpositive limit leaves no room for positive work under this test. The geomet
 \topic{What follows for a single evaluation}
 We can now combine the timing result with the limits on guessing. Only the last conclusion needs the extra conditions for honest acceptance.
 
-\begin{theorem}[One-evaluation guarantee]\label{thm:main}
-Fix the task, budget, artifact and monotone rule. Assume trusted execution, K1--K5, A1--A6 and the sampling model of Definition~\ref{def:blind} with $\chi<1$.
-\begin{enumerate}[label=(\roman*),leftmargin=2.25em,itemsep=4pt]
-\item In every execution $P\le P^\star$.
-\item At a common fixed budget $B$, admitted artifacts induce the same distribution of cases, reference outputs, relative timings and trial admission. Refused artifacts receive zero.
-\item Before disclosure the worker learns only what A1(a) permits. Except with probability at most $\eps$, a unique query input binds every accepted answer during $[d_i,h_i]$.
-\item The probability of receiving a positive reward with at least $m$ blind components is at most $\delta_0^m/(1-\chi)+\eps$.
-\item Under H1--H4, $S(\Lhon,\Uhon)\le P\le P^\star$.
-\end{enumerate}
-\end{theorem}
-\begin{proof}
+\begin{proof}[Proof of Theorem~\ref{thm:main}]
 If $P=0$, (i) follows from nonnegativity. Otherwise Proposition~\ref{prop:env} gives uniformity and Theorem~\ref{thm:sound} bounds the assigned reward. Part (ii) follows from Theorem~\ref{thm:factor}. For (iii), combine A1(a), Theorem~\ref{thm:refine} and Lemma~\ref{lem:commit}. Theorem~\ref{thm:binding} gives (iv). Theorem~\ref{thm:tight} and (i) give (v).
 \end{proof}
 

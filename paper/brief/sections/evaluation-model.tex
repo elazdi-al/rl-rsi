@@ -1,54 +1,18 @@
-\section{Evaluation model}\label{sec:model}
-Can the verifier pay more than the candidate earned? We compare the payout $P$ with the reward $P^\star$ the task would assign if the true times were known. The task $\Theta=(D,R,C,S,E)$ defines that comparison over $n\ge1$ trials. Each trial processes one case, which may contain several inputs.
+\section{What counts as a successful run?}\label{sec:model}
+The example used one graph pair. A real submission faces many cases and receives one reward. To decide whether that reward is deserved, we first specify the task and the work that each clock covers.
 
-\begin{itemize}[label=\textbullet,leftmargin=1.5em,itemsep=4pt]
-\item \textbf{Cases $D$.} The manager draws each input $x$, a string of bytes, from this distribution.
-\item \textbf{Reference $R$.} The manager runs $R$ on each case $k\ge2$ times before the trials. Write $R(x_i)$ for the first recorded answer, even if later answers differ.
-\item \textbf{Checker $C$.} The task defines the set $V(x)$ of valid answers. Given case $x$, reference answer $r$ and proposed answer $y$, the checker returns $C(x,r,y)\in\{0,1\}$. One means acceptance.
-\item \textbf{Reward rule $S$.} Reference times $t$ and candidate times $u$ determine a reward $S(t,u)\ge0$.
-\item \textbf{Resources $E$.} Both programs must run under these processor, memory and other resource limits.
+\subsection{Defining the task}
+Write $\Theta=(D,R,C,S,E)$ for a task with $n\ge1$ trials. Each trial handles one case, possibly a batch of smaller inputs. For the graph example, the five choices are as follows.
+\begin{itemize}[leftmargin=1.5em,itemsep=3pt]
+\item \textbf{Cases $D$.} The manager draws an input $x$ from this distribution. Here $x$ encodes two graphs as a string of bytes.
+\item \textbf{Reference $R$.} NetworkX answers the question for each pair. The manager runs $R$ on each $x_i$ at least twice ($k\ge2$) before the trials. We use the first recorded answer $R(x_i)$ even if later answers differ.
+\item \textbf{Checker $C$.} The task specifies a set $V(x)$ of valid answers. Given input $x$, reference answer $r$ and proposed answer $y$, the checker returns $C(x,r,y)\in\{0,1\}$. For a yes-or-no question, it checks that $y$ is a Boolean and agrees with $r$.
+\item \textbf{Reward rule $S$.} The timing rule maps reference and candidate times to a nonnegative score. The graph task uses a speedup target.
+\item \textbf{Resources $E$.} The task sets limits such as the number of CPU cores and available memory for both programs.
 \end{itemize}
 
-\topic{How clock uncertainty affects the reward}
-The rule $S$ scores the two lists of times in ticks, with $u_i=\infty$ for a failed trial. To score safely without knowing the exact times, we need a rule that never pays more for a faster reference or a slower candidate.
-
-\begin{definition}[Monotone reward rule]\label{def:rule}
-A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
-\[
- t\le t',\quad u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u').
-\]
-\end{definition}
-The verifier scores the least favorable times allowed by the measurements. It uses lower bounds $L$ for the reference and upper bounds $U$ for the candidate. With valid bounds, monotonicity gives
-\[
- \underbrace{P}_{\text{assigned reward}}\ \le\
- \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
- \underbrace{S(\tref,\tcand)}_{\text{reward using the true durations}}
-\]
-
-The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
-
-For a one-point task, a point certifies success. A reward of zero is inconclusive because the true times may satisfy the reward rule even when the conservative bounds do not.
-
-\topic{Deadlines and speedup targets}
-A deadline and a speedup target both have this monotonicity property [Lemma~\ref{lem:rules}]. Each pays one point if its condition holds and zero otherwise.
-
-For a \emph{deadline} $T>0$, every case must finish on time, so $\max_i u_i\le T$.
-
-For a \emph{speedup target}, assume first that every $t_i>0$ and each $u_i$ is finite. Let $G(t,u)$ denote the geometric mean of the per-case speedups. The one-tick floor keeps each denominator positive.
-\[
- G(t,u)=\left(\prod_{i=1}^n\frac{t_i}{\max\{1,u_i\}}\right)^{1/n}.
-\]
-The condition is $G(t,u)\ge\theta$. For a target $\theta=p/q$ with positive integers $p,q$, this is equivalent to the following exact test.
-\[
- q^n\prod_{i=1}^n t_i\ \ge\ p^n\prod_{i=1}^n\max\{1,u_i\}.
-\]
-If any reference time is zero or a candidate time is infinite, the speedup rule assigns zero.
-
-For example, speedups of $4\times$ and $1\times$ meet a $2\times$ target because $\sqrt{4\cdot1}=2$.
-
-\clearpage
 \subsection{Which intervals determine the reward?}\label{sec:intervals}
-Both rules need a definition of what counts as time spent on a case. For case $i$, we write $\trefi$ and $\tcandi$ for the true durations of the reference and candidate. Each has its own start and stop events.
+For the same graph pair, the two programs perform different timed operations. For case $i$, we write $\trefi$ and $\tcandi$ for the true durations of the reference and candidate. Each has its own start and stop events.
 
 \begin{definition}[Reference time]\label{def:tref}
 For run $j$ on case $i$, let $a_{ij}$ be the start of the first clock call and $b_{ij}$ the return of the second. The interval includes decoding, preparation, execution and encoding. The fastest of the $k$ pre-trial runs supplies the baseline.
@@ -61,25 +25,7 @@ To measure how quickly the candidate produces an answer, we separate the moment 
 
 Write $H$ for the hash function that produces a digest and $\cat$ for concatenation of byte strings. Including the fresh nonce $\nu_i$ ties the digest to this exchange.
 
-\begin{figure}[!ht]
-\centering
-\begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\small,>=Stealth]
-\foreach \x/\name/\role/\rolefill in {3.2/Task manager/trusted/trustedfill,11.8/Isolated worker/candidate/candidatefill}{
- \node[draw=\role,fill=\rolefill,rounded corners=3pt,minimum width=3.22cm,
-       minimum height=.69cm,font=\sffamily\bfseries\small] at (\x,0) {\name};
- \draw[\role,thick] (\x,-.35)--(\x,-4.86);}
-\draw[<-,thick] (3.2,-1.08)--node[above]{Ready to receive a case} (11.8,-1.08);
-\draw[trusted,line width=2.7pt] (3.2,-1.63)--(3.2,-3.83);
-\foreach \y/\name in {-1.63/{Start $w_i^0$},-3.83/{Stop $w_i^1$}}{
- \fill[trusted] (3.2,\y) circle (3pt);
- \node[left=4pt] at (3.2,\y) {\name};}
-\draw[->,thick] (3.2,-2.27)--node[above]{Case $x_i$ and nonce $\nu_i$} (11.8,-2.27);
-\node[right=4pt,align=left] at (11.8,-2.73) {Compute and\\encode $O_i$};
-\draw[<-,thick] (3.2,-3.36)--node[above]{Digest $c_i=H(\nu_i\cat O_i)$} (11.8,-3.36);
-\draw[<-,thick] (3.2,-4.66)--node[above]{Full answer $O_i$} (11.8,-4.66);
-\end{tikzpicture}
-\caption{The manager starts the clock before sending the case and stops it on receipt of the digest.}\label{fig:exchange}
-\end{figure}
+
 
 \begin{definition}[Candidate time]\label{def:tcand}
 Let $d_i$ be the start of the manager's call to send $(\nu_i,x_i)$ and $e_i$ the return from its call to receive $c_i$. The candidate time is
@@ -95,7 +41,25 @@ Let $d_i$ be the start of the manager's call to send $(\nu_i,x_i)$ and $e_i$ the
 
 Candidate time includes input transport, computation, hashing and commitment delivery. Startup before disclosure and delivery of the full answer after commitment fall outside this interval.
 
-\topic{Earned reward and resource limits}
+\clearpage
+\subsection{From several cases to one score}
+Let $t$ and $u$ be lists of $n$ reference and candidate durations in ticks. A failed trial has $u_i=\infty$. Consider the two rules from the opening example. Each awards one point when its condition holds and zero otherwise.
+
+A \emph{deadline} $T>0$ gives every case the same time limit. The slowest case determines success, so $\max_i u_i\le T$.
+
+For a \emph{speedup target}, assume first that every $t_i>0$ and each $u_i$ is finite. Let $G(t,u)$ denote the geometric mean of the per-case speedups. The one-tick floor keeps each denominator positive.
+\[
+ G(t,u)=\left(\prod_{i=1}^n\frac{t_i}{\max\{1,u_i\}}\right)^{1/n}.
+\]
+For a required factor $\theta>0$, the candidate earns the point when $G(t,u)\ge\theta$. To avoid rounding near the threshold, write the target as $\theta=p/q$ with positive integers $p,q$. Raising both sides to the $n$th power gives an exact integer test.
+\[
+ q^n\prod_{i=1}^n t_i\ \ge\ p^n\prod_{i=1}^n\max\{1,u_i\}.
+\]
+If any reference time is zero or a candidate time is infinite, the speedup rule assigns zero.
+
+For example, speedups of $4\times$ and $1\times$ meet a $2\times$ target because $\sqrt{4\cdot1}=2$.
+
+\subsection{What did the candidate earn?}
 The timing intervals determine the inputs to $S$. The resource limits $E$ determine whether that comparison can earn a reward. Even exact durations can mislead if the programs run under different limits.
 
 \begin{definition}[Earned reward]\label{def:earned}
@@ -107,48 +71,26 @@ A run is \emph{uniform} if it reaches the trials and $E$ holds during every pre-
  \end{cases}
 \]
 \end{definition}
-This gives the benchmark for the payout $P$. We want $P\le P^\star$ using only what the manager can observe.
 
-\clearpage
-\subsection{Assumptions}\label{sec:assumptions}
+\subsection{What can the verifier safely pay?}
+The verifier observes clock readings. To use conservative bounds in place of the true times, we require that a faster reference or a slower candidate can never raise the score. Both rules above have this property.
 
-The agent knows the protocol and may control all workers and external tests. Only its \emph{artifact} $a$ (the program and its files) enters the evaluation environment.
-
-To infer the earned reward from the recorded run, we rely on the manager, reference runner and checker to follow the protocol and preserve their records. The comparison also depends on six assumptions.
-
-\stage{A1}{Isolation and communication}
-\begin{enumerate}[label=(\alph*)]
-\item Before disclosure the worker can use $a$, previous cases and nonces, independent randomness and its permitted hash queries. It may know that trials began and the draw met the sampling rules. It learns nothing else about the current or future cases and nonces. After disclosure it can also use the current pair.
-\item The worker can affect trusted execution only through reply bytes, their timing and resource use within $E$. It cannot modify trusted code, storage, clocks or configuration.
-\item The manager receives the worker's bytes in order.
-\end{enumerate}
-
-\stage{A2}{Clock error}
-Each clock is nondecreasing and samples an integer between the call and its return. If two samples are $\Delta$ true ticks apart and their readings differ by $\widehat\Delta$, then
-\begin{equation}\label{eq:clock}
-   |\widehat\Delta-\Delta|\le\rho\Delta+2g .
-\end{equation}
-The plan gives a rational rate bound $0\le\rho<1$ and integer granularity $g\ge1$. The first allowance grows with elapsed time. The second allows $g$ ticks of uncertainty at each endpoint.
-
-\stage{A3}{Fresh draws}
-After fixing the artifact digest, the manager draws $n$ independent cases from $D$ per attempt. Attempts are independent of each other, the artifact, calibration and the hash function. Nonces are independent uniform 256-bit strings, independent of the cases and other randomness.
-
-\stage{A4}{Random oracle}
-Model $H$ as a random function on byte strings. Each new input receives an independent uniform 256-bit digest. A repeated query returns the same digest.
-
-Access is by query only. All parties together make at most $Q$ queries across both phases plus up to $n$ final checks. This is a modeling assumption for SHA-256.
-
-\stage{A5}{Host state}
-\begin{enumerate}[label=(\alph*)]
-\item The machine starts independently of the agent and prior evaluations. After a settling period, its state must be identical in every respect that affects the reference, for all admitted artifacts at the same fixed time budget.
-\item Configuration readings are truthful. An outside change during a measured interval cannot revert before the end and escape observation.
-\end{enumerate}
-
-\stage{A6}{Validity}
-For each $x$, every possible reference answer $r$ and every byte string $y$, the checker runs safely and satisfies
+\begin{definition}[Monotone reward rule]\label{def:rule}
+A rule $S:[0,\infty)^n\times[0,\infty]^n\to[0,\infty)$ is \emph{monotone} if
 \[
- r\in V(x),\qquad C(x,r,y)=1\quad\Longleftrightarrow\quad y\in V(x).
+ t\le t',\quad u'\le u \quad\Longrightarrow\quad S(t,u)\le S(t',u').
 \]
-A tolerance window around a variable reference can violate A6 by changing which answers pass.
+\end{definition}
+Compare lists case by case. On accepted trials, if the reference lower bounds $L$ and candidate upper bounds $U$ satisfy $L\le\tref$ and $\tcand\le U$, the payout obeys
+\[
+ \underbrace{P}_{\text{assigned reward}}\ \le\
+ \underbrace{S(L,U)}_{\text{reward using the bounds}}\ \le\
+ \underbrace{S(\tref,\tcand)}_{\text{reward using the true durations}}
+\]
 
+The verifier pays $S(L,U)$ when all checks pass and zero otherwise, so $P\le S(L,U)$.
+
+For a one-point task, a point certifies success. A reward of zero is inconclusive because the true times may satisfy the reward rule even when the conservative bounds do not.
+
+The timing inequality covers runs with valid measurements. To establish $P\le P^\star$ for every run, the verifier must also withhold payment when the resource limits fail.
 \clearpage

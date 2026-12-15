@@ -1,0 +1,81 @@
+\section{What can the verifier guarantee?}\label{sec:theory}
+We ask whether an agent can inflate the score, whether a timely answer could be a guess, and how much margin an honest solution needs. Each question depends on what the evaluator can trust.
+
+\subsection{Assumptions and threat model}
+\begingroup\small\label{sec:assumptions}
+
+The agent knows the protocol and may control all workers and external tests. Only its \emph{artifact} $a$ (the program and its files) enters the evaluation environment.
+
+To bound the reward using the recorded run, we rely on the manager, reference runner and checker to follow the protocol and preserve their records. The comparison also depends on six assumptions.
+
+\stage{A1}{Isolation and communication}
+\begin{enumerate}[label=(\alph*)]
+\item Before disclosure the worker can use $a$, previous cases and nonces, independent randomness and its permitted hash queries. It may know that trials began and the draw met the sampling rules. It learns nothing else about the current or future cases and nonces. After disclosure it can also use the current pair.
+\item The worker can affect trusted execution only through reply bytes, their timing and resource use within $E$. It cannot modify trusted code, storage, clocks or configuration.
+\item The manager receives the worker's bytes in order.
+\end{enumerate}
+
+\stage{A2}{Clock error}
+Each clock is nondecreasing and samples an integer between the call and its return. If two samples are $\Delta$ true ticks apart and their readings differ by $\widehat\Delta$, then
+\begin{equation}\label{eq:clock}
+   |\widehat\Delta-\Delta|\le\rho\Delta+2g .
+\end{equation}
+The plan gives a rational rate bound $0\le\rho<1$ and integer granularity $g\ge1$. The first allowance grows with elapsed time. The second allows $g$ ticks of uncertainty at each endpoint.
+
+\stage{A3}{Fresh draws}
+After fixing the artifact digest, the manager draws $n$ independent cases from $D$ per attempt. Attempts are independent of each other, the artifact, calibration and the hash function. Nonces are independent uniform 256-bit strings, independent of the cases and other randomness.
+
+\stage{A4}{Random oracle}
+Model $H$ as a random function on byte strings. Each new input receives an independent uniform 256-bit digest. A repeated query returns the same digest.
+
+Access is by query only. All parties together make at most $Q$ queries across both phases plus up to $n$ final checks. This is a modeling assumption for SHA-256.
+
+\stage{A5}{Host state}
+\begin{enumerate}[label=(\alph*)]
+\item The machine starts independently of the agent and prior evaluations. After a settling period, its state must be identical in every respect that affects the reference, for all admitted artifacts at the same fixed time budget.
+\item Configuration readings are truthful. An outside change during a measured interval cannot revert before the end and escape observation.
+\end{enumerate}
+
+\stage{A6}{Validity}
+For each $x$, every possible reference answer $r$ and every byte string $y$, the checker runs safely and satisfies
+\[
+ r\in V(x),\qquad C(x,r,y)=1\quad\Longleftrightarrow\quad y\in V(x).
+\]
+A tolerance window around a variable reference can violate A6 by changing which answers pass.
+
+\par\endgroup\clearpage
+\subsection{Can the submission inflate its speedup?}
+In the NetworkX incident, loading the candidate changed the reference. Here the manager finishes the baseline before loading the candidate. For a fixed time budget and the same random choices, the reference sees the same cases and starts in the same relevant machine state under A1, A3 and A5(a). The final reference pass can only reduce the time credited to the reference.
+
+Clock error poses a separate problem. The manager takes the reference readings inside the reference run and the candidate readings around the entire exchange. After allowing for clock error, the first interval gives a lower bound $L_i$ and the second an upper bound $U_i$. This is why a $2\times$ measurement can certify only $1.88\times$ in our example. Appendix~\ref{sec:clock} gives the event ordering requirements K1--K5 and proves the timing bound.
+
+\subsection{Could the worker simply guess?}
+A matching digest provides evidence that the worker fixed its answer before the clock stopped. Under the hash model, the chance that this binding argument fails is at most $\eps=(Q+2n)^2/2^{256}$. Even a perfectly binding digest can commit to a guess.
+
+For example, if every graph pair is isomorphic, a worker can always answer yes. A large number of possible graphs does little to help. The relevant quantity is how often the best fixed answer works. We call an answer component \emph{blind} if it stays the same as the current input varies, holding prior information fixed.
+
+For independent sub-cases, let $\delta_0$ be the largest success probability of a fixed sub-answer. Let $\chi$ be the chance that a draw violates the rules against repeated inputs. Appendix~\ref{sec:binding} explains how these quantities bound the chance of a positive reward with at least $m$ blind components. A shortcut that reads the input needs a separate analysis.
+
+\subsection{When does an honest program get the point?}
+A correct program near the threshold may lose its point to clock uncertainty or transport time. With a 100-tick reference and the error allowance in our example, a candidate reading of 47 ticks leaves enough margin. A reading of 50 does not.
+
+The general result assumes that the plan is valid, the exchanges and checks succeed, and the timing overhead is bounded. Under these conditions H1--H4, we can bound the score from below using conservative reference and candidate times $\Lhon$ and $\Uhon$. Appendix~\ref{sec:honest} derives these bounds.
+
+\subsection{Main result for one evaluation}
+
+
+
+\begingroup\small
+\begin{theorem}[One-evaluation guarantee]\label{thm:main}
+Fix the task, budget, artifact and monotone rule. Assume trusted execution, K1--K5, A1--A6 and the sampling model of Definition~\ref{def:blind} with $\chi<1$.
+\begin{enumerate}[label=(\roman*),leftmargin=2.25em,itemsep=4pt]
+\item In every execution $P\le P^\star$.
+\item At a common fixed budget $B$, admitted artifacts induce the same distribution of cases, reference outputs, relative timings and trial admission. Refused artifacts receive zero.
+\item Before disclosure the worker learns only what A1(a) permits. Except with probability at most $\eps$, a unique query input binds every accepted answer between disclosure and the end of the digest transmission.
+\item The probability of receiving a positive reward with at least $m$ blind components is at most $\delta_0^m/(1-\chi)+\eps$.
+\item Under H1--H4, $S(\Lhon,\Uhon)\le P\le P^\star$.
+\end{enumerate}
+\end{theorem}\endgroup
+
+See Appendix~\ref{sec:main} for the proof. The guessing bound concerns a joint event, so it cannot tell us what fraction of rewarded runs involved guesses.
+\clearpage

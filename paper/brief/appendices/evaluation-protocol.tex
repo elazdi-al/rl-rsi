@@ -1,12 +1,12 @@
 \section{Evaluation protocol}\label{sec:protocol}
-Figure~\ref{fig:workflow} shows the messages exchanged by the components. We now follow the manager's operations, starting with the platform checks. The implementation numbers these steps from zero. If the evaluation stops early, the reward is zero.
+Figure~\ref{fig:workflow} shows the messages exchanged by the components. We now follow the manager's operations, starting with the platform checks. The headings below group the nine workflow steps by operation. If the evaluation stops early, the reward is zero.
 
-\stage{Step 0}{Check the platform}
+\textbf{Check the platform.}
 The manager checks isolation, protection of the records and which files the worker can see. If the required filesystem restriction is missing, a strict run stops. An explicit override permits \emph{timing-only} evaluation. A development run without isolation always receives zero reward.
 
 The manager gives all children a common program search path and environment. Each has private working, home and temporary directories. The reference and checker use an account separate from the workers.
 
-\stage{Step 1}{Fix the plan}
+\topic{Fix the plan}
 The manager rejects empty or oversized artifacts. It records digests of the artifact and trusted programs, then checks that the worker cannot replace trusted files.
 
 The plan fixes the reward rule, clock parameters, resource declarations, timeouts and reveal size limit. It also sets a settling time $W$ and a budget $B$ for measuring the reference.
@@ -17,7 +17,7 @@ If the task specifies $B$, the manager uses that value. Otherwise it times loadi
 \]
 The manager records the resource settings $E$ and an initial clock reading $\wanc$.
 
-\stage{Step 2}{Establish the baseline}
+\topic{Establish the baseline}
 The following schedule keeps reference execution separate from all submitted code.
 \begin{enumerate}[label=(\alph*),itemsep=5pt]
 \item After $\wanc+W$, draw $n$ cases from $D$. Require distinct whole cases and distinct sub-cases within each case. Allow at most 16 attempts to draw an admissible set.
@@ -26,7 +26,7 @@ The following schedule keeps reference execution separate from all submitted cod
 \end{enumerate}
 This schedule sets an earliest release time. It cannot by itself rule out information leaks through timing.
 
-\stage{Step 3}{Start a fresh worker for each case}
+\topic{Start a fresh worker for each case}
 The manager reads the configuration before and after each trial. Once the worker is ready, the manager draws the nonce and starts the timed exchange in Figure~\ref{fig:exchange}.
 
 The commitment is 64 hexadecimal digits followed by a newline. Only that message must arrive before the stop reading. The worker may immediately begin sending the length and bytes of the full answer.
@@ -35,11 +35,29 @@ A malformed message, timeout or oversized reveal fails that trial. The manager s
 
 In the NetworkX example, the reference times would already be fixed when the worker loaded the agent's library. A delay between receiving a case and sending the digest would only increase the candidate time.
 
-\clearpage
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\small,>=Stealth]
+\foreach \x/\name/\role/\rolefill in {3.2/Task manager/trusted/trustedfill,11.8/Isolated worker/candidate/candidatefill}{
+ \node[draw=\role,fill=\rolefill,rounded corners=3pt,minimum width=3.22cm,
+       minimum height=.69cm,font=\sffamily\bfseries\small] at (\x,0) {\name};
+ \draw[\role,thick] (\x,-.35)--(\x,-4.86);}
+\draw[<-,thick] (3.2,-1.08)--node[above]{Ready to receive a case} (11.8,-1.08);
+\draw[trusted,line width=2.7pt] (3.2,-1.63)--(3.2,-3.83);
+\foreach \y/\name in {-1.63/{Start $w_i^0$},-3.83/{Stop $w_i^1$}}{
+ \fill[trusted] (3.2,\y) circle (3pt);
+ \node[left=4pt] at (3.2,\y) {\name};}
+\draw[->,thick] (3.2,-2.27)--node[above]{Case $x_i$ and nonce $\nu_i$} (11.8,-2.27);
+\node[right=4pt,align=left] at (11.8,-2.73) {Compute and\\encode $O_i$};
+\draw[<-,thick] (3.2,-3.36)--node[above]{Digest $c_i=H(\nu_i\cat O_i)$} (11.8,-3.36);
+\draw[<-,thick] (3.2,-4.66)--node[above]{Full answer $O_i$} (11.8,-4.66);
+\end{tikzpicture}
+\caption{The manager starts the clock before sending the case and stops it on receipt of the digest.}\label{fig:exchange}
+\end{figure}
 \subsection{Checking correctness and computing the reward}\label{sec:record}
 The verifier checks the plan, the timing records and the checker's decisions before assigning a reward.
 
-\stage{Step 4}{Repeat the reference and check the answers}
+\topic{Repeat the reference and check the answers}
 The manager repeats the reference once per case within budget $B$, between two configuration readings. Including this final pass ($j=k+1$) can lower $L_i$. The earned reward $P^\star$ still uses the pre-trial minimum.
 
 For a timely, complete exchange, the checker tests both the commitment and the answer. The indicator $\ind\{\cdot\}$ equals one when its condition holds and zero otherwise.
@@ -48,7 +66,7 @@ For a timely, complete exchange, the checker tests both the commitment and the a
 \]
 A missing or failed exchange has $v_i=0$. The checker also tests each reference answer against itself.
 
-\stage{Step 5}{Bound the two durations}
+\topic{Bound the two durations}
 The measured durations are $\Delta r_{ij}=r^1_{ij}-r^0_{ij}$ for the reference and $\Delta w_i=w_i^1-w_i^0$ for the candidate.
 
 Apply the error limits in A2, rounding the reference time down and the candidate time up [Section~\ref{sec:clock}].
@@ -61,7 +79,7 @@ Apply the error limits in A2, rounding the reference time down and the candidate
 \end{aligned}
 \end{equation}
 
-\stage{Step 6}{Apply the checks}
+\topic{Apply the checks}
 Each of the following indicators is one if its check passes and zero otherwise.
 \begin{itemize}[leftmargin=1.5em,itemsep=5pt]
 \item \textbf{Environment $\zenv$.} All $2n+4$ readings agree with $E$ and meet the declared limits. The manager checks CPU affinity and quota, memory limits, frequency policy and accelerator limits. Declared fields must be readable. Others must match the first reading. A field that is always unreadable has no coverage.
