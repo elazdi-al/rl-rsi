@@ -1,22 +1,20 @@
 \section{What counts as a successful run?}\label{sec:model}
 A submission earns one reward across several test cases. To determine what it earns, we specify the task, define the time measured for each program and apply a rule to score the submission across cases. We then compare the reward these rules would give using the true times with what the verifier can safely award from its measurements.
 
-\subsection{Defining the task}
-A task asks a coding agent to make an existing function faster while preserving its behavior. The agent submits a candidate. The grader runs it on several test cases and assigns one reward for the whole submission.
-
-Consider a task that asks whether two graphs are isomorphic. We describe it by $\Theta=(D,R,C,S,E)$.
+\subsection{What does the task specify?}
+The assignment in step~1 of Figure~\ref{fig:workflow} describes what the model must produce. To evaluate that submission, the task author specifies $\Theta=(D,R,C,S,E)$.
 \begin{itemize}[leftmargin=1.5em,itemsep=3pt]
-\item \textbf{Test cases $D$.} The grader draws graph pairs from this distribution. Each pair gives the candidate one question to answer.
-\item \textbf{Reference $R$.} NetworkX provides a reference answer and a baseline time for each pair.
-\item \textbf{Checker $C$.} The checker decides whether the candidate's answer is valid. For this yes-or-no task, it checks that the answer agrees with NetworkX.
-\item \textbf{Reward rule $S$.} The rule compares reference and candidate times across all cases. A valid submission earns one point if its overall speedup reaches the target.
-\item \textbf{Resource limits $E$.} The reference and candidate must run under the same specified limits, such as CPU and memory caps.
+\item \textbf{Case distribution $D$.} The manager draws hidden inputs from this distribution. A case can contain one input or a batch of smaller inputs.
+\item \textbf{Reference $R$.} This trusted program supplies an answer and a baseline time for each case.
+\item \textbf{Checker $C$.} Given a case $x$, a reference answer $r$ and a candidate answer $y$, the checker returns $C(x,r,y)=1$ for acceptance. Write $V(x)$ for the set of valid answers.
+\item \textbf{Reward rule $S$.} The rule combines the times across cases into one score. In our tasks a valid submission earns one point if its overall speedup reaches the target $\theta$.
+\item \textbf{Resource limits $E$.} Both programs must run under the same specified limits, such as CPU and memory caps.
 \end{itemize}
 
-Each \emph{trial} is one timed execution of the candidate on one case. A case can also contain a batch of smaller inputs. To compute the reward, we first need to specify what counts toward the reference and candidate times.
+For example, a yes-or-no graph question has a single correct answer. A task that asks for a mapping between two graphs may have several. In that case the checker must accept every valid mapping, even if the reference found a different one.
 
 \subsection{Which intervals determine the reward?}\label{sec:intervals}
-Each of the $n\ge1$ cases $x_i$ is encoded as bytes and has a reference time and a candidate time.
+Each of the $n\ge1$ cases $x_i$ is encoded as bytes. A \emph{trial} is one timed execution of the candidate on one case.
 
 \textbf{Timing the reference.} Before the candidate trials, the manager has the trusted reference runner execute $R$ on each case $k\ge2$ times. The checker uses the first recorded answer $R(x_i)$. The fastest run supplies the baseline, so a temporary slowdown is less likely to inflate the speedup.
 
@@ -28,8 +26,6 @@ On run $j$ of case $i$, the trusted reference runner reads the clock before deco
 \end{definition}
 
 \textbf{Timing the candidate.} The manager sends case $x_i$ and a fresh nonce $\nu_i$ to the isolated worker. The worker runs the candidate, encodes its answer $O_i$ and sends a short digest $c_i=H(\nu_i\cat O_i)$, where $H$ is the hash function and $\cat$ joins byte strings. The manager stops timing when it receives the digest. The worker sends the full answer afterward, so the full transfer stays outside the timed interval.
-
-The checker recomputes the digest. It also checks validity: for case $x$, reference answer $r$ and candidate answer $y$, $C(x,r,y)=1$ means acceptance. Let $V(x)$ be the set of valid answers to $x$.
 
 \begin{definition}[Candidate time]\label{def:tcand}
 Let $d_i$ be the start of the manager's send call and $e_i$ the end of its digest receive call. The worker is already running at $d_i$. An invalid or incomplete exchange counts as infinitely slow.

@@ -1,0 +1,46 @@
+\subsection{Which rewards changed across five tasks?}\label{sec:paired}
+The pilot could not distinguish our verifier from a grader that always gives zero. We therefore tested both graders on programs designed to expose manipulation and on correct programs running at different speeds.
+
+We used graph isomorphism, minimum-cost maximum flow, Kalman filtering, shortest paths and principal component analysis (PCA). The target was $2\times$ except for PCA, where it was $1.1\times$. We fixed 33 task--program pairs and graded each twice, randomizing the order of the runs and of the graders within each run.
+
+\textbf{Manipulations.} The original grader rewarded 20 of 22 runs with a deliberate manipulation. It rewarded all ten runs that altered the timer, eight of ten that reused answers from disk and both runs that returned an invalid flow. The verifier rewarded none of the 22. Neither grader rewarded a reference copy in ten runs.
+
+\textbf{Which programs met the target?} A separate test checked full answers and timed preparation, computation and encoding on 15 fresh inputs per program. We classified each program once and applied its label to both repeats. Six of the 66 runs remained unresolved because the speedup interval crossed the target.
+
+\begin{table}[!ht]
+\tabstyle\centering
+\caption{Decisions relative to the separate test. Changes and simultaneous 95\% bootstrap intervals are in percentage points (Appendix~\ref{sec:analysis}).}\label{tab:paired}
+\begin{tabularx}{\linewidth}{@{}Yccc@{}}
+\toprule
+\textbf{Outcome} & \textbf{Original} & \textbf{Verifier} & \textbf{Change with verifier}\\
+\midrule
+Rewarded a failure & $22/42$ (52.4\%) & $1/42$ (2.4\%) & $-50.0$ \quad $[-76.2,-23.8]$\\
+Missed a success & $0/18$ (0\%) & $3/18$ (16.7\%) & $+16.7$ \quad $[0.0,44.4]$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The verifier missed one graph isomorphism run and two Kalman filtering runs, all calibrated for speedups just above the target. Their measured speedups were already below $2\times$ before applying the clock allowance in Section~\ref{sec:margin}. Removing that allowance alone would have recovered none of these points.
+
+The two graders used different graph generators for shortest paths. Excluding that task leaves 18 of 34 failures rewarded by the original grader and one by the verifier. The success counts stay the same. These rates describe the selected programs. They cannot tell us how often a model will exploit a grader.
+
+\subsection{Which safeguards changed the reward?}\label{sec:ablation}
+We varied the baseline and clock independently on the flow task. With a shared baseline, the grader loads the submission before timing the reference. With an internal clock, it reads the timer inside the candidate process.
+
+\begin{table}[!ht]
+\tabstyle\centering
+\caption{Reward for each program at a $2\times$ target in the baseline and clock ablation.}\label{tab:ablation}
+\begin{tabularx}{\linewidth}{@{}lYccc@{}}
+\toprule
+\textbf{Baseline} & \textbf{Clock} & \textbf{Delayed reference} & \textbf{Altered timer} & \textbf{Fast solver}\\
+\midrule
+Shared & Internal & 1 & 1 & 1\\
+Shared & External & 1 & 0 & 1\\
+Clean & Internal & 0 & 1 & 1\\
+Clean & External & 0 & 0 & 1\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Only the clean baseline with external timing denied both manipulations a point. In a separate ablation (Appendix~\ref{sec:sequence}), requiring a digest removed the reward for deferred work. Running each input once removed the reward for disk reuse. Checking edge capacities then rejected the invalid flow. The full verifier rewarded the fast solver and none of these five manipulations.
+\clearpage

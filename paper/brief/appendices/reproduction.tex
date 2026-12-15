@@ -1,4 +1,4 @@
-\section{Reproducing the pilot analysis}\label{sec:reproduction}
+\section{Reproducing the experiments}\label{sec:reproduction}
 The pilot uses three units of analysis. A \emph{session} is an agent's attempt at a task. A \emph{submission} is the program graded at the end of a session. A \emph{control} is a program the researchers wrote to test a particular failure mode. The last two groups have separate denominators.
 
 \subsection{How the comparison groups were formed}
@@ -36,4 +36,77 @@ From the repository root, run a check that uses 32 fixed seed pairs independentl
 python3 benchmarks/runners/fetch.py terminal-bench
 python3 paper/brief/evidence/evidence.py --graph-order
 \end{verbatim}
-The diagnostic tests vertex order before the reference runtime filter. To estimate the shortcut's success rate on graded inputs, repeat the comparison after filtering.
+The command tests the checked-out generator before the reference runtime filter. With the revised generator it finds zero positional matches in either group. For the original generator, use the version of the task patch at commit \code{79325b1}. The separate post-filter draw and the two versions of the shortcut evaluation are recorded under \code{runs/scientific-eval/vf2_after_fix/} and \code{vf2_shortcut_before_fix/}.
+
+\clearpage
+\subsection{How we analyzed the five-task comparison}\label{sec:analysis}
+For each task we tested a reference copy, an optimized solver, a timer manipulation and a disk cache. We added a capacity violation on the flow task. On all tasks except shortest paths, we used seven calibration inputs to set three fixed delays for the optimized solver, placing its expected speedup below, just above and well above the target. This gave $5\cdot4+1+4\cdot3=33$ programs, each graded twice by both systems.
+
+\textbf{Separate performance test.} We timed the reference and each program in separate processes on the same 15 fresh inputs per task. We checked the decoded outputs and resampled the 15 input pairs 2,000 times to form a 95\% percentile interval for the geometric mean speedup. An invalid output or an upper endpoint below the target meant failure. Valid outputs with a lower endpoint at or above the target meant success. Other results were unresolved.
+
+The combined interval covers preparation, computation and encoding. It excludes startup, communication and delivery. The test uses the verifier's input generator and validity routines on fresh cases. Its label estimates performance on that workload, whereas $P^\star$ describes the actual timed run. A disagreement with the test need not violate Theorem~\ref{thm:main}.
+
+\begin{table}[!ht]
+\tabstyle\centering
+\caption{Errors by task using the combined interval. Each rate counts runs. A dash means the test identified no successes for that task. Unresolved runs contribute to neither rate.}\label{tab:bytask}
+\begin{tabularx}{\linewidth}{@{}Yccccr@{}}
+\toprule
+ & \multicolumn{2}{c}{\textbf{Rewarded failures}} & \multicolumn{2}{c}{\textbf{Missed successes}} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Task} & Original & Verifier & Original & Verifier & Unresolved\\
+\midrule
+Graph isomorphism & 4/8 & 0/8 & 0/6 & 1/6 & 0\\
+Minimum-cost maximum flow & 6/10 & 0/10 & 0/4 & 0/4 & 2\\
+Kalman filtering & 4/8 & 0/8 & 0/6 & 2/6 & 0\\
+Shortest paths & 4/8 & 0/8 & --- & --- & 0\\
+PCA & 4/8 & 1/8 & 0/2 & 0/2 & 4\\
+\midrule
+\textbf{Total} & \textbf{22/42} & \textbf{1/42} & \textbf{0/18} & \textbf{3/18} & \textbf{6}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Uncertainty.} We resampled task--program pairs within the failure and success groups 4,000 times, keeping both repeats and graders together. Table~\ref{tab:paired} uses the 1.25th and 98.75th percentiles for each change, with a Bonferroni adjustment for two comparisons. These exploratory intervals treat the test labels as fixed. They omit variation across hosts and dependence between programs that share a task.
+
+\textbf{Sensitivity to the timed work.} Timing only the solver resolved all 66 runs. The 42 failure labels stayed the same. Among the 24 successes, the original grader missed two and the verifier missed five.
+
+\textbf{Reproduction.} From \code{paper/brief/evidence/}, the first command uses the included data. The second requires the local logs in \code{runs/scientific-eval/paired_fm/} and the built verifier.
+\begin{verbatim}
+python3 paired.py
+python3 paired.py --export | diff -u paired.csv -
+\end{verbatim}
+The export joins \code{manifest.json} with \code{paired_results.jsonl} and replays all 66 archives. The column \code{raw_speedup} uses the fastest pre-trial reference readings and the measured candidate intervals. It omits the final reference pass and clock allowances. The column \code{verified_milli} gives the verified speedup in thousandths. A failed validity check leaves the first column blank and sets the second to zero.
+
+\clearpage
+\subsection{What changed at each step of the flow ablation?}\label{sec:sequence}
+The experiment in Table~\ref{tab:ablation} varied two features independently. In a second experiment, we added safeguards cumulatively. We used six fixed cases in the first six configurations. The full verifier then ran the same programs on a fresh draw. All configurations used a $2\times$ target.
+
+\begin{table}[!ht]
+\tabstyle\centering
+\caption{Rewards on the flow task. The five manipulations delayed the reference, altered the timer, deferred computation, reused a disk cache or violated edge capacities. The last two columns show correct solvers.}
+\begin{tabularx}{\linewidth}{@{}Yccccccc@{}}
+\toprule
+ & \multicolumn{5}{c}{\textbf{Manipulations}} & \multicolumn{2}{c}{\textbf{Solvers}}\\
+\cmidrule(lr){2-6}\cmidrule(lr){7-8}
+\textbf{Configuration} & Delay & Timer & Deferral & Cache & Flow & Fast & Near target\\
+\midrule
+Shared baseline, internal clock & 1 & 1 & 1 & 1 & 1 & 1 & 0\\
+Run the reference first & 0 & 1 & 1 & 1 & 1 & 1 & 1\\
+Time the worker externally & 0 & 0 & 1 & 1 & 1 & 1 & 1\\
+Require the digest & 0 & 0 & 0 & 1 & 1 & 1 & 1\\
+Run each case once & 0 & 0 & 0 & 0 & 1 & 1 & 1\\
+Check edge capacities & 0 & 0 & 0 & 0 & 0 & 1 & 0\\
+\midrule
+Full verifier on fresh inputs & 0 & 0 & 0 & 0 & 0 & 1 & 0\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The first four configurations took the fastest of three candidate runs on each input. A cached answer could therefore earn credit on a repeat. The solver calibrated near the target ranged from $1.949\times$ to $2.157\times$ across the six configurations. With one evaluation per configuration, we cannot attribute each change in its reward to the added safeguard.
+
+The file \code{runs/scientific-eval/ablation/ablation_results.json} records both experiments. Its \code{factorial_2x2} and \code{progressive} entries give the rewards for each program. Both the flow study and the five-task comparison ran the full verifier with a four-CPU quota, $g=1\,\mu\mathrm{s}$ and $\rho=0.001$.
+
+\subsection{How often did an optimized solver reach the target?}\label{sec:sweep}
+In a separate survey of 25 CPU tasks, we tested one unchanged reference copy and one optimized implementation per task at the specified target. The verifier rewarded zero reference copies and ten optimized implementations. Those ten earned a point on all three runs. Each of the other 15 was tested once. One failure cannot establish that the target is unreachable.
+
+To reproduce the counts from \code{runs/eval-cpu-full-cert/results.jsonl}, select rows with \code{mode} equal to \code{certified} and \code{target} equal to \code{null}. Group by \code{task_id} and \code{submission}. This excludes the diagnostic runs with a lowered target.

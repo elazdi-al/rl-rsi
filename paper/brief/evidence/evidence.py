@@ -58,8 +58,8 @@ def graph_order():
         print(f"{matching=}: {original=}, {shuffled=}")
 
 
-def replay(tag, grade, seen):
-    folder = RUN / "grading/archives" / tag
+def replay(tag, grade, seen, archive_root=RUN / "grading/archives"):
+    folder = archive_root / tag
     plan, archive = folder / "evaluation-plan.json", folder / "run-archive.json"
     raw = archive.read_bytes()
     p, a = json.loads(plan.read_bytes()), json.loads(raw)

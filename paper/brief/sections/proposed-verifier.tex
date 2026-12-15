@@ -1,6 +1,6 @@
 \section{Our proposed verifier}\label{sec:overview}
 \subsection{Who controls the measurement?}
-The \textbf{agent} submits its code to a trusted \textbf{task manager}. The manager times the clean \textbf{reference} before loading that code, so the NetworkX delay cannot change the recorded baseline. It then times an \textbf{isolated worker} from outside. A \textbf{checker} validates each answer. An \textbf{offline verifier} uses the saved timings and verdicts to compute one reward, which it can reproduce later.
+A trusted \textbf{task manager} measures the reference before loading any submitted code. This prevents a submission from inflating the baseline by delaying the reference. The candidate runs in an \textbf{isolated worker}. The manager reads the clock outside that worker, so the candidate cannot set its own time. A \textbf{checker} validates the answers. An \textbf{offline verifier} computes the reward from the recorded measurements and verdicts.
 
 \subsection{Following one submission}
 A large answer can take time to transfer. To stop the clock once the worker commits to its answer, the manager first asks for a short fingerprint, the \emph{digest}. A fresh random value, the \emph{nonce}, ties that fingerprint to this trial. The checker can later recompute it from the nonce and the full answer.
@@ -27,17 +27,18 @@ A large answer can take time to transfer. To stop the clock once the worker comm
 \captionof{figure}{Blue marks trusted components. Amber marks the agent and its worker.}\label{fig:workflow}
 \end{minipage}
 
-\subsection{Why a measured twofold speedup can fall short}
-Consider one valid answer and a $2\times$ target. A tick is one unit of the clock. The clock shows 100 ticks for the fastest reference run and 50 for the candidate. The measured speedup is $100/50=2$.
+\subsection{How clock error can change the reward}\label{sec:margin}
+Even when every answer is correct and nobody interferes with the clock, a small measurement error can flip a binary reward. At step 9 the verifier must decide whether the readings rule out a speedup below the target.
 
-Assume no clock drift and at most one tick of error per reading. Subtracting the start reading from the stop reading can double that error if the two readings err in opposite directions.
+Suppose the target is $2\times$ on one case. The fastest reference run measures 100 clock ticks and the candidate measures 50. The ratio $100/50=2$ would earn a point if the readings were exact.
+
+Assume no clock drift and at most one tick of error per reading. The start and stop readings can err in opposite directions, so each duration can be off by two ticks.
 \[
  \underbrace{L=100-2=98}_{\text{reference took at least 98 ticks}}
  \qquad\qquad
  \underbrace{U=50+2=52}_{\text{candidate took at most 52 ticks}}
 \]
-Dividing the reference's lower bound by the candidate's upper bound gives the smallest speedup these bounds allow, $L/U=98/52\approx1.88$. The true speedup could be $2\times$, but the readings cannot rule out a smaller gain. The verifier assigns zero.
+The smallest speedup these bounds allow is $L/U=98/52\approx1.88$. The verifier gives zero because the true speedup could fall short. A genuine $2\times$ speedup could therefore go unrewarded.
 
-If the clock instead shows 47 ticks for the candidate, its true time is at most 49. Now even the least favorable ratio is $98/49=2$. If all checks pass, the verifier awards the point.
-
+At 47 ticks, even the least favorable ratio is $98/(47+2)=2$. If all checks pass, the verifier awards the point.
 \clearpage

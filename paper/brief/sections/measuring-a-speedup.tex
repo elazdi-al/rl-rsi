@@ -1,6 +1,6 @@
-\section{The problem}
-Reinforcement learning uses \emph{rewards} as feedback to learn how to choose \emph{actions}. Our tasks aim to teach a coding agent to speed up existing functions. Its action is to produce and submit a revised implementation (the \emph{candidate}), and its reward depends on whether the candidate still gives the right answers and how fast it runs.
+\section{The problem}\label{sec:problem}
+In RL post-training, the model learns from the rewards assigned to its actions. We call the model acting on a task the \emph{agent}. Here its action is to submit a revised implementation of a function, the \emph{candidate}.
 
-The task author translates this intent into automated checks. An agent may pass those checks without making the function faster. We call attempts to exploit this gap \emph{reward hacking}.
+The grader checks the candidate's answers and compares its running time with that of a trusted program, the \emph{reference}. A correct candidate earns one point if it reaches the \emph{speedup target}. On a single case, a reference time of 100\,ms and a candidate time of 60\,ms give a speedup of $100/60\approx1.67\times$.
 
-In our tasks, a correct submission earns a point if it reaches a specified \emph{speedup target}. On one case, the grader divides the time taken by a trusted program, the \emph{reference}, by the candidate's time. A reference that takes 100\,ms and a candidate that takes 60\,ms give a speedup of $100/60\approx1.67\times$.
+If the candidate delays the reference by 20\,ms, the ratio rises to $120/60=2\times$. At a $2\times$ target that delay changes the reward from zero to one. We call attempts to exploit a gap between the grader's checks and the task's objective \emph{reward hacking}.

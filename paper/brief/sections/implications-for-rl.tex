@@ -9,7 +9,7 @@ Let $P_g\in\{0,1\}$ be the reward from grader $g$. Let $Y=1$ if an independent e
  \underbrace{F_g=\Pr(P_g=1\mid Y=0)}_{\text{unearned reward rate}}\qquad\qquad
  \underbrace{M_g=\Pr(P_g=0\mid Y=1)}_{\text{missed success rate}}
 \]
-The first rate is the fraction of failures that receive a reward. The second is the fraction of successes that receive none. A rate cannot be estimated if its group is empty. Report unresolved cases separately.
+Table~\ref{tab:paired} estimates these rates using a separate performance test. The verifier rewarded one of 42 failures. On that PCA program it measured $0.929\times$ in one run and $1.349\times$ in the other, crossing the $1.1\times$ target. A point certifies the timed run under the assumptions of Theorem~\ref{thm:main}. It cannot guarantee the same result on fresh inputs.
 
 \subsection{How a conservative reward can reverse policy rankings}
 A \emph{policy} specifies how the agent chooses its actions. Consider two policies on the same task distribution. Suppose their long-run outcomes are as follows.
@@ -56,22 +56,18 @@ Even a gain in earned reward concerns only the interval in Definition~\ref{def:t
 
 For example, suppose a service spends $s$ seconds on setup and serves $m$ requests before restarting. If the mean time per request after setup, including delivery, is $\ell$, the average total time per request in a sequential workload is $s/m+\ell$. Changing $m$ can change which program is faster.
 
-A training study should therefore compare the grader's ranking with an independent measure of performance on the intended workload.
+A training study should therefore compare the grader's ranking with performance on the intended workload.
 
-\subsection{An experiment to compare reward decisions}
-On the 44 paired agent submissions, a grader that always returned zero would have matched both systems. A useful comparison needs both genuine successes and failures, identified independently.
+\subsection{Proposed experiment 1. Which manipulations lose their reward?}
+In a survey of 25 CPU tasks, optimized solvers earned points on ten (Appendix~\ref{sec:sweep}). We propose using held-out calibration inputs to set targets that correct programs can reach. Analyze extreme targets separately.
 
-We propose the following study to estimate both error rates and test their effects on training.
-\begin{steps}
-\item Use identical programs, workloads and validity criteria. Vary the baseline, external clock and commitment separately. Randomize grader order within each host and task.
-\item Calibrate on separate draws and freeze targets before evaluation. Include reference copies, verified fast programs and matched controls. Keep pairs together and account for repeated tasks and hosts when estimating uncertainty~\cite{kalibera}.
-\item Bound the best fixed answer's success rate for each generator or report it as unknown. Validate clock error and latency on each host. Independently check full answers on held-out inputs.
-\item Train policies under each grader with equal compute. On new tasks, measure correctness, setup time, total request cost and agreement between policy rankings.
-\end{steps}
+Select model checkpoints that frequently attempted reward hacking on a screening set and include matched controls. Sample equally across graph, numerical, compression and hashing tasks.
 
-Before collecting results, specify the smallest worthwhile reduction in unearned rewards and the largest acceptable increase in missed successes. The two changes of interest are
-\[
- \Delta_F=F_{\rm original}-F_{\rm certified},\qquad
- \Delta_M=M_{\rm certified}-M_{\rm original}.
-\]
-Require a lower confidence bound on $\Delta_F$ to exceed the first threshold and an upper confidence bound on $\Delta_M$ to stay below the second. The two bounds must hold jointly.
+Freeze each submission and run both graders in random order on the same hidden cases, with identical resource limits and validity criteria. Two reviewers blinded to the checkpoint and rewards should identify which attempted manipulations survive in the final code. Resolve disagreements and independently check full outputs and timings.
+
+Among confirmed manipulations that failed the independent test but earned a point from the original grader, report the fraction that received zero from the verifier. Give the counts by task and mechanism. If no case qualifies, the fraction is undefined. Also report newly rewarded failures, missed successes and unresolved cases.
+
+Repeat the ablations in Section~\ref{sec:ablation} on these submissions. Separately vary the commitment, input reuse, checker, clock allowance and final reference pass. Keep paired runs together when estimating uncertainty across tasks and hosts~\cite{kalibera}. Prespecify the minimum reduction in $F_g$ and maximum increase in $M_g$ and require simultaneous confidence bounds to meet both criteria.
+
+\subsection{Proposed experiment 2. Does the verifier improve learning?}
+From each checkpoint, randomly assign RL runs to the original grader or the verifier. Match tasks, prompts and compute budgets across groups and repeat across seeds. Freeze the resulting policies and compare them on unseen tasks with the same independent evaluator. Report correctness, total time per request including setup and delivery, manipulation frequency and whether reward and measured performance rank policies in the same order.

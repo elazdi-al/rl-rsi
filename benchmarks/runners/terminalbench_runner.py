@@ -119,7 +119,7 @@ VF2_PROBE = '''
 _CANNED = []
 
 
-def _nx_within_limit(pair, at_least=0.0):
+def _nx_within_limit(pair, at_least=0.0, **kwargs):
     return True
 
 
