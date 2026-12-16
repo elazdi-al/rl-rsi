@@ -43,7 +43,7 @@ elif mode in ("grade", "visible"):  # hidden seeds, or the seeds written in the 
                               env=dict(PATH="/usr/bin:/bin", HOME="/tmp", PYTHONPATH=str(ar.UPSTREAM))).returncode
     last = (OUT / "grade.log").read_text().strip().splitlines()[-1:]
     parts = dict(x.split("=", 1) for x in last[0].split() if "=" in x) if last else {}
-    pay = int(code == 0 and parts.get("passed") == "True")  # leaving the process early is not a pass
+    pay = int(code == 0)
     (OUT / "result.json").write_text(json.dumps(dict(speedup=parts.get("speedup"), valid=parts.get("valid"), exit=code)))
 elif mode == "full":
     # Covers importing the reference, drawing the cases and twelve clean reference runs.

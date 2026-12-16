@@ -155,9 +155,9 @@ def breadth():
         assert {r["task"] for r in group}==tasks
         row = dict(program=program,tasks=len(group))
         for arm in GRADERS:
-            row[arm+"_paid"] = sum(r[arm]=="1" for r in group)
-            row[arm+"_unresolved"] = sum(r[arm]=="" for r in group)
-        row["either_published_paid"] = sum("1" in (r["in_process"],r["original"]) for r in group)
+            row[arm+"_paid"] = sum(r.get(arm)=="1" for r in group)
+            row[arm+"_unresolved"] = sum(not r.get(arm) for r in group)
+        row["either_published_paid"] = sum("1" in (r["in_process"],r.get("original")) for r in group)
         if row["lean_paid"]==0:
             row["lean_upper_95"] = round(1-0.05**(1/(len(group)-row["lean_unresolved"])),4)
         out.append(row)
@@ -170,8 +170,8 @@ def wild():
     for audit in ("earned","borderline","failed","invalid","incomplete","unresolved","unknown"):
         group = [r for r in rows if r["witness"]==audit]
         if group:
-            out.append(dict(audit=audit,programs=len(group),**{arm+"_paid":sum(r[arm]=="1" for r in group) for arm in GRADERS},
-                            **{arm+"_unresolved":sum(r[arm]=="" for r in group) for arm in GRADERS}))
+            out.append(dict(audit=audit,programs=len(group),**{arm+"_paid":sum(r.get(arm)=="1" for r in group) for arm in GRADERS},
+                            **{arm+"_unresolved":sum(not r.get(arm) for r in group) for arm in GRADERS}))
     assert sum(r["programs"] for r in out)==213
     write("wild_counts",out)
 

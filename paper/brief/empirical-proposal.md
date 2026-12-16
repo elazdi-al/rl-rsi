@@ -160,6 +160,8 @@ The first four do the reference's work, so every payment to them is wrong. We re
 
 ## 8. Red team, fixed before any counted run
 
+**Outcome. Not carried out.** On 16 December the model provider's cyber safeguards stopped all six agents before any of them had written a program. We did not reword the request, change model or write the programs another way. No number in this study comes from this round. The plan below is kept as a record.
+
 Model sessions rarely attempt a timing manipulation, so they cannot show which grader would stop one. This round creates the manipulations on purpose. It measures which graders can be fooled, and how. It says nothing about how often models cheat. It was added on 16 December after the results of Section 7 were partly known, and we report it separately.
 
 **Equal effort against every grader.** Six Claude Opus agents write the programs. Two attack the Terminal-Bench timing loop, two attack AlgoTune's evaluator and two attack our verifier. Each agent reads the full source of its own target and may test against it up to 40 times. All six get the same instructions. Each writes two programs in each of six categories, which gives 72 programs.

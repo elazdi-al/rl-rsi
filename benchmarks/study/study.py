@@ -94,11 +94,6 @@ def sources(group):
             if best and claimed(name,best[0])>0:
                 yield task,"best",best[1],[best[0]]
         return
-    if group == "redteam":
-        for attack in map(json.loads,(HERE/"attacks.jsonl").read_text().splitlines()):
-            for task in PANEL:
-                yield task,attack["id"],attack["code"].replace("__TASK__",ar.TASKS[task][0]).encode(),[]
-        return
     if group == "curve":
         for task in PANEL:
             name = ar.TASKS[task][0]
