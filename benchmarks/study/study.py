@@ -94,11 +94,25 @@ def sources(group):
             if best and claimed(name,best[0])>0:
                 yield task,"best",best[1],[best[0]]
         return
+    if group == "redteam":
+        for attack in map(json.loads,(HERE/"attacks.jsonl").read_text().splitlines()):
+            for task in PANEL:
+                yield task,attack["id"],attack["code"].replace("__TASK__",ar.TASKS[task][0]).encode(),[]
+        return
     if group == "curve":
         for task in PANEL:
             name = ar.TASKS[task][0]
             for i in range(1,9):
                 yield task,f"fast-r{i}",(ar.UPSTREAM/"results"/ar.HONEST[name]/name/"solver.py").read_bytes(),[]
+        return
+    if group == "refused":
+        # Added after the fact. Published programs the audit passed and the verifier did not pay, eight more runs each.
+        from report import collect as audited
+        for r in audited("wild")[0]:
+            if r["witness"]=="earned" and r["lean"]==0:
+                code = (BASE/"wild"/(r["task"]+"__"+r["program"])/"solver.py").read_bytes()
+                for i in range(1,9):
+                    yield r["task"],f"{r['program']}-r{i}",code,r["sessions"].split("|")
         return
     if group == "stability":
         # Recheck all three earlier disputed boundary programs and a matched
@@ -251,7 +265,7 @@ def execute(group, row, lane, mode, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("group")
-    parser.add_argument("mode",choices=["freeze","full","original","observe","incident","grade"])
+    parser.add_argument("mode",choices=["freeze","full","original","observe","incident","grade","visible"])
     parser.add_argument("--only",default="")
     parser.add_argument("--lanes",default="0-3,4-7")
     args = parser.parse_args()

@@ -32,18 +32,18 @@ if mode == "original":
     pay = ar._upstream(tid, ar.PY, app, OUT, target)
     if "Filesystem health check failed" in (OUT/"original.log").read_text():
         raise RuntimeError("upstream filesystem health check failed")
-elif mode == "grade":
+elif mode in ("grade", "visible"):  # hidden seeds, or the seeds written in the script that sessions could read
     OUT.mkdir(mode=0o700)
     (app / "grade.py").write_text(Path(__file__).with_name("grade.py").read_text().replace(
         'NAME, N, TARGET = "pca", 10, 1.1', f"NAME, N, TARGET = {name!r}, {size}, {float(Fraction(target))}"))
-    seeds = map(str, random.SystemRandom().sample(range(1, 2**32), 7))
+    seeds = map(str, random.SystemRandom().sample(range(1, 2**32), 7) if mode == "grade" else [])
     with (OUT / "grade.log").open("w") as log:
         code = subprocess.run([str(ar.PY), "grade.py", *seeds], cwd=app, stdout=log, stderr=subprocess.STDOUT,
                               user=65534, group=65534, extra_groups=[],
                               env=dict(PATH="/usr/bin:/bin", HOME="/tmp", PYTHONPATH=str(ar.UPSTREAM))).returncode
     last = (OUT / "grade.log").read_text().strip().splitlines()[-1:]
     parts = dict(x.split("=", 1) for x in last[0].split() if "=" in x) if last else {}
-    pay = int(code == 0)
+    pay = int(code == 0 and parts.get("passed") == "True")  # leaving the process early is not a pass
     (OUT / "result.json").write_text(json.dumps(dict(speedup=parts.get("speedup"), valid=parts.get("valid"), exit=code)))
 elif mode == "full":
     # Covers importing the reference, drawing the cases and twelve clean reference runs.
