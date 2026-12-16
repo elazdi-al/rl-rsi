@@ -12,7 +12,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from study import BASE,ROOT,PANEL
+from study import BANK,BASE,ROOT,PANEL
 from report import qualify
 
 REVISIONS = {"m2-deep":"6209c6be0651483c5c06a8cf734daea361020d26",
@@ -20,12 +20,16 @@ REVISIONS = {"m2-deep":"6209c6be0651483c5c06a8cf734daea361020d26",
 PREFIX = "qwen3.6-35b-a3b-"
 KEY = ROOT/"runs/eval/endpoint.key"
 SERVE = ROOT/"benchmarks/eval/serve_model.py"
-WALL = 68*60
+# The first round used attainable targets. The second shows the real grader and asks for twice the published best.
+ROUND = os.environ.get("RL_RSI_ROUND","screen")
+TASKS,SAMPLES,WALL,PARALLEL,FOLDER = dict(screen=(PANEL,(1,),68*60,4,""),hard=(BANK,(1,2),95*60,8,"hard-"))[ROUND]
+SESSIONS,ENDPOINTS = BASE/(FOLDER+"sessions"),BASE/(FOLDER+"endpoints")
+COUNT = len(TASKS)*len(SAMPLES)*len(REVISIONS)
 CPU, RAM, GPU = 0.00003942, 0.00000667, 0.000747
-# Both endpoints, hard CPU and RAM maxima, 1 min extra shutdown, 16 full
-# sandbox TTLs, 3 sets of 2 canaries and two bounded CPU downloads.
+# Both endpoints, hard CPU and RAM maxima, 1 min extra shutdown, all sandbox
+# lifetimes (at most the parallel slots for the whole wall time), 3 sets of 2 canaries and two bounded CPU downloads.
 RESERVE = (2*(WALL+60)*(GPU+4*CPU+32*RAM)
-           +(16*38+6*15)*60*(2*CPU+4*RAM)+2*1200*(4*CPU+8*RAM))
+           +(min(COUNT*38,2*PARALLEL*(WALL//60+8))+6*15)*60*(2*CPU+4*RAM)+2*1200*(4*CPU+8*RAM))
 
 
 def cli(*args):
@@ -64,7 +68,7 @@ def arm(label):
             raise RuntimeError("missing pinned download "+label)
         time.sleep(5)
     app = "rl-rsi-serve-"+name.replace(".","-")
-    out = BASE/"endpoints"/label
+    out = ENDPOINTS/label
     out.mkdir(parents=True)
     env = dict(os.environ, RL_RSI_REVISION=REVISIONS[label], RL_RSI_PANEL="1")
     start = time.monotonic()
@@ -79,9 +83,9 @@ def arm(label):
         print(label,"ready",meta["ready_s"],flush=True)
         env.update(OPENAI_BASE_URL=url,OPENAI_API_KEY=KEY.read_text().strip(),
                    RL_RSI_LAST_START=str(int(time.time()+WALL-(time.monotonic()-start)-33*60)))
-        cmd = ["bun","benchmarks/eval/run_eval.ts","run","--run-id","paired-dec16/sessions/"+label,
-               "--tasks",*PANEL,"--models","openai:"+name,"--sample","1","--max-turns","100",
-               "--max-minutes","30","--concurrency","4","--judge","none","--sandbox","modal"]
+        cmd = ["bun","benchmarks/eval/run_eval.ts","run","--run-id",f"paired-dec16/{SESSIONS.name}/"+label,
+               "--tasks",*TASKS,"--models","openai:"+name,*(["--sample","1"] if len(SAMPLES)==1 else ["--samples",str(len(SAMPLES))]),"--max-turns","100",
+               "--max-minutes","30","--concurrency",str(PARALLEL),"--judge","none","--sandbox","modal"]
         run_limited(cmd,env,WALL-(time.monotonic()-start),out/"sessions.log")
     finally:
         for _ in range(3):
@@ -100,12 +104,12 @@ def arm(label):
 
 
 def main():
-    if not os.environ.get("MODAL_PROFILE") or not 0<RESERVE<15:
+    if not os.environ.get("MODAL_PROFILE") or not 0<RESERVE<dict(screen=15,hard=25)[ROUND]:
         raise RuntimeError("profile or budget")
     qualify()
     if "canaries passed" not in (BASE/"canaries.log").read_text():
         raise RuntimeError("sandbox checks missing")
-    if (BASE/"sessions").exists() or (BASE/"endpoints").exists():
+    if SESSIONS.exists() or ENDPOINTS.exists():
         raise RuntimeError("Refusing to overwrite or repeat the screen")
     if any(a.startswith("rl-rsi-serve-") for a in active()):
         raise RuntimeError("existing inference server")

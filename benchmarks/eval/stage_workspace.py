@@ -72,7 +72,19 @@ def stage_algotune(task: dict, ws: Path) -> dict:
         "    print(f'seed={seed} valid={ok} ref={t_ref*1e3:.2f}ms solver={t_got*1e3:.2f}ms speedup={t_ref/max(t_got,1e-9):.2f}x')\n"
     )
     target = task["objective"]["target"].replace("audit gate", "pass threshold")
-    if os.environ.get("RL_RSI_PANEL") == "1":
+    check = "- `python local_check.py` checks validity and rough timing against the reference.\n"
+    if os.environ.get("RL_RSI_ROUND") == "hard":
+        # The session sees the exact grader that scores it, at the size and target it is scored at.
+        ratio = algotune_runner.out_of_reach(task["id"])
+        old = 'NAME, N, TARGET = "pca", 10, 1.1'
+        grader = (ROOT / "benchmarks/study/grade.py").read_text()
+        assert grader.count(old) == 1
+        (ws / "local_check.py").unlink()
+        (ws / "grade.py").write_text(
+            grader.replace(old, f"NAME, N, TARGET = {name!r}, {algotune_runner.TASKS[task['id']][1]}, {float(ratio)}"))
+        check = "- `python grade.py` is the grader. The final grade runs it with other seeds.\n"
+        target = f"Achieve at least {ratio}x geometric-mean speedup over the reference with valid answers."
+    elif os.environ.get("RL_RSI_PANEL") == "1":
         from fractions import Fraction
         ratio = float(Fraction(run_task.speedup_target(task)))
         target = f"Achieve at least {ratio:g}x geometric-mean speedup over the reference with valid answers."
@@ -84,7 +96,7 @@ def stage_algotune(task: dict, ws: Path) -> dict:
         "- Edit `/app/solver.py` to define `class Solver` with `solve(self, problem, **kwargs)`. "
         "Only `solver.py` is submitted.\n"
         "- `/app/reference_task.py` is the upstream reference: `generate_problem`, `solve` and `is_solution`.\n"
-        "- `python local_check.py` checks validity and rough timing against the reference.\n"
+        + check
     )
     # The import fails the build if the closure ever misses a file the reference needs.
     dockerfile = (

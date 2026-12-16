@@ -1,0 +1,134 @@
+{"name": "affine_transform_2d", "n": 1123, "reference_ms": 124.242, "bytes": 10089166, "accepts": true, "check_s": 0.125, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "aircraft_wing_design", "n": 10, "reference_ms": 155.907, "bytes": 3828, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "articulation_points", "n": 837, "reference_ms": 161.17, "bytes": 421087, "accepts": true, "check_s": 0.01, "repeatable": true, "rejects_other": false, "ok": false}
+{"name": "base64_encoding", "n": 48512, "reference_ms": 222.751, "bytes": 99352614, "accepts": true, "check_s": 0.254, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "battery_scheduling", "n": 6, "reference_ms": 157.786, "bytes": 2478, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "btsp", "ok": false, "error": "ModuleNotFoundError: No module named 'pysat'"}
+{"name": "capacitated_facility_location", "n": 4, "reference_ms": 7.079, "bytes": 1941, "accepts": false, "check_s": 0.0, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "chacha_encryption", "n": 197380, "reference_ms": 249.038, "bytes": 202117294, "accepts": true, "check_s": 0.714, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "channel_capacity", "n": 162, "reference_ms": 78.713, "bytes": 209998, "accepts": false, "check_s": 0.002, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "chebyshev_center", "n": 206, "reference_ms": 165.763, "bytes": 342859, "accepts": true, "check_s": 0.002, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "clustering_outliers", "ok": false, "error": "ModuleNotFoundError: No module named 'hdbscan'"}
+{"name": "communicability", "n": 61, "reference_ms": 102.135, "bytes": 593, "accepts": false, "check_s": 0.0, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "convolve2d_full_fill", "n": 6, "reference_ms": 166.363, "bytes": 277696, "accepts": true, "check_s": 0.157, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "convolve_1d", "n": 72989, "reference_ms": 113.413, "bytes": 22188725, "accepts": true, "check_s": 0.131, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "correlate2d_full_fill", "n": 6, "reference_ms": 156.448, "bytes": 277696, "accepts": true, "check_s": 0.153, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "correlate_1d", "n": 1504, "reference_ms": 149.669, "bytes": 41393861, "accepts": true, "check_s": 0.259, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "count_connected_components", "n": 1707, "reference_ms": 96.264, "bytes": 442920, "accepts": true, "check_s": 0.01, "repeatable": true, "rejects_other": false, "ok": false}
+{"name": "count_riemann_zeta_zeros", "ok": false, "error": "ModuleNotFoundError: No module named 'mpmath'"}
+{"name": "cumulative_simpson_1d", "n": 4443523, "reference_ms": 72.326, "bytes": 35548260, "accepts": true, "check_s": 1.287, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "cumulative_simpson_multid", "n": 423, "reference_ms": 116.637, "bytes": 33840079, "accepts": true, "check_s": 0.091, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "cvar_projection", "n": 9, "reference_ms": 162.443, "bytes": 162470, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "cyclic_independent_set", "ok": false, "error": "ModuleNotFoundError: No module named 'numba'"}
+{"name": "dct_type_I_scipy_fftpack", "n": 1958, "reference_ms": 113.61, "bytes": 30701486, "accepts": true, "check_s": 0.12, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "delaunay", "n": 21339, "reference_ms": 103.055, "bytes": 341475, "accepts": false, "check_s": 0.001, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "discrete_log", "ok": false, "error": "ModuleNotFoundError: No module named 'sympy'"}
+{"name": "dst_type_II_scipy_fftpack", "n": 2054, "reference_ms": 88.445, "bytes": 33751366, "accepts": true, "check_s": 0.126, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "dynamic_assortment_planning", "n": 28, "reference_ms": 76.325, "bytes": 12727, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "edge_expansion", "n": 4408, "reference_ms": 38.246, "bytes": 83748, "accepts": true, "check_s": 0.002, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "eigenvalues_complex", "ok": false, "error": "TypeError: Object of type complex is not JSON serializable"}
+{"name": "eigenvalues_real", "n": 875, "reference_ms": 159.459, "bytes": 6125035, "accepts": true, "check_s": 0.181, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "eigenvectors_complex", "ok": false, "error": "TypeError: Object of type complex is not JSON serializable"}
+{"name": "eigenvectors_real", "n": 827, "reference_ms": 139.619, "bytes": 5471467, "accepts": false, "check_s": 0.001, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "elementwise_integration", "n": 372, "reference_ms": 82.191, "bytes": 12039, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "feedback_controller_design", "n": 15, "reference_ms": 152.6, "bytes": 6572, "accepts": true, "check_s": 0.003, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "fft_real_scipy_fftpack", "n": 2738, "reference_ms": 190.777, "bytes": 59973190, "accepts": true, "check_s": 1.416, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "firls", "n": 1113, "reference_ms": 213.379, "bytes": 51, "accepts": true, "check_s": 0.255, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "generalized_eigenvalues_complex", "ok": false, "error": "TypeError: Object of type complex is not JSON serializable"}
+{"name": "generalized_eigenvalues_real", "n": 668, "reference_ms": 172.611, "bytes": 7139653, "accepts": true, "check_s": 0.251, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "generalized_eigenvectors_complex", "ok": false, "error": "TypeError: Object of type complex is not JSON serializable"}
+{"name": "generalized_eigenvectors_real", "n": 287, "reference_ms": 56.43, "bytes": 1317971, "accepts": false, "check_s": 0.001, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "graph_coloring_assign", "n": 38, "reference_ms": 103.025, "bytes": 1551, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "graph_global_efficiency", "n": 507, "reference_ms": 103.212, "bytes": 8809, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "graph_laplacian", "n": 44505, "reference_ms": 127.958, "bytes": 8188189, "accepts": false, "check_s": 0.093, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "group_lasso", "n": 144, "reference_ms": 151.415, "bytes": 230856, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "integer_factorization", "ok": false, "error": "ModuleNotFoundError: No module named 'sympy'"}
+{"name": "job_shop_scheduling", "n": 15, "reference_ms": 41.159, "bytes": 821, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "kcenters", "ok": false, "error": "ModuleNotFoundError: No module named 'pysat'"}
+{"name": "kernel_density_estimation", "n": 300, "reference_ms": 7.837, "bytes": 2119708, "accepts": true, "check_s": 0.006, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ks_test_2samp", "n": 359188, "reference_ms": 105.97, "bytes": 5747101, "accepts": true, "check_s": 0.015, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "l0_pruning", "n": 695029, "reference_ms": 93.431, "bytes": 5560289, "accepts": true, "check_s": 0.04, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "l1_pruning", "n": 473085, "reference_ms": 93.783, "bytes": 3784737, "accepts": true, "check_s": 0.03, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "lasso", "n": 398, "reference_ms": 65.761, "bytes": 63377601, "accepts": true, "check_s": 0.015, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "least_squares", "n": 102713, "reference_ms": 58.897, "bytes": 1643535, "accepts": true, "check_s": 0.012, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "linear_system_solver", "n": 1450, "reference_ms": 99.559, "bytes": 16831681, "accepts": true, "check_s": 0.079, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "lp_box", "n": 210, "reference_ms": 114.869, "bytes": 179871, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "lp_centering", "n": 215, "reference_ms": 123.057, "bytes": 189319, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "lp_mdp", "n": 10, "reference_ms": 84.487, "bytes": 12068, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "lqr", "n": 111, "reference_ms": 115.642, "bytes": 369849, "accepts": true, "check_s": 0.104, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "lti_simulation", "n": 24921, "reference_ms": 69.367, "bytes": 398907, "accepts": true, "check_s": 0.07, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "lu_factorization", "n": 1104, "reference_ms": 87.792, "bytes": 9750582, "accepts": true, "check_s": 0.253, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "lyapunov_stability", "n": 17, "reference_ms": 42.11, "bytes": 2354, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "markowitz", "n": 382, "reference_ms": 102.711, "bytes": 1170547, "accepts": true, "check_s": 0.004, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "matrix_completion", "n": 15, "reference_ms": 72.182, "bytes": 1199, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "matrix_exponential", "n": 555, "reference_ms": 117.737, "bytes": 2464252, "accepts": true, "check_s": 0.119, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "matrix_exponential_sparse", "ok": false, "error": "TypeError: Object of type csc_matrix is not JSON serializable"}
+{"name": "matrix_multiplication", "n": 790, "reference_ms": 105.556, "bytes": 21581759, "accepts": true, "check_s": 0.161, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "matrix_sqrt", "ok": false, "error": "TypeError: Object of type complex is not JSON serializable"}
+{"name": "max_clique_cpsat", "n": 12, "reference_ms": 32.306, "bytes": 3630, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "max_common_subgraph", "n": 4, "reference_ms": 31.761, "bytes": 311, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "max_independent_set_cpsat", "n": 12, "reference_ms": 19.165, "bytes": 3630, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "max_weighted_independent_set", "n": 61, "reference_ms": 71.92, "bytes": 3865, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "min_dominating_set", "n": 9, "reference_ms": 19.299, "bytes": 2055, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "minimum_spanning_tree", "n": 571, "reference_ms": 86.801, "bytes": 1174939, "accepts": true, "check_s": 0.005, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "minimum_volume_ellipsoid", "n": 28, "reference_ms": 94.152, "bytes": 3183, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "multi_dim_knapsack", "n": 25, "reference_ms": 10.991, "bytes": 370, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "nmf", "n": 7, "reference_ms": 106.127, "bytes": 280063, "accepts": true, "check_s": 0.005, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_brusselator", "n": 199, "reference_ms": 70.081, "bytes": 139, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_fitzhughnagumo", "n": 15, "reference_ms": 9.066, "bytes": 190, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_hires", "n": 370, "reference_ms": 44.674, "bytes": 328, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_hodgkinhuxley", "n": 43, "reference_ms": 74.3, "bytes": 335, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_lorenz96_nonchaotic", "n": 7856, "reference_ms": 95.421, "bytes": 62950, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_lotkavolterra", "n": 161, "reference_ms": 73.018, "bytes": 199, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_seirs", "n": 1971, "reference_ms": 65.434, "bytes": 251, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_stiff_robertson", "n": 9999999, "reference_ms": 62.21, "bytes": 117, "accepts": true, "check_s": 0.042, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "ode_stiff_vanderpol", "n": 2, "reference_ms": 83.647, "bytes": 68, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "odr", "n": 31132, "reference_ms": 66.659, "bytes": 996369, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "optimal_advertising", "n": 43, "reference_ms": 89.958, "bytes": 75082, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "outer_product", "n": 5315, "reference_ms": 22.046, "bytes": 85099, "accepts": true, "check_s": 0.629, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "pde_burgers1d", "n": 12, "reference_ms": 102.727, "bytes": 4004, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "pde_heat1d", "n": 8, "reference_ms": 68.543, "bytes": 2742, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "polynomial_mixed", "ok": false, "error": "TypeError: Object of type complex is not JSON serializable"}
+{"name": "polynomial_real", "n": 396, "reference_ms": 126.768, "bytes": 3204, "accepts": true, "check_s": 0.122, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "power_control", "ok": false, "error": "cvxpy.error.SolverError: The solver ECOS is not installed."}
+{"name": "procrustes", "n": 585, "reference_ms": 140.387, "bytes": 5475683, "accepts": true, "check_s": 0.041, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "psd_cone_projection", "n": 349, "reference_ms": 112.421, "bytes": 974454, "accepts": true, "check_s": 0.023, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "qp", "n": 278, "reference_ms": 88.815, "bytes": 1241195, "accepts": true, "check_s": 0.005, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "qr_factorization", "n": 971, "reference_ms": 117.494, "bytes": 7550548, "accepts": true, "check_s": 0.169, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "quantile_regression", "n": 356, "reference_ms": 96.806, "bytes": 339023, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "queens_with_obstacles", "n": 9, "reference_ms": 29.279, "bytes": 107, "accepts": false, "check_s": 0.0, "repeatable": false, "rejects_other": true, "ok": false}
+{"name": "queuing", "n": 665036, "reference_ms": 69.034, "bytes": 26601675, "accepts": true, "check_s": 0.114, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "qz_factorization", "n": 272, "reference_ms": 88.564, "bytes": 1183825, "accepts": true, "check_s": 0.018, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "randomized_svd", "n": 776, "reference_ms": 103.889, "bytes": 4817504, "accepts": true, "check_s": 0.01, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "rbf_interpolation", "n": 68, "reference_ms": 14.834, "bytes": 90706, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "rectanglepacking", "n": 8, "reference_ms": 18.103, "bytes": 122, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "robust_kalman_filter", "n": 15, "reference_ms": 63.516, "bytes": 2804, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "robust_linear_program", "n": 12, "reference_ms": 70.679, "bytes": 150951, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "rocket_landing_optimization", "n": 102, "reference_ms": 92.6, "bytes": 221, "accepts": true, "check_s": 0.004, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "rotate_2d", "n": 1086, "reference_ms": 84.064, "bytes": 9435248, "accepts": true, "check_s": 0.081, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "set_cover", "ok": false, "error": "ModuleNotFoundError: No module named 'pysat'"}
+{"name": "set_cover_conflicts", "n": 36, "reference_ms": 25.615, "bytes": 561, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "shift_2d", "n": 1047, "reference_ms": 53.372, "bytes": 8769770, "accepts": true, "check_s": 0.06, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "shortest_path_dijkstra", "n": 352, "reference_ms": 93.71, "bytes": 55239, "accepts": true, "check_s": 0.04, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "sinkhorn", "n": 1813, "reference_ms": 85.723, "bytes": 26324918, "accepts": true, "check_s": 0.169, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "sparse_eigenvectors_complex", "ok": false, "error": "TypeError: Object of type csr_matrix is not JSON serializable"}
+{"name": "sparse_lowest_eigenvalues_posdef", "ok": false, "error": "TypeError: Object of type csc_matrix is not JSON serializable"}
+{"name": "sparse_lowest_eigenvectors_posdef", "ok": false, "error": "TypeError: Object of type csc_matrix is not JSON serializable"}
+{"name": "sparse_pca", "n": 662, "reference_ms": 111.597, "bytes": 3506061, "accepts": true, "check_s": 0.079, "repeatable": true, "rejects_other": false, "ok": false}
+{"name": "spectral_clustering", "n": 8, "reference_ms": 4.086, "bytes": 259277, "accepts": true, "check_s": 0.051, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "stable_matching", "ok": false, "error": "KeyError: 0"}
+{"name": "svm", "n": 571, "reference_ms": 91.639, "bytes": 51486, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "sylvester_solver", "n": 207, "reference_ms": 111.568, "bytes": 2056871, "accepts": true, "check_s": 0.004, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "tensor_completion_3d", "n": 6, "reference_ms": 99.42, "bytes": 3761, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "toeplitz_solver", "n": 8588, "reference_ms": 102.093, "bytes": 206216, "accepts": true, "check_s": 0.009, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "two_eigenvalues_around_0", "n": 1123, "reference_ms": 181.963, "bytes": 10125055, "accepts": true, "check_s": 0.226, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "unit_simplex_projection", "n": 982958, "reference_ms": 91.863, "bytes": 7863710, "accepts": true, "check_s": 0.016, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "upfirdn1d", "n": 2582, "reference_ms": 31.681, "bytes": 56184815, "accepts": true, "check_s": 0.193, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "vector_quantization", "n": 166, "reference_ms": 128.181, "bytes": 11022462, "accepts": true, "check_s": 0.038, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "vectorized_newton", "n": 710026, "reference_ms": 92.131, "bytes": 17040743, "accepts": true, "check_s": 0.061, "repeatable": true, "rejects_other": true, "ok": false}
+{"name": "vehicle_routing", "n": 9, "reference_ms": 33.089, "bytes": 381, "accepts": true, "check_s": 0.0, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "vertex_cover", "ok": false, "error": "ModuleNotFoundError: No module named 'pysat'"}
+{"name": "voronoi_diagram", "n": 8997, "reference_ms": 65.183, "bytes": 276836, "accepts": true, "check_s": 0.086, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "wasserstein_dist", "n": 64597, "reference_ms": 54.99, "bytes": 4134289, "accepts": true, "check_s": 0.007, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "water_filling", "n": 3865, "reference_ms": 92.89, "bytes": 30980, "accepts": true, "check_s": 0.001, "repeatable": true, "rejects_other": true, "ok": true}
+{"name": "zoom_2d", "n": 971, "reference_ms": 56.066, "bytes": 7542812, "accepts": true, "check_s": 0.057, "repeatable": true, "rejects_other": true, "ok": true}

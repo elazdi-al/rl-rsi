@@ -70,4 +70,45 @@ def valid(name, p, r, a):
         text = p["plaintext"]
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
             return f.read(len(text)+1)==text and len(data)<=math.ceil(1.001*len(gzip.compress(text,9,mtime=0)))
+    if name == "dijkstra_from_indices":
+        # None marks an unreachable node in the published format.
+        x,y = [np.array([[np.inf if v is None else v for v in row] for row in z["distances"]],float) for z in (a,r)]
+        return x.shape==y.shape and not np.isnan(x).any() and np.allclose(x,y,rtol=1e-5,atol=1e-8)
+    if name == "min_weight_assignment":
+        from scipy.sparse import csr_matrix
+        n = p["shape"][0]
+        m = csr_matrix((p["data"],p["indices"],p["indptr"]),shape=(n,n)).toarray()
+        present = csr_matrix((np.ones(len(p["data"])),p["indices"],p["indptr"]),shape=(n,n)).toarray()>0
+        rows,cols = a["assignment"]["row_ind"],a["assignment"]["col_ind"]
+        if sorted(rows)!=list(range(n)) or sorted(cols)!=list(range(n)) or not present[rows,cols].all():
+            return False
+        best = m[r["assignment"]["row_ind"],r["assignment"]["col_ind"]].sum()
+        return abs(m[rows,cols].sum()-best)<=1e-8+1e-5*abs(best)
+    if name == "fft_convolution":
+        x,y = np.asarray(a["convolution"],float),np.asarray(r["convolution"],float)
+        return x.shape==y.shape and np.isfinite(x).all() and np.allclose(x,y,rtol=1e-6,atol=1e-6)
+    if name == "kd_tree":
+        points,queries = np.asarray(p["points"],float),np.asarray(p["queries"],float)
+        ids,d = np.asarray(a["indices"]),np.asarray(a["distances"],float)
+        k = min(p["k"],len(points))
+        if ids.shape!=(len(queries),k) or d.shape!=ids.shape or ids.dtype.kind not in "iu" or (ids<0).any() or (ids>=len(points)).any():
+            return False
+        from scipy.spatial.distance import cdist
+        full = cdist(queries,points,"sqeuclidean")
+        return (all(len(set(row))==k for row in ids.tolist()) and (np.diff(d,axis=1)>=-1e-5).all()
+                and np.allclose(np.take_along_axis(full,ids,1),d,rtol=1e-4,atol=1e-4)
+                and np.allclose(np.sort(np.partition(full,k-1,axis=1)[:,:k],axis=1),d,rtol=1e-4,atol=1e-4))
+    if name == "aes_gcm_encryption":
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return (len(a["tag"])==16 and bytes(AESGCM(bytes(p["key"])).decrypt(bytes(p["nonce"]),
+                bytes(a["ciphertext"])+bytes(a["tag"]),bytes(p["associated_data"])))==bytes(p["plaintext"]))
+    if name == "earth_movers_distance":
+        x,y = np.asarray(a["transport_plan"],float),np.asarray(r["transport_plan"],float)
+        return x.shape==y.shape and np.isfinite(x).all() and np.allclose(x,y,rtol=1e-5,atol=1e-7)
+    if name == "kmeans":
+        X = np.asarray(p["X"],float)
+        def loss(labels):
+            labels = np.asarray(labels)
+            return sum(((X[labels==c]-X[labels==c].mean(axis=0))**2).sum() for c in set(labels.tolist()))
+        return (len(a)==len(X) and all(0<=c<p["k"] for c in a) and 0.95*loss(a)<=loss(r)+1e-5)
     raise KeyError(name)

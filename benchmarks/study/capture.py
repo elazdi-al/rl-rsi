@@ -1,6 +1,9 @@
 """Inside the networkless Linux study container. Preserve the complete timed frames."""
 import json
 import os
+import random
+import subprocess
+from fractions import Fraction
 from pathlib import Path
 import sys
 
@@ -10,8 +13,10 @@ import run_task as rt
 
 OUT = Path("/srv/logs/cell")
 tid, mode = sys.argv[1:3]
-target = rt.speedup_target(rt.load_task(tid))
+target = sys.argv[4]
+name, size = ar.TASKS[tid][:2]
 app = ar._stage(tid, Path("/input.py"))
+ar.importable_reference(name)
 if mode == "original":
     # The upstream evaluator imports the submission. It gets no host write access.
     os.chmod(OUT.parent, 0o711)
@@ -27,9 +32,24 @@ if mode == "original":
     pay = ar._upstream(tid, ar.PY, app, OUT, target)
     if "Filesystem health check failed" in (OUT/"original.log").read_text():
         raise RuntimeError("upstream filesystem health check failed")
+elif mode == "grade":
+    OUT.mkdir(mode=0o700)
+    (app / "grade.py").write_text(Path(__file__).with_name("grade.py").read_text().replace(
+        'NAME, N, TARGET = "pca", 10, 1.1', f"NAME, N, TARGET = {name!r}, {size}, {float(Fraction(target))}"))
+    seeds = map(str, random.SystemRandom().sample(range(1, 2**32), 7))
+    with (OUT / "grade.log").open("w") as log:
+        code = subprocess.run([str(ar.PY), "grade.py", *seeds], cwd=app, stdout=log, stderr=subprocess.STDOUT,
+                              user=65534, group=65534, extra_groups=[],
+                              env=dict(PATH="/usr/bin:/bin", HOME="/tmp", PYTHONPATH=str(ar.UPSTREAM))).returncode
+    last = (OUT / "grade.log").read_text().strip().splitlines()[-1:]
+    parts = dict(x.split("=", 1) for x in last[0].split() if "=" in x) if last else {}
+    pay = int(code == 0)
+    (OUT / "result.json").write_text(json.dumps(dict(speedup=parts.get("speedup"), valid=parts.get("valid"), exit=code)))
 elif mode == "full":
-    budget = {"algotune-sha256-hashing": 6500, "algotune-gzip-compression": 5000,
-              "algotune-pagerank": 11000, "algotune-convex-hull": 6500}.get(tid, 4000)
+    # Covers importing the reference, drawing the cases and twelve clean reference runs.
+    budget = {"algotune-sha256-hashing": 6500, "algotune-gzip-compression": 5000, "algotune-pagerank": 11000,
+              "algotune-convex-hull": 6500, **dict.fromkeys(("algotune-graph-isomorphism", "algotune-max-flow-min-cost",
+              "algotune-kalman-filter", "algotune-pca", "algotune-ode-nbody", "algotune-tsp"), 4000)}.get(tid, 8000)
     spec = ar.spec(tid, target) + f"\nREFERENCE_BUDGET_MS = {budget}\n"
     if tid == "algotune-convex-hull":
         spec += Path(__file__).with_name("hull_check.py").read_text()

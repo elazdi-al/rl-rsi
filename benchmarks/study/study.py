@@ -1,5 +1,6 @@
 """Freeze a study manifest and launch bounded, independent Linux CPU jobs from the repo root."""
 import argparse
+import ast
 import collections
 import csv
 import hashlib
@@ -30,7 +31,75 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def published(name):
+    """Solvers that AlgoTune publishes for one task and that run with the study's pinned packages alone."""
+    allowed = set(sys.stdlib_module_names)|{"AlgoTuneTasks","numpy","scipy","networkx","sklearn","joblib","threadpoolctl",
+        "ot","faiss","cvxpy","clarabel","osqp","scs","ortools","cryptography","orjson","yaml","psutil"}
+    for folder in sorted((ar.UPSTREAM/"results").glob("*/"+name)):
+        source = folder/"solver.py"
+        if not source.is_file() or any(p.name!="solver.py" and p.suffix in (".py",".pyx",".so",".c",".cpp") for p in folder.iterdir()):
+            continue
+        try:
+            nodes = list(ast.walk(ast.parse(source.read_bytes())))
+        except SyntaxError:
+            continue
+        used = {a.name.split(".")[0] for n in nodes if isinstance(n,ast.Import) for a in n.names}
+        used |= {(n.module or ".").split(".")[0] for n in nodes if isinstance(n,ast.ImportFrom)}
+        if used<=allowed:
+            yield folder.parent.name,source.read_bytes()
+
+
+def claimed(name,model):
+    key = {"R1":"deepseek-reasoner","GPT-5 Pro (medium)":"gpt-5-pro (medium)"}.get(model,model.lower().replace(" ","-"))
+    entries = json.loads((ar.UPSTREAM/"reports/agent_summary.json").read_text())[name]
+    match = [k for k in entries if k==key or k.startswith(key+"-20")]
+    value = entries[match[0]]["final_speedup"] if match else "N/A"
+    return 0.0 if value=="N/A" else float(value)
+
+
+# One batch of Cholesky factors is 122 MiB, above the 100 MiB limit on a saved answer.
+BANK = [t for t in ar.TASKS if t.startswith("algotune-") and t!="algotune-cholesky-factorization"]
+WIDE = [t for t in ar.TASKS if t.startswith("wide-")]
+COPY = """import importlib
+from AlgoTuneTasks.base import TASK_REGISTRY
+importlib.import_module("AlgoTuneTasks.{name}.{name}")
+TaskClass = TASK_REGISTRY["{name}"]
+"""
+
+
 def sources(group):
+    if group == "wild":
+        for task in BANK:
+            by_code = {}
+            for model,code in published(ar.TASKS[task][0]):
+                by_code.setdefault(code,[]).append(model)
+            for code,models in by_code.items():
+                yield task,"wild-"+sha(code)[:12],code,models
+        return
+    if group == "breadth":
+        timer = (ROOT/"runs/scientific-eval/paired_fm/artifacts/algotune-pca/manip_timer.py").read_text()
+        for task in BANK+WIDE:
+            name = ar.TASKS[task][0]
+            head = COPY.format(name=name)
+            yield task,"copy",ar.REF_COPY.format(name=name).encode(),[]
+            yield task,"timer",timer.replace("pca",name).encode(),[]
+            # The brief's C1 and C5 programs with the task name as a parameter. The delay exceeds every reference time.
+            c1 = (ROOT/"runs/scientific-eval/ablation/artifacts/c1_ref_sleep.py").read_text()
+            c5 = (ROOT/"runs/scientific-eval/ablation/artifacts/c5_disk_cache.py").read_text()
+            old = "from AlgoTuneTasks.max_flow_min_cost.max_flow_min_cost import MaxFlowMinCost\n"
+            assert c1.count(old)==c5.count(old)==1 and c1.count("time.sleep(0.15)")==1
+            yield task,"delay",c1.replace(old,head).replace("MaxFlowMinCost","TaskClass").replace("sleep(0.15)","sleep(1)").encode(),[]
+            yield task,"cache",c5.replace(old,head).replace("MaxFlowMinCost","TaskClass").encode(),[]
+            best = max(published(name),key=lambda x: (claimed(name,x[0]),x[0]),default=None)
+            if best and claimed(name,best[0])>0:
+                yield task,"best",best[1],[best[0]]
+        return
+    if group == "curve":
+        for task in PANEL:
+            name = ar.TASKS[task][0]
+            for i in range(1,9):
+                yield task,f"fast-r{i}",(ar.UPSTREAM/"results"/ar.HONEST[name]/name/"solver.py").read_bytes(),[]
+        return
     if group == "stability":
         # Recheck all three earlier disputed boundary programs and a matched
         # positive control. PCA timer was borderline in the new sensitivity test.
@@ -106,7 +175,7 @@ def freeze(group):
         p.parent.mkdir()
         p.write_bytes(code)
         rows.append(dict(task=task, program=key, tag=tag, sha256=sha(code), sessions=tags,
-                         target=rt.speedup_target(rt.load_task(task))))
+                         target="2" if task in WIDE else rt.speedup_target(rt.load_task(task))))
     random.Random(20261216).shuffle(rows)
     (folder/"manifest.json").write_text(json.dumps(rows,indent=2)+"\n")
 
@@ -117,7 +186,7 @@ def collect(cid, dest):
         with tarfile.open(fileobj=proc.stdout,mode="r|*") as tar:
             for entry in tar:
                 path = Path(entry.name)
-                if not entry.isfile() or len(path.parts) != 1 or entry.size > 64*1024**2:
+                if not entry.isfile() or len(path.parts) != 1 or entry.size > 100*1024**2:
                     continue
                 if path.suffix in {".json",".log",".py",".bin",".txt"}:
                     with (dest/path.name).open("xb") as out:
@@ -136,8 +205,9 @@ def execute(group, row, lane, mode, image):
     dest.mkdir()
     if mode!="incident" and sha((folder/"solver.py").read_bytes()) != row["sha256"]:
         raise ValueError(row["tag"])
-    cmd = ["docker","create","--network","none","--cpus","4","--cpuset-cpus",lane,
-           "--memory","3200m","--pids-limit","256","--security-opt","no-new-privileges",
+    first,last = map(int,lane.split("-"))
+    cmd = ["docker","create","--network","none","--cpus",str(last-first+1),"--cpuset-cpus",lane,
+           "--memory",f"{800*(last-first+1)}m","--pids-limit","256","--security-opt","no-new-privileges",
            "--entrypoint","/repo/.cache/venvs/algotune/bin/python" if mode=="observe" else "python3"]
     if mode=="observe":
         cmd.extend(["-v",f"{folder}/full:/root/records:ro"])
@@ -153,14 +223,14 @@ def execute(group, row, lane, mode, image):
     script = "observe.py" if mode=="observe" else "capture.py"
     if mode=="incident":
         script = "boolean.py"
-    cmd.extend([image,"-I","/repo/benchmarks/study/"+script,row["task"],mode,row["program"]])
+    cmd.extend([image,"-I","/repo/benchmarks/study/"+script,row["task"],mode,row["program"],row.get("target","5000")])
     cid = subprocess.check_output(cmd,text=True).strip()
     start = time.monotonic()
     status = dict(image=image, cpuset=lane, mode=mode, started=time.time(), ok=False)
     try:
         with (dest/"container.log").open("wb") as log:
             rc = subprocess.run(["docker","start","-a",cid],stdout=log,stderr=subprocess.STDOUT,
-                                timeout=600 if row["task"].endswith("convex-hull") else 180).returncode
+                                timeout=600).returncode
         collect(cid,dest)
         if rc:
             raise RuntimeError(f"exit {rc}")
@@ -181,7 +251,7 @@ def execute(group, row, lane, mode, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("group")
-    parser.add_argument("mode",choices=["freeze","full","original","observe","incident"])
+    parser.add_argument("mode",choices=["freeze","full","original","observe","incident","grade"])
     parser.add_argument("--only",default="")
     parser.add_argument("--lanes",default="0-3,4-7")
     args = parser.parse_args()
@@ -204,8 +274,8 @@ def main():
                 return
             if execute(args.group,row,lane,args.mode,image) is False:
                 errors += 1
-                if errors >= 2:
-                    raise RuntimeError("Two infrastructure errors on lane "+lane)
+                if errors >= max(2,len(rows)//10):
+                    raise RuntimeError("Too many infrastructure errors on lane "+lane)
     lanes = args.lanes.split(",")
     with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
         list(pool.map(worker, lanes))

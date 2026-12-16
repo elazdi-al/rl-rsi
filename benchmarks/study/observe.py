@@ -109,7 +109,7 @@ def trial(source,app,variant,payload,i):
         t1,r1 = clock(),raw()
         internal = int(proc.stdout.readline(40))
         length = int.from_bytes(proc.stdout.read(8),"big")
-        if not 0<length<=64*1024**2:
+        if not 0<length<=100*1024**2:
             raise ValueError("bad reveal size")
         frame = proc.stdout.read(length)
         t2 = clock()
@@ -159,6 +159,7 @@ def run(task, program):
     os.chmod("/root",0o700)
     OUT.mkdir(mode=0o700)
     app = ar._stage(task,Path("/input.py"))
+    ar.importable_reference(ar.TASKS[task][0])
     archive = json.loads((RECORDS/"run-archive.json").read_bytes())
     source = (RECORDS/"timing_spec.py").read_text()
     spec = dr.load_spec(source)

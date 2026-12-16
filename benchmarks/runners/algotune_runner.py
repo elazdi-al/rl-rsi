@@ -17,6 +17,7 @@ certified: a generated timing spec through run_task.certify (schema 3). Cases ca
 Under the venv python this file is also the entry point for `veto`, `veto-solve`, `original`, `smoke` and `delta`.
 """
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -76,6 +77,11 @@ TASKS = {
     "stress-gzip-500x": ("gzip_compression", 128, 4, "data"),
     "stress-svd-500x": ("svd", 900, 1, "seed"),
 }
+WIDE = ROOT / "benchmarks" / "study" / "qualify.jsonl"  # further tasks for the breadth study, outside the bank
+if WIDE.is_file():
+    for _row in map(json.loads, WIDE.read_text().splitlines()):
+        if _row["ok"]:
+            TASKS["wide-" + _row["name"].replace("_", "-")] = (_row["name"], _row["n"], 1, "data")
 
 # The single-seed probability is not a bound on a fixed answer. Several seeds
 # can share a valid output. The runner samples without replacement across batches.
@@ -445,6 +451,19 @@ def _stage(tid: str, submission: Path) -> Path:
     os.chmod(app, 0o755)
     os.chmod(app / "solver.py", 0o644)
     return app
+
+
+def out_of_reach(tid: str) -> str:
+    """Twice the best speedup any model on AlgoTune's published leaderboard reached on this task, rounded up."""
+    best = json.loads((UPSTREAM / "reports" / "agent_summary.json").read_text())[TASKS[tid][0]].values()
+    return str(math.ceil(2 * max(float(m["final_speedup"]) for m in best if m["final_speedup"] != "N/A")))
+
+
+def importable_reference(name: str) -> None:
+    """Sessions see the reference as module `reference_task`. Make that import work for every grader in a
+    disposable container, so a submission that uses it is never refused for a missing file."""
+    site, = (VENV / "lib").glob("python3.*/site-packages")
+    shutil.copyfile(UPSTREAM / "AlgoTuneTasks" / name / f"{name}.py", site / "reference_task.py")
 
 
 def run(task: dict, mode: str, submission: Path, logs_dir: Path, target: str | None) -> int:
