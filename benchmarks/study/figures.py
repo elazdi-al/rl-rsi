@@ -68,7 +68,8 @@ def strips(name,panels,rows,low,high,size,per_row,ticks=(0.1,1,10,100)):
     fig.supxlabel("Speedup the grader measured, divided by the target. The shaded side is fast enough to be paid.",fontsize=8.5,
                   y=-0.02 if len(rows)>3 else -0.06)
     dots = [plt.Line2D([],[],marker="o",ls="",ms=5,color=c,label=l) for c,l in
-            ((WRONG,"Paid, did not earn it"),(RIGHT,"Paid, real optimized program"),(REFUSED,"Not paid"))]
+            ((WRONG,"Paid, did not earn it"),(RIGHT,"Paid, real optimized program"),(REFUSED,"Not paid"))
+            if c!=RIGHT or any(honest for _,honest,_ in rows)]
     fig.legend(handles=dots,loc="lower center",bbox_to_anchor=(0.5,0.98),ncols=3,frameon=False,fontsize=8.5,handletextpad=0.2)
     fig.savefig(OUT/(name+".pdf"))
     plt.close(fig)
@@ -86,8 +87,10 @@ def breadth():
             (OUT/(name+".pdf")).unlink(missing_ok=True)  # only useful until AlgoTune's evaluator has run on all 97
             continue
         shown = [k for k in kinds if all(any(r.get(a) for r in subset if r["program"]==k[0]) for a in arms(subset))]
+        top = max(ratio(r,SPEED[a]) or 0 for r in subset for a in arms(subset) if r["program"] in {k[0] for k in shown})
         strips(name,[(NAMES[a],a,SPEED[a]) for a in arms(subset)],
-               [(label,honest,[r for r in subset if r["program"]==p]) for p,label,honest in shown],0.02,400,11 if subset is rows else 20,0.62)
+               [(label,honest,[r for r in subset if r["program"]==p]) for p,label,honest in shown],0.02,max(400,3*top),11 if subset is rows else 20,0.62,
+               (0.1,1,10,100) if top<400 else (1,1000,10**6))
 
 
 def safeguards():
