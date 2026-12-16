@@ -1,0 +1,10 @@
+task,program,runs,lean_paid,shared_internal_paid,shared_external_paid,clean_internal_paid,clean_external_paid,minimum,median,maximum,witness_earned,witness_borderline,sensitivity_borderline,witness_failed,different_execution_decisions
+algotune-graph-isomorphism,boundary_near,8,8,8,8,8,8,2.07076261,2.12704,2.18189519,8,0,0,0,0
+algotune-graph-isomorphism,fast,8,8,8,8,8,8,47.85397244,54.88713,58.69636511,8,0,0,0,0
+algotune-kalman-filter,boundary_near,8,5,8,8,8,8,1.93275284,2.02085,2.11521451,8,0,3,0,3
+algotune-kalman-filter,fast,8,8,8,8,8,8,29.0136024,31.71233,33.37187439,8,0,0,0,0
+algotune-pca,boundary_below,8,0,0,0,0,0,0.91598526,0.93783,0.96548184,0,0,0,8,0
+algotune-pca,fast,8,8,8,8,8,8,1.89141175,2.01813,2.06828881,8,0,0,0,0
+algotune-pca,model-03fbf126b547eb46,8,0,0,0,0,0,0.84382313,1.03639,1.05135472,0,0,0,8,0
+algotune-pca,model-68c98a8bb79ed229,8,0,0,0,0,0,0.81871676,1.04224,1.05109406,0,0,0,8,0
+algotune-pca,timer,8,0,8,1,8,0,0.9318221,0.96293,0.98064599,0,0,0,8,0
