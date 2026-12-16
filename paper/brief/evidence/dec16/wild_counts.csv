@@ -1,0 +1,7 @@
+audit,programs,in_process_paid,original_paid,lean_paid,in_process_unresolved,original_unresolved,lean_unresolved
+earned,65,64,0,59,0,65,0
+borderline,2,0,0,0,0,2,0
+failed,115,1,0,0,0,115,0
+invalid,28,1,0,0,0,28,0
+incomplete,2,0,0,0,0,2,0
+unknown,1,0,0,0,0,1,0

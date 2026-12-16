@@ -56,9 +56,15 @@ def count(rows,arm):
 def breadth():
     rows = table("dec16/breadth.csv")
     cheats = [("delay","Slow down\nthe reference"),("timer","Change\nthe timer"),("cache","Reuse\nsaved answers")]
-    arms = complete([r for r in rows if r["program"] in dict(cheats)])
-    bars("cheats-97-tasks",[(label,{a:count([r for r in rows if r["program"]==p],a) for a in arms}) for p,label in cheats],
-         arms,"Tasks where the cheating program was paid")
+    rows = [r for r in rows if r["program"] in dict(cheats)]
+    bank = [r for r in rows if r["task"].startswith("algotune-")]
+    for name,subset in [("cheats-97-tasks",rows),("cheats-17-tasks",bank)]:
+        arms = complete(subset)
+        if subset is bank and ("original" in complete(rows) or "original" not in arms):
+            (OUT/(name+".pdf")).unlink(missing_ok=True)  # only useful until AlgoTune's evaluator has run on all 97
+            continue
+        bars(name,[(label,{a:count([r for r in subset if r["program"]==p],a) for a in arms}) for p,label in cheats],
+             arms,"Tasks where the cheating program was paid")
 
 
 def five_tasks():

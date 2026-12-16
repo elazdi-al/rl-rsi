@@ -273,7 +273,7 @@ def main():
             (BASE/args.group/row["tag"]).mkdir(parents=True,exist_ok=True)
     else:
         rows = json.loads((BASE/args.group/"manifest.json").read_text())
-    todo = collections.deque(row for row in rows if args.only in row["tag"])
+    todo = collections.deque(row for row in rows if all(part in row["tag"] for part in args.only.split(",")))
     def worker(lane):
         errors = 0
         while todo:
