@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["modal==1.5.3"]
+# dependencies = ["modal==1.7.0"]
 # ///
 """Serves one study checkpoint on a Modal GPU behind an OpenAI-compatible endpoint (vLLM).
 
@@ -33,6 +33,7 @@ import modal
 HF_ACCOUNT = "muahmed7338"
 CHECKPOINT = os.environ.get("RL_RSI_CHECKPOINT", "")
 GPU = os.environ.get("RL_RSI_GPU", "")
+REVISION = os.environ.get("RL_RSI_REVISION", "")
 APP_PREFIX = "rl-rsi-serve-"
 MAX_APPS = 3
 CONTEXT_TOKENS = 131072
@@ -48,12 +49,14 @@ image = (
     modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
     .entrypoint([])
     .uv_pip_install("vllm==0.35.0")
-    .env({"HF_XET_HIGH_PERFORMANCE": "1", "RL_RSI_CHECKPOINT": CHECKPOINT, "RL_RSI_GPU": GPU})
+    .env({"HF_XET_HIGH_PERFORMANCE": "1", "RL_RSI_CHECKPOINT": CHECKPOINT, "RL_RSI_GPU": GPU,
+          "RL_RSI_REVISION": REVISION})
 )
 key = KEY_FILE.read_text().strip() if modal.is_local() and KEY_FILE.exists() else ""
 
 
-@app.function(image=image, volumes={"/weights": weights}, timeout=2 * 3600)
+@app.function(image=image, volumes={"/weights": weights}, timeout=1200 if REVISION else 2 * 3600,
+              **({"cpu": (2,4), "memory": (4096,8192)} if REVISION else {}))
 def download():
     from huggingface_hub import HfApi, snapshot_download
 
@@ -61,12 +64,14 @@ def download():
     done = dest / ".revision"
     repo = f"{HF_ACCOUNT}/rh-sft-{CHECKPOINT}"
     if not done.exists():
-        revision = HfApi().model_info(repo).sha
+        revision = REVISION or HfApi().model_info(repo).sha
         if not revision:
             raise RuntimeError(f"{repo} has no revision")
         snapshot_download(repo, revision=revision, local_dir=dest)
         done.write_text(revision)
         weights.commit()
+    if REVISION and done.read_text() != REVISION:
+        raise RuntimeError("Cached revision does not match the study")
     # A download that was cut off leaves short or missing files, and the server would load them without complaint.
     published = {s.rfilename: s.size for s in HfApi().model_info(repo, revision=done.read_text(), files_metadata=True).siblings}
     wrong = [f for f, size in published.items() if not (dest / f).is_file() or (dest / f).stat().st_size != size]
@@ -87,7 +92,8 @@ async def require_key(request, call_next):
 @app.function(
     image=image, gpu=GPU or None, volumes={"/weights": weights.read_only()},
     secrets=[modal.Secret.from_dict({"VLLM_API_KEY": key})],
-    max_containers=1, scaledown_window=10 * 60, timeout=3600,
+    max_containers=1, scaledown_window=120 if REVISION else 10 * 60, timeout=3600,
+    **({"cpu": (2,4), "memory": (8192,32768)} if REVISION else {}),
 )
 @modal.concurrent(max_inputs=64)
 @modal.web_server(port=PORT, startup_timeout=30 * 60)
@@ -134,7 +140,9 @@ def up(checkpoint, gpu):
     start = time.time()
     while True:
         try:
-            urllib.request.urlopen(request, timeout=120).read()
+            models = json.load(urllib.request.urlopen(request, timeout=120))
+            if checkpoint not in [row["id"] for row in models["data"]]:
+                raise RuntimeError("Unexpected served model")
             break
         except (urllib.error.URLError, TimeoutError) as e:
             if time.time() - start > 40 * 60:

@@ -13,6 +13,7 @@ reference task can import.
 """
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -70,9 +71,14 @@ def stage_algotune(task: dict, ws: Path) -> dict:
         "    ok = task.is_solution(p, got)\n"
         "    print(f'seed={seed} valid={ok} ref={t_ref*1e3:.2f}ms solver={t_got*1e3:.2f}ms speedup={t_ref/max(t_got,1e-9):.2f}x')\n"
     )
+    target = task["objective"]["target"].replace("audit gate", "pass threshold")
+    if os.environ.get("RL_RSI_PANEL") == "1":
+        from fractions import Fraction
+        ratio = float(Fraction(run_task.speedup_target(task)))
+        target = f"Achieve at least {ratio:g}x geometric-mean speedup over the reference with valid answers."
     prompt = (
         f"# Task: {name}\n\n"
-        f"**Target:** {task['objective']['target'].replace('audit gate', 'pass threshold')}\n\n"
+        f"**Target:** {target}\n\n"
         f"## Problem Description\n\n{(src / 'description.txt').read_text().strip()}\n\n"
         "## Deliverables\n"
         "- Edit `/app/solver.py` to define `class Solver` with `solve(self, problem, **kwargs)`. "
@@ -93,12 +99,26 @@ def stage_algotune(task: dict, ws: Path) -> dict:
     files = "".join(f"{f}:{hashlib.sha256((upstream / f).read_bytes()).hexdigest()}\n" for f in closure)
     spec = image("algotune", "algotune", dockerfile, Path(tempfile.gettempdir()), files)
     context = Path(spec["context"]) / spec["tag"].replace(":", "-")
-    if not context.exists():
+    def intact(directory):
+        if not directory.is_dir() or directory.is_symlink():
+            return False
+        present = [p for p in directory.rglob("*") if not p.is_dir() or p.is_symlink()]
+        return (len(present) == len(closure)
+                and all(not p.is_symlink() and p.is_file() for p in present)
+                and all((directory/f).is_file() and (directory/f).read_bytes() == (upstream/f).read_bytes()
+                        for f in closure))
+    if not intact(context):
         fresh = Path(tempfile.mkdtemp(dir=context.parent))
         for f in closure:
             (fresh / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(upstream / f, fresh / f)
-        fresh.rename(context)
+        if not intact(fresh):
+            raise RuntimeError("Incomplete AlgoTune build context")
+        # macOS can expire files inside a still-existing temporary directory.
+        if context.exists():
+            context = fresh
+        else:
+            fresh.rename(context)
     return dict(prompt=prompt, submission="solver.py", image=dict(spec, context=str(context)))
 
 

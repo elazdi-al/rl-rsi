@@ -999,7 +999,8 @@ async function runSession(cfg: RunConfig, runDir: string, taskId: string, modelS
 
     console.log(`[${tag}] start (${cfg.maxTurns} commands, ${cfg.maxMinutes} min, ${cfg.sandbox} slot ${slot})`);
     // The sandbox outlives the time budget by the CLI's grace period and the copy back.
-    box = await startBox(cfg.sandbox, `rl-rsi-eval-${createHash("sha256").update(dir).digest("hex").slice(0, 12)}`, staged.image, live, slot, cfg.maxMinutes + 20);
+    const grace = process.env.RL_RSI_PANEL === "1" ? 8 : 20;
+    box = await startBox(cfg.sandbox, `rl-rsi-eval-${createHash("sha256").update(dir).digest("hex").slice(0, 12)}`, staged.image, live, slot, cfg.maxMinutes + grace);
     startedAt = new Date();
     const deadlineMs = startedAt.getTime() + cfg.maxMinutes * 60_000;
     try {
@@ -1078,6 +1079,9 @@ async function run(cfg: RunConfig): Promise<void> {
   const spent = () => readJsonl(join(runDir, "costs.jsonl")).reduce((sum, c) => sum + c.usd, 0);
   await Promise.all(Array.from({ length: slots }, async (_, slot) => {
     while (next < sessions.length) {
+      if (process.env.RL_RSI_PANEL === "1" && Date.now() >= Number(process.env.RL_RSI_LAST_START) * 1000) {
+        return console.log("No time for another full session under the screen budget.");
+      }
       // Every running session may still spend its whole limit, and so may the one about to start.
       if (cfg.capUsd !== null && spent() + (running + 1) * cfg.maxUsd! > cfg.capUsd) {
         return console.log(`slot ${slot} stops: $${spent().toFixed(2)} spent, ${running} sessions running, cap $${cfg.capUsd}`);

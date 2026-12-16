@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["modal==1.5.3"]
+# dependencies = ["modal==1.7.0"]
 # ///
 """A session's sandbox on Modal: native x86-64 Linux, no network, a hard CPU and memory limit.
 
