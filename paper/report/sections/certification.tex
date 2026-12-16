@@ -1,0 +1,78 @@
+\section{From Measured Speedup to Certified Reward}\label{sec:certification}
+Once the answers pass the checks, the verifier still has to decide whether the candidate was fast enough. We start with one test case and ask which speedups are consistent with the clock readings.
+
+\subsection{How much error can two readings introduce?}\label{sec:bounds-example}
+In the example from Section~2, the grader records 100\,ms for the reference and 50\,ms for the candidate. Suppose, for illustration, that the clock runs at the correct rate but each reading can be off by up to 1\,ms.
+
+A duration is the difference between two readings. If the clock reads 1\,ms too low at the start and 1\,ms too high at the end, the recorded duration is 2\,ms too long. Reversing the errors makes it 2\,ms too short.
+
+Both errors can favor the candidate. The reference might have taken only 98\,ms, while the candidate might have taken as long as 52\,ms. This gives us two bounds on the true durations $\tref$ and $\tcand$.
+\[
+ \underbrace{98\,\mathrm{ms}}_{L}\leq\tref
+ \qquad\text{and}\qquad
+ \tcand\leq\underbrace{52\,\mathrm{ms}}_{U}.
+\]
+To obtain a lower bound on the speedup, we divide the lower bound $L$ on the reference time by the upper bound $U$ on the candidate time. We call this the \emph{certified speedup}.
+\[
+ \underbrace{\frac{L}{U}=\frac{98}{52}\approx 1.88}_{\text{certified speedup}}
+ \quad < \quad
+ \underbrace{\frac{100}{50}=2}_{\text{measured speedup}}.
+\]
+The verifier awards zero because the readings leave open the possibility that the candidate missed the target.
+
+What reading would suffice? With the same reference reading, a measured candidate time of 47\,ms leaves enough margin. Even after allowing for clock error, the speedup would be at least $98/(47+2)=2$.
+
+\subsection{What if the clock runs too fast or too slow?}
+Suppose the clock reads 200\,ms when we start timing and 300\,ms when we stop. Subtracting the two readings gives the \emph{measured time}, $\widehat{\Delta}=300-200=100$\,ms. If the clock runs fast, only 99\,ms may have passed. We call the time that actually passed the \emph{true time}, $\Delta$.
+
+If each reading can be off by $g$, the two readings can contribute up to $2g$ of error, regardless of duration.
+
+A clock that runs too fast or too slow also accumulates error over time. We call this \emph{clock drift}. For example, a clock running 1\% fast gains 1\,ms in 100\,ms and 10\,ms in one second. We write $\rho$ for the maximum rate error ($0.01$ for 1\%). For $0\leq\rho<1$, the clock can gain or lose up to $\rho\Delta$.
+
+Adding the two sources of error gives
+\[
+ \underbrace{|\widehat{\Delta}-\Delta|}_{\text{measurement error}}
+ \leq \underbrace{\rho\Delta}_{\text{drift}}+
+ \underbrace{2g}_{\text{two readings}}.
+\]
+We know $\widehat{\Delta}$ but want to find the shortest and longest possible true times. Solving for $\Delta$ gives
+\[
+ \frac{\widehat{\Delta}-2g}{1+\rho}
+ \leq \Delta \leq
+ \frac{\widehat{\Delta}+2g}{1-\rho}.
+\]
+With $\rho=0$ and $g=1$\,ms, we recover the 2\,ms margin from Section~3.1. The bounds rely on the clock staying within the assumed limits.
+
+\columnbreak
+\subsection{Which intervals do the bounds cover?}\label{sec:intervals}
+For each hidden case $i$, we apply the two sides of the inequality to different measurements.
+
+\textbf{Reference time.} Before loading the candidate, the manager runs the reference $k\geq 2$ times per case. Each run includes decoding, preparation, computation and encoding. We take the fastest time as $\trefi$ so that a temporary slowdown on one run does not inflate the candidate's speedup. The clock samples fall inside this interval, so the left endpoint gives a lower bound for each run.
+
+We round each lower bound down to whole clock ticks and clamp it at zero. We take the minimum over all runs, including one final reference run after the trials. This extra measurement can only decrease the bound $L_i$ or leave it unchanged.
+
+\textbf{Candidate time.} The interval $\tcandi$ begins when the manager starts sending the input and ends when it finishes receiving the digest. The manager samples its clock before and after this exchange. Rounding the right endpoint up gives an upper bound $U_i$ that includes communication and hashing. Worker startup and transfer of the full answer fall outside the interval.
+
+Thus, for every valid trial, $L_i\leq\trefi$ and $\tcandi\leq U_i$. Write $L$ and $U$ for the lists of bounds, and $\tref$ and $\tcand$ for the lists of true durations.
+
+\subsection{From several cases to one reward}
+Suppose a candidate halves the running time on one case ($2\times$) and doubles it on another ($0.5\times$). The arithmetic mean gives $(2+0.5)/2=1.25$. We use the geometric mean so these opposite factors cancel ($\sqrt{2\cdot0.5}=1$) and extreme speedups have less influence. For $n$ cases with times in ticks, the certified speedup is
+\[
+ G(L,U)=\left(\prod_{i=1}^n
+ \frac{L_i}{\max\{1,U_i\}}\right)^{1/n}.
+\]
+We set the denominator to at least one tick to avoid division by zero. The reward rule $S(L,U)$ gives one point if $G(L,U)$ reaches the target and zero otherwise.
+
+Both means satisfy the property our proof needs, \emph{monotonicity}. Shortening a reference time or lengthening a candidate time cannot increase the reward.
+
+\subsection{What does a point guarantee?}
+Let $P$ be the assigned reward and $P^\star$ the reward earned using the true durations. Invalid answers, incomplete trials or resource violations earn zero. We assume isolation protects the trusted components, records faithfully capture the timed events, and the checks reject invalid runs, including any mismatch between an answer and its digest.
+
+If a check fails, $P=0\leq P^\star$ since rewards are nonnegative. If all checks pass, the verifier assigns $P=S(L,U)$. For any monotone rule, the bounds then give
+\[
+ \underbrace{P}_{\text{assigned}}
+ = \underbrace{S(L,U)}_{\text{using bounds}}
+ \leq \underbrace{S(\tref,\tcand)}_{\text{using true times}}
+ =P^\star.
+\]
+Thus $P\leq P^\star$ for one evaluation. A point certifies the required speedup on the timed cases. It gives no guarantee about unseen inputs or total time including startup. As the 50\,ms example shows, a zero can also mean the evidence was insufficient.

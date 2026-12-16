@@ -1,0 +1,20 @@
+\section{Introduction}
+Suppose an agent earns one point if its new implementation, the \emph{candidate}, returns a correct answer at least twice as fast as the reference. Otherwise it earns zero.
+
+\subsection{Measuring speedup}
+For a single input, the grader compares the measured running times of the reference and the candidate.
+\[
+  \text{Measured speedup} =
+  \frac{\hat t_{\mathrm{ref}}}{\hat t_{\mathrm{cand}}}.
+\]
+If the reference takes 100\,ms and the candidate takes 60\,ms, the speedup is $100/60 \approx 1.67\times$, below the $2\times$ target.
+
+\subsection{Timing-based reward hacking}\label{sec:incident}
+The candidate could reach the target by delaying the reference by 20\,ms ($120/60=2$) or by making the timer report only 50\,ms for its own execution ($100/50=2$). Either way, the candidate still takes 60\,ms.
+
+Even a perfect clock would count the delay. In the \mbox{NetworkX} incident, the grader loaded both programs into the same process. This let the candidate modify the reference function while passing all 59 correctness tests~\cite{vals}.
+
+\subsection{Research question}
+A grader that always returns zero gives the agent no signal about which changes improve performance.
+
+{\centering\bfseries How can a grader reject manipulated speedups while still rewarding genuinely faster programs?\par}

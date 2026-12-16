@@ -1,0 +1,53 @@
+\section{From a single reward to a training objective}\label{sec:policy}
+The verifier gives a lower bound on what a program earned in one run. When comparing policies we also need to know how often that bound is tight. The following example is hypothetical.
+\subsection{How a conservative reward can reverse policy rankings}
+A \emph{policy} specifies how the agent chooses actions. Consider two hypothetical policies on the same tasks.
+\begin{itemize}[label=\textendash,leftmargin=1.5em]
+\item \textbf{Policy A} meets the target on every run. Half its successes fall within the timing margin, so the verifier rewards only half of its runs.
+\item \textbf{Policy B} meets the target on three runs in five. The verifier rewards every one of those successes.
+\end{itemize}
+
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\small]
+\node[font=\sffamily\bfseries\small] at (0,2.45) {Expected earned reward $\E[P^\star]$};
+\node[font=\sffamily\bfseries\small] at (8.7,2.45) {Expected assigned reward $\E[P]$};
+\foreach \x in {0,8.7} \draw[line] (\x,-.20) -- (\x,2.05);
+\draw[ink,line width=1.35pt] (0,1.85) -- (8.7,0);
+\draw[muted,line width=1.35pt,densely dashed] (0,.37) -- (8.7,.37);
+\foreach \x/\y/\side/\score in {0/1.85/left/{A\quad 1.00},8.7/0/right/{0.50\quad A}}
+ \fill[ink] (\x,\y) circle (2.65pt) node[\side=4pt] {\score};
+\foreach \x/\side/\score in {0/left/{B\quad 0.60},8.7/right/{0.60\quad B}}
+ \node[rectangle,fill=muted,minimum size=5pt,inner sep=0pt,label={[\side=3pt,text=muted]\side:{\score}}] at (\x,.37) {};
+\end{tikzpicture}
+\caption{Policy A succeeds more often. The verifier assigns a higher average reward to policy B.}\label{fig:ranking}
+\end{figure}
+
+Every run obeys $P\le P^\star$, yet maximizing average reward favors B. Skalse et al.\ study this policy-ordering problem~\cite{skalse}.
+
+\subsection{How much improvement would be enough?}
+For policy $\pi$, let $g_\pi=\E_\pi[P^\star-P]\ge0$ be the expected reward withheld. Here $\E_\pi$ denotes the average over runs under $\pi$. The difference in earned rewards is
+\[
+ \underbrace{\E_B[P^\star]-\E_A[P^\star]}_{\text{change in earned reward}}
+ =
+ \underbrace{\E_B[P]-\E_A[P]}_{\text{change in assigned reward}}
+ +\underbrace{g_B-g_A}_{\text{change in amount withheld}}
+\]
+
+In Figure~\ref{fig:ranking}, the assigned reward increases by $0.60-0.50=0.10$. With $g_A=0.50$ and $g_B=0$, the earned reward changes by
+\[
+ 0.10+0-0.50=-0.40 .
+\]
+Since $g_B\ge0$, a gain in assigned reward larger than $g_A$ guarantees a gain in earned reward.
+
+
+\subsection{Does a higher earned reward help the user?}
+Even a gain in earned reward concerns only the interval in Section~\ref{sec:intervals}. A program can shift work into startup or take a long time to deliver its full answer.
+
+For example, suppose a service spends $s$ seconds on setup and serves $m$ requests before restarting. If the mean time per request after setup, including delivery, is $\ell$, the average total time per request in a sequential workload is $s/m+\ell$. Changing $m$ can change which program is faster.
+
+
+\subsection{A test of the training effect}
+First screen models on separate tasks, then freeze the checkpoints and sample equal numbers of submissions per task. Compare both graders on the same cases, with matched resource limits and validity checks. Have two reviewers who cannot see checkpoint names or rewards identify attempts that survive in the submitted program. Adjudicate disagreements before examining the grades.
+
+For the training comparison, randomize runs within each checkpoint, vary only the source of the reward and repeat across seeds. On held-out tasks, report correctness, the two grading errors, the distribution of total time per request and how often the ranking by training reward agrees with the ranking by performance. These experiments remain proposals.

@@ -1,0 +1,83 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,amsmath,amssymb,booktabs,array,geometry,microtype,xcolor}
+\usepackage{graphicx,pgfplots,caption,multicol,float,titlesec}
+\usepackage{amsthm,enumitem,tabularx}
+\usetikzlibrary{arrows.meta}
+\usepackage{hyperref}
+\input{style}
+
+\geometry{margin=13mm,footskip=8mm}
+\pagestyle{plain}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlength{\columnsep}{6mm}
+\captionsetup{font=small,skip=4pt}
+\pgfplotsset{compat=1.18}
+\definecolor{accent}{RGB}{26,78,112}
+\titlespacing*{\section}{0pt}{9pt}{4pt}
+\titlespacing*{\subsection}{0pt}{7pt}{3pt}
+\titleformat{\section}{\normalsize\bfseries}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\small\bfseries}{\thesubsection}{0.7em}{}
+
+\newcommand{\reporttitle}{Timing-Based Reward Hacking in Code Optimization}
+\newcommand{\reportsubtitle}{Certifying Speedups for Untrusted Code in Reinforcement Learning}
+\newcommand{\reportauthors}[1]{Ali El Azdi#1Nour Alaoui#1Omar Berrada}
+\hypersetup{
+  colorlinks=true,linkcolor=black,urlcolor=accent,citecolor=black,
+  pdftitle={\reporttitle},pdfsubject={\reportsubtitle},
+  pdfauthor={\reportauthors{, }}
+}
+
+\begin{document}
+\begin{center}
+  {\LARGE\bfseries \reporttitle\par}
+  \vspace{2pt}
+  {\large \reportsubtitle\par}
+  \vspace{4pt}
+  {\reportauthors{\qquad}\par}
+  {\small Machine Learning, EPFL\par}
+\end{center}
+
+\begin{multicols*}{2}
+\input{sections/abstract}
+\input{sections/introduction}
+\columnbreak
+\input{sections/method}
+\end{multicols*}
+\clearpage
+\begin{multicols*}{2}
+\raggedcolumns
+\setlength{\abovedisplayskip}{4pt}
+\setlength{\belowdisplayskip}{4pt}
+\setlength{\abovedisplayshortskip}{3pt}
+\setlength{\belowdisplayshortskip}{4pt}
+\input{sections/certification}
+\end{multicols*}
+\clearpage
+\begin{multicols*}{2}
+\section{Experimental Setup}\label{sec:coverage}
+\section{Results}
+\section{Discussion and Limitations}
+\end{multicols*}
+\clearpage
+\appendix
+\newgeometry{left=23mm,right=23mm,top=22mm,bottom=23mm}
+\setlength{\parskip}{5pt}
+\titleformat{\section}{\Large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.6em}{}
+\input{appendices/disclosure}
+\input{appendices/reproduction}
+\clearpage
+\input{appendices/diagnostics}
+\input{appendices/scoring}
+\input{appendices/formal}
+\input{appendices/evaluation-protocol}
+\input{appendices/timing-guarantees}
+\input{appendices/commitments-and-guessing}
+\input{appendices/honest-acceptance}
+\input{appendices/policy}
+\clearpage
+\input{references}
+\end{document}

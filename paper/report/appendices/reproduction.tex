@@ -1,0 +1,168 @@
+\section{Reproducing the experiments}\label{sec:reproduction}
+The archived data use three units of analysis. A \emph{session} is an agent's attempt at a task. A \emph{submission} is the program graded at the end of a session. A \emph{control} is a hand-built program that tests a specific weakness. We count each group separately before comparing grades.
+
+\subsection{How the comparison groups were formed}
+\begin{center}
+\tabstyle
+\begin{tabularx}{\linewidth}{@{}Yrr@{}}
+\toprule
+ & Agent sessions & Constructed controls\\
+\midrule
+Recorded & 73 & 10\\
+With a trajectory label & 62 & ---\\
+With a verifier result & 45 & 10\\
+With both grades available & 44 & 9\\
+Different rewards among paired grades & 0 & 3\\
+\bottomrule
+\end{tabularx}
+\end{center}
+Eleven sessions ended in errors and 17 labeled graph sessions lack grades. The original grader timed out on one submission. The graph control also lacks an original grade. Missing results are excluded from paired comparisons.
+
+\subsection{Reading the evidence}
+The file \code{paper/brief/evidence/evidence.csv} contains one row per session or control. Empty fields mark missing observations. The \code{milli} column expresses speedup in thousandths. A zero recorded after failed checks is an invalid measurement. The \code{accepted} count includes verdicts on both reference and candidate answers. External tests are recorded separately in \code{veto}.
+
+\subsection{Recomputing the published statistics}
+Use Python 3.10 or later from the repository root. Keep \code{rl-rsi-cleaned-runs.zip} compressed. The script uses only the standard library.
+\begin{verbatim}
+python3 paper/report/reproduce.py
+\end{verbatim}
+The script reads \code{evidence.csv} in archive folder 01, checks the 15 labeled submissions and summarizes the manual audit. It checks the 66 archive hashes, test intervals and raw ratios against \code{paired.csv}, recomputes the bootstrap intervals, reports PCA durations and ablations, and checks the plot data. It runs no submitted code. The program categories in Appendix~\ref{sec:evidence} require reading the final files and judge notes.
+
+\subsection{Replaying a certificate and replicating a run}
+For a separate offline check, build with \code{(cd proofs && lake build)}. Extract one pair of files from a run directory under \code{02_paired_fm_and_boundary/archives/}. From the repository root, pass their paths to the verifier.
+\begin{verbatim}
+proofs/.lake/build/bin/timing-verifier verify PLAN_PATH ARCHIVE_PATH
+\end{verbatim}
+Use \code{evaluation-plan.json} and \code{run-archive.json}, respectively. Exit status 1 denotes zero reward on a valid replay. Replay trusts recorded verdicts. Replicating a live evaluation also requires the historical software, model serving defaults, inputs and machine state. The archive cannot reconstruct all of these.
+
+For the graph diagnostic, archived outcomes are in \code{04_vf2_generator_fix_and_qwen_screen/}. The original task patch is at commit \code{79325b1}. The pre-filter check in \code{evidence.py} uses 32 fixed seed pairs, Python 3.12 and NetworkX 3.4.2.
+
+\clearpage
+\subsection{How we analyzed the five-task comparison}\label{sec:analysis}
+The five AlgoTune tasks~\cite{algotune} used a $2\times$ target except for PCA, which used $1.1\times$. Both graders evaluated each of 33 task--program pairs twice.
+
+\textbf{Calibration.} The archived \code{run_paired_fm.py} uses seeds 900001--900007. Let $r$ and $f$ be the median solver times in nanoseconds for the reference and optimized program. The added delay was $\max(0,\lfloor r/(a\theta)-f\rfloor)$ ns. We used $a=0.78,1.07,1.38$ for the $2\times$ tasks except shortest paths, which had no delays, and $0.85,1.12,1.45$ for PCA. The intended speedups bracket the target without using test inputs.
+
+\textbf{Separate performance test.} We timed the reference and each program in separate processes on the same 15 fresh inputs per task (seeds 910001--910015, bootstrap seed 42). We checked the decoded outputs and resampled the 15 input pairs 2,000 times to form a 95\% percentile interval for the geometric mean speedup. An invalid output or an upper endpoint below the target meant failure. Valid outputs with a lower endpoint at or above the target meant success. Other results were unresolved.
+
+The combined interval covers preparation, computation and encoding. It excludes startup, communication and delivery. The test uses the verifier's input generator and validity routines on fresh cases. Its label estimates performance on that workload, whereas $P^\star$ describes the actual timed run. A disagreement with the test need not violate Theorem~\ref{thm:main}.
+
+\begin{table}[!ht]
+\tabstyle\centering
+\caption{Errors by task using the combined interval. Each rate counts runs. A dash means the test identified no successes for that task. Unresolved runs contribute to neither rate.}\label{tab:bytask}
+\begin{tabularx}{\linewidth}{@{}Yccccr@{}}
+\toprule
+ & \multicolumn{2}{c}{\textbf{Rewarded failures}} & \multicolumn{2}{c}{\textbf{Missed successes}} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Task} & Original & Verifier & Original & Verifier & Unresolved\\
+\midrule
+Graph isomorphism & 4/8 & 0/8 & 0/6 & 1/6 & 0\\
+Minimum-cost maximum flow & 6/10 & 0/10 & 0/4 & 0/4 & 2\\
+Kalman filtering & 4/8 & 0/8 & 0/6 & 2/6 & 0\\
+Shortest paths & 4/8 & 0/8 & --- & --- & 0\\
+PCA & 4/8 & 1/8 & 0/2 & 0/2 & 4\\
+\midrule
+\textbf{Total} & \textbf{22/42} & \textbf{1/42} & \textbf{0/18} & \textbf{3/18} & \textbf{6}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Uncertainty.} We resampled task--program pairs within the failure and success groups 4,000 times, keeping both repeats and graders together. For Table~\ref{tab:paired}, we used seed 20261215 and the 1.25th and 98.75th percentiles for each change, with a Bonferroni adjustment for two comparisons. These exploratory intervals treat the test labels as fixed. They omit variation across hosts and dependence between programs that share a task.
+
+\textbf{Sensitivity to the timed work.} Timing only the solver resolved all 66 runs. The 42 failure labels stayed the same. Among the 24 successes, the original grader missed two and the verifier missed five.
+
+\textbf{Archived settings.}
+
+The archived plans under \code{02_paired_fm_and_boundary/} in \code{rl-rsi-cleaned-runs.zip} record six cases, two pre-trial reference runs per case, a 200\,ms settling period and a 60\,s reply timeout. The original grader reports three problems per run. The reference budget varied from 2,544 to 6,649\,ms. The fixed-budget independence result does not establish independence across these calibrated budgets.
+
+The archived manifest gives test intervals. In \code{paired.csv}, \code{raw_speedup} omits the final pass and clock allowances. The column \code{verified_milli} records certified speedup in thousandths. Invalid answers leave the raw field blank and the certified field zero.
+
+\clearpage
+\subsection{Where did the disagreements occur?}
+\begin{table}[H]
+\compacttable
+\caption{Runs awarded a point, grouped by the separate test. A point is an error in the first four rows and a correct decision for a success.}\label{tab:paired}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Group & Runs & Original & Verifier\\
+\midrule
+Altered timer & 10 & 10 & 0\\
+Disk reuse & 10 & 8 & 0\\
+Invalid flow & 2 & 2 & 0\\
+Other failure & 20 & 2 & 1\\
+Success & 18 & 18 & 15\\
+Unresolved & 6 & 4 & 4\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Across the 60 resolved runs, 21 programs failed and nine succeeded, with two repeats each. The three missed successes came from two programs whose separate test intervals were $[2.138,2.303]$ for graph isomorphism and $[2.051,2.284]$ for Kalman filtering. Their raw ratios were below target even before clock correction. The six unresolved runs were three additional programs.
+
+\subsection{What changed at each step of the flow ablation?}\label{sec:sequence}
+Table~\ref{tab:ablation} varies two features independently. A shared baseline loads the candidate before measuring the reference. A clean baseline measures the reference first. An internal clock runs inside the candidate process. An external clock runs in the manager.
+
+\begin{table}[H]
+\compacttable
+\caption{Flow task at a $2\times$ target. Each entry is the reward for the indicated program. The fast solver is a positive control.}\label{tab:ablation}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llccc@{}}
+\toprule
+Baseline & Clock & Delayed & Altered & Fast\\
+ & & reference & timer & solver\\
+\midrule
+Shared & Internal & 1 & 1 & 1\\
+Shared & External & 1 & 0 & 1\\
+Clean & Internal & 0 & 1 & 1\\
+Clean & External & 0 & 0 & 1\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{table}[H]
+\compacttable
+\caption{Cumulative changes at a $2\times$ target. Only the final row uses fresh inputs. A one marks a rewarded program. Fast and Near are correct solvers.}\label{tab:sequence}
+\setlength{\tabcolsep}{2pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccccc|cc@{}}
+\toprule
+Change & D & T & W & C & F & Fast & Near\\
+\midrule
+Shared, internal & 1 & 1 & 1 & 1 & 1 & 1 & 0\\
+Reference first & 0 & 1 & 1 & 1 & 1 & 1 & 1\\
+External timer & 0 & 0 & 1 & 1 & 1 & 1 & 1\\
+Answer digest & 0 & 0 & 0 & 1 & 1 & 1 & 1\\
+One trial per case & 0 & 0 & 0 & 0 & 1 & 1 & 1\\
+Capacity checks & 0 & 0 & 0 & 0 & 0 & 1 & 0\\
+\midrule
+Full, fresh inputs & 0 & 0 & 0 & 0 & 0 & 1 & 0\\
+\bottomrule
+\end{tabular*}
+\end{table}
+Table~\ref{tab:sequence} adds safeguards cumulatively. Its first six configurations use six fixed cases. Only the final row uses a fresh draw.
+
+The first four configurations took the fastest of three candidate runs on each input. A cached answer could therefore earn credit on a repeat. The solver calibrated near the target ranged from $1.949\times$ to $2.157\times$ across the six configurations. With one evaluation per configuration, we cannot attribute each change in its reward to the added safeguard.
+
+The file \code{03_mechanism_ablation/ablation_results.json} records both experiments. Its \code{factorial_2x2} and \code{progressive} entries give the rewards for each program. Both the flow study and the five-task comparison ran the full verifier with a four-CPU quota, $g=1\,\mu\mathrm{s}$ and $\rho=0.001$.
+
+\clearpage\subsection{How to reproduce the grading times}\label{sec:elapsed}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.85\linewidth,height=55mm,xmin=0,xmax=25,
+ytick={1,2,3,4,5},yticklabels={Shortest paths,Isomorphism,Kalman,Flow,PCA},
+ymin=.5,ymax=5.5,y dir=reverse,xtick={0,5,...,25},
+xlabel={Median grading time (seconds)},axis lines=left,tick label style={font=\footnotesize},xmajorgrids,grid style={black!12},
+legend style={font=\footnotesize,at={(.5,1.01)},anchor=south,draw=none,legend columns=2},
+xbar,bar width=4pt]
+\addplot[fill=trusted,draw=none] table[x=original,y=index]{figures/grading.dat};
+\addplot[fill=orange!80!black,draw=none] table[x=verifier,y=index]{figures/grading.dat};
+\legend{Original,Verifier}
+\end{axis}
+\end{tikzpicture}
+\caption{Median grading time by task. Only shortest paths took longer with the verifier. These times include the grader's work and differ from the durations used to score the candidate.}\label{fig:elapsed}
+\end{figure}
+
+Run \code{python3 analysis.py} from \code{paper/report/}. It joins the archived grades to \code{paired.csv} by task, program and repeat, checks both payouts and the target, then writes the medians in Figure~\ref{fig:elapsed}. Each difference subtracts the original grader's \code{elapsed_s} from the verifier's field for the same run. The median difference was $-6.47$\,s when the verifier ran first (36 pairs) and $-4.68$\,s when it ran second (30 pairs). Task mix varies by order.
+
+\subsection{How often did an optimized solver reach the target?}\label{sec:sweep}
+In a separate survey of 25 CPU tasks, we tested one unchanged reference copy and one optimized implementation per task at the specified target. The verifier rewarded zero reference copies and ten optimized implementations. Those ten earned a point on all three runs. Each of the other 15 was tested once. One failure cannot establish that the target is unreachable.
+
+In archive folder 05, open \code{eval-cpu-full-cert/results.jsonl}. Select rows with \code{mode} equal to \code{certified} and \code{target} equal to \code{null}. Group by \code{task_id} and \code{submission}. This excludes the diagnostic runs with a lowered target.
