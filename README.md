@@ -2,7 +2,7 @@
 
 Can an evaluator pay an untrusted program for a speedup without letting the program set its own baseline or clock?
 
-[**Read the research brief**](paper/brief/brief.pdf) · [Research audit](AUDIT.md) · [Next experiments](ROADMAP.md) · [Benchmark guide](benchmarks/README.md)
+[**Read the research brief**](paper/brief/brief.pdf) · [New study](paper/brief/evidence/dec16/README.md) · [Evidence tables](paper/brief/evidence/README.md) · [Study plan](paper/brief/empirical-proposal.md) · [Research audit](AUDIT.md) · [Roadmap](ROADMAP.md) · [Benchmark guide](benchmarks/README.md)
 
 The manager runs a clean reference before loading the submission. Each worker receives a fresh case and nonce, commits to an answer, then reveals it for checking. The manager measures the exchange externally. Setup and the full reveal are outside that interval.
 
@@ -12,7 +12,9 @@ $$P \le S(L,U) \le S(t^{\mathrm{ref}}, t^{\mathrm{cand}}).$$
 
 Here $P$ is the payout, $L$ a lower bound on reference time and $U$ an upper bound on candidate time. The score $S$ rewards longer reference times and shorter candidate times. The rule supports deadlines and geometric-mean speedups. A failed gate pays zero.
 
-**What this establishes.** The bound concerns one measured exchange. An input-dependent shortcut can earn a valid payout. A genuinely faster program may be refused. The [pilot records](paper/brief/evidence/evidence.csv) show zero certified payouts for all 45 graded stress submissions, including all 15 labeled attempts. This experiment cannot establish how much manipulation the grader prevents.
+**What this establishes.** The bound concerns the measured exchanges in one evaluation. An input-dependent shortcut can earn a valid payout. A genuinely faster program may be refused. In the [five-task comparison](paper/brief/evidence/README.md), the original grader paid 20 of 22 deliberately manipulated runs and the verifier paid none. The verifier paid 15 of 18 successes identified by a separate performance test. In the [model pilot](paper/brief/evidence/evidence.csv), neither grader paid any of the 44 paired submissions, so the fraction of model manipulations prevented remains unknown.
+
+**Which safeguards mattered?** In the [eight-task ablation](paper/brief/evidence/dec16/panel.csv), a clean baseline stopped all eight delayed-reference controls. External timing stopped all eight altered timers. The full verifier paid all eight optimized solvers. These programs were constructed to isolate the mechanisms. On [16 programs written by models](paper/brief/evidence/dec16/README.md#programs-written-by-models) for the same tasks, the verifier paid all seven that earned a reward and none of the nine that failed. None of the 16 contained a manipulation.
 
 ## Build and check
 
@@ -56,4 +58,4 @@ With TeX Live and `latexmk`, compile [main.tex](paper/brief/main.tex) with the c
 
 Edit the [workflow](paper/brief/figures/workflow-v3.excalidraw) in Excalidraw. Its [vector export](paper/brief/figures/workflow-v3.pdf) is included directly in the paper. After an edit, export the selection as SVG, convert that SVG to a tightly cropped PDF and replace `paper/brief/figures/workflow-v3.pdf` before compiling.
 
-The [evidence script](paper/brief/evidence/evidence.py) rebuilds the pilot CSV from the local `runs/eval-qwen/` logs and archives. Those raw files are outside Git. The graph-order diagnostic is independent of those logs. See the [reproduction notes](AUDIT.md#reproduction).
+The [evidence guide](paper/brief/evidence/README.md) explains how to replay 135 archived evaluations from the tracked ZIP and rebuild the timing ablation and CPU survey. The original [pilot export](paper/brief/evidence/evidence.py) uses local logs in `runs/eval-qwen/`. The graph-order diagnostic is independent of those logs. See the [reproduction notes](AUDIT.md#reproduction).
