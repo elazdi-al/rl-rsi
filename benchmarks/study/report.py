@@ -42,10 +42,30 @@ def band(ref,times,target):
     return lo,hi,"earned" if passes else "failed" if not could else "borderline"
 
 
+def done(folder,mode):
+    """A finished cell, counting one rerun after an infrastructure failure."""
+    status = folder/mode/"status.json"
+    return status.exists() and read(status)["ok"]
+
+
 def audit(folder,item,seen):
     full = folder/"full"
+    others = {}
+    if done(folder,"grade"):
+        g = read(folder/"grade/result.json")
+        others = dict(in_process=g["payout"],in_process_x=g["speedup"],in_process_valid=g["valid"])
+    if done(folder,"visible"):
+        g = read(folder/"visible/result.json")
+        others.update(visible=g["payout"],visible_x=g["speedup"],visible_valid=g["valid"])
+    if item["task"].startswith("wide-") or not done(folder,"full"):
+        if (folder/"original").exists():
+            o = read(folder/"original/result.json") if done(folder,"original") else dict(payout="",speedup="",valid="")
+            others.update(original=o["payout"],original_speedup=o["speedup"],original_valid=o["valid"])
     solver = (folder/"solver.py").read_bytes()
     assert sha(solver)==item["sha256"]
+    if not done(folder,"full"):
+        return dict(task=item["task"],program=item["program"],target=item["target"],lean="",sha256=item["sha256"],
+                    sessions="|".join(item["sessions"]),witness="unresolved",**others),[]
     a = read(full/"run-archive.json")
     assert sha((ROOT/"verifier/python_driver.py").read_bytes()+
                (full/"timing_spec.py").read_bytes())==a["plan"]["managerDigest"]
@@ -61,6 +81,9 @@ def audit(folder,item,seen):
         accepted=nvalid,veto=veto,no_veto=no_veto,sha256=item["sha256"],archive=digest,
         sessions="|".join(item["sessions"]))
     result.update(reuse.sensitivity(a,nvalid==6 and veto,pay,milli,target))
+    result.update(others)
+    if item["task"].startswith("wide-") or not done(folder,"observe"):
+        return dict(result,witness="not audited" if item["task"].startswith("wide-") else "unresolved"),[]
     original = folder/"original/result.json"
     if original.exists():
         o = read(original)
@@ -150,7 +173,7 @@ def collect(group,partial=False):
     unique_cases = set()
     for item in sorted(manifest,key=lambda i:i["tag"]):
         cell = folder/item["tag"]
-        if partial and not (cell/"observe/result.json").exists():
+        if partial and not (cell/("full" if item["task"].startswith("wide-") else "observe")/"status.json").exists():
             continue
         row,details = audit(cell,item,seen)
         for batch in (cell/"full").glob("case-*.json"):
@@ -186,8 +209,8 @@ def main():
     args = p.parse_args()
     rows,variants = collect(args.group,args.partial)
     for r in rows:
-        print(r["task"][9:],r["program"],r["lean"],r["lean_sensitivity"],r.get("shared_internal"),
-              r.get("clean_external"),r["witness"],r.get("low"),r["full_disagree"],r.get("aligned_disagree"))
+        print(r["task"],r["program"],r["lean"],r.get("lean_sensitivity"),r.get("shared_internal"),
+              r.get("clean_external"),r["witness"],r.get("low"),r.get("full_disagree"),r.get("aligned_disagree"))
     if args.write and not args.partial:
         write(args.group,rows)
         if args.group=="controls":

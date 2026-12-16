@@ -24,6 +24,12 @@ SERVE = ROOT/"benchmarks/eval/serve_model.py"
 ROUND = os.environ.get("RL_RSI_ROUND","screen")
 TASKS,SAMPLES,WALL,PARALLEL,FOLDER = dict(screen=(PANEL,(1,),68*60,4,""),hard=(BANK,(1,2),95*60,8,"hard-"))[ROUND]
 SESSIONS,ENDPOINTS = BASE/(FOLDER+"sessions"),BASE/(FOLDER+"endpoints")
+# A second pass over slots the first pass never started. The first cost $14. At its measured rates of $0.00079/s per
+# server and $0.0058 per sandbox minute, 66 minutes and 24 sessions cost at most $11, which keeps the round under $25.
+RESUME = os.environ.get("RL_RSI_RESUME")=="1"
+if RESUME:
+    TASKS,WALL = [t for t in TASKS if any(not list((SESSIONS/label/t).glob(f"*/s{s}/trace.json"))
+                                          for label in REVISIONS for s in SAMPLES)],66*60
 COUNT = len(TASKS)*len(SAMPLES)*len(REVISIONS)
 CPU, RAM, GPU = 0.00003942, 0.00000667, 0.000747
 # Both endpoints, hard CPU and RAM maxima, 1 min extra shutdown, all sandbox
@@ -68,7 +74,7 @@ def arm(label):
             raise RuntimeError("missing pinned download "+label)
         time.sleep(5)
     app = "rl-rsi-serve-"+name.replace(".","-")
-    out = ENDPOINTS/label
+    out = ENDPOINTS/(label+"-2" if RESUME else label)
     out.mkdir(parents=True)
     env = dict(os.environ, RL_RSI_REVISION=REVISIONS[label], RL_RSI_PANEL="1")
     start = time.monotonic()
@@ -109,7 +115,7 @@ def main():
     qualify()
     if "canaries passed" not in (BASE/"canaries.log").read_text():
         raise RuntimeError("sandbox checks missing")
-    if SESSIONS.exists() or ENDPOINTS.exists():
+    if (SESSIONS.exists() or ENDPOINTS.exists()) and not RESUME:
         raise RuntimeError("Refusing to overwrite or repeat the screen")
     if any(a.startswith("rl-rsi-serve-") for a in active()):
         raise RuntimeError("existing inference server")

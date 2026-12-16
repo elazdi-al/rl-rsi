@@ -12,6 +12,14 @@ from report import DEST,read,reuse,write
 from summary import table
 
 
+FIRST = ["controls","delays","transfer","stability","disputed","screen"]
+SECOND = ["breadth","wild","curve","hard","refused"]
+
+
+def groups():
+    return [g for g in FIRST+SECOND if (DEST/(g+".csv")).exists()]
+
+
 def put(z,path):
     assert path.is_file() and not path.is_symlink()
     key = str(path.relative_to(BASE))
@@ -19,10 +27,9 @@ def put(z,path):
 
 
 def build():
-    groups = ["controls","delays","transfer","stability","disputed","screen"]
     rows = []
     with ZipFile(DEST/"certificates.zip","w") as z,ZipFile(BASE/"answers.zip","w") as local:
-        for name in groups+["incident"]:
+        for name in groups()+["incident"]:
             manifest = BASE/name/"manifest.json"
             if manifest.exists():
                 put(local,manifest)
@@ -32,10 +39,12 @@ def build():
                 else:
                     tag,mode = row["task"]+"__"+row["program"],"full"
                 cell = BASE/name/tag
-                for filename in ("evaluation-plan.json","run-archive.json","result.json"):
-                    put(z,cell/mode/filename)
+                if name=="incident" or row["lean"]!="":
+                    for filename in ("evaluation-plan.json","run-archive.json","result.json"):
+                        put(z,cell/mode/filename)
                 for m in (mode,"observe","original"):
-                    if not (cell/m).is_dir():
+                    # The second round holds 35 GB of answers. They stay in the study directory.
+                    if name in SECOND or not (cell/m).is_dir():
                         continue
                     for p in sorted((cell/m).iterdir()):
                         if p.suffix in (".json",".bin",".py"):
@@ -45,6 +54,8 @@ def build():
                     sub = status.parent.name
                     if sub=="smoke":
                         outcome = "two-cpu smoke only"
+                    elif name in SECOND:
+                        outcome = "complete" if r["ok"] else "failed, run once more" if "attempt" in sub else "failed, unresolved"
                     elif "attempt" in sub and sub.startswith("original"):
                         assert "Filesystem health check failed" in (status.parent/"original.log").read_text()
                         outcome = "scratch directory failure"
@@ -60,12 +71,14 @@ def build():
 def verify():
     seen = set()
     with ZipFile(DEST/"certificates.zip") as z,tempfile.TemporaryDirectory() as tmp:
-        for group in ["controls","delays","transfer","stability","disputed","screen","incident"]:
+        for group in groups()+["incident"]:
             for row in table(group):
                 if group=="incident":
                     tag,mode = row["role"],"incident"
                 else:
                     tag,mode = row["task"]+"__"+row["program"],"full"
+                    if row["lean"]=="":
+                        continue
                 dest = Path(tmp)/"grade"
                 dest.mkdir(exist_ok=True)
                 for filename in ("evaluation-plan.json","run-archive.json","result.json"):

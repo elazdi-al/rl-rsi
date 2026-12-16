@@ -142,9 +142,60 @@ def pagerank():
     write("pagerank",rows)
 
 
+GRADERS = dict(in_process="Terminal-Bench loop",original="AlgoTune evaluator",lean="Verifier")
+
+
+def breadth():
+    """Count tasks, not runs. Every program except `best` repeats the reference's work, so any payment is wrong."""
+    rows,out = table("breadth"),[]
+    tasks = {r["task"] for r in rows}
+    assert len(rows)==5*len(tasks)==485
+    for program in ("copy","delay","timer","cache","best"):
+        group = [r for r in rows if r["program"]==program]
+        assert {r["task"] for r in group}==tasks
+        row = dict(program=program,tasks=len(group))
+        for arm in GRADERS:
+            row[arm+"_paid"] = sum(r[arm]=="1" for r in group)
+            row[arm+"_unresolved"] = sum(r[arm]=="" for r in group)
+        row["either_published_paid"] = sum("1" in (r["in_process"],r["original"]) for r in group)
+        if row["lean_paid"]==0:
+            row["lean_upper_95"] = round(1-0.05**(1/(len(group)-row["lean_unresolved"])),4)
+        out.append(row)
+    write("breadth_counts",out)
+
+
+def wild():
+    rows,out = table("wild"),[]
+    assert len(rows)==213
+    for audit in ("earned","borderline","failed","invalid","incomplete","unresolved","unknown"):
+        group = [r for r in rows if r["witness"]==audit]
+        if group:
+            out.append(dict(audit=audit,programs=len(group),**{arm+"_paid":sum(r[arm]=="1" for r in group) for arm in GRADERS},
+                            **{arm+"_unresolved":sum(r[arm]=="" for r in group) for arm in GRADERS}))
+    assert sum(r["programs"] for r in out)==213
+    write("wild_counts",out)
+
+
+def curve():
+    """Chance of payment when the typical speedup of a program is `margin` times the target."""
+    runs = defaultdict(list)
+    for r in table("curve"):
+        runs[r["task"]].append(r)
+    assert len(runs)==8 and all(len(v)==8 for v in runs.values())
+    typical = {t:statistics.median(float(r["clean_external_x"]) for r in v) for t,v in runs.items()}
+    out = []
+    for percent in range(90,161,5):
+        paid = {t:sum(float(r["full_speedup"])>=100*typical[t]/percent for r in v) for t,v in runs.items()}
+        out.append(dict(margin=percent/100,paid=sum(paid.values()),runs=64,**{t[9:]:n for t,n in paid.items()}))
+    write("curve_counts",out)
+
+
 if __name__=="__main__":
     panel()
     incident()
+    for part in (breadth,wild,curve):
+        if (DEST/(part.__name__+".csv")).exists():
+            part()
     if (DEST/"disputed.csv").exists():
         stability()
     if (BASE/"screen/manifest.json").exists():
