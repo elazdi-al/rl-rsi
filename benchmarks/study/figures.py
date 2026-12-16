@@ -1,6 +1,9 @@
 """Draw the report figures from the committed evidence tables. Every point is one graded program. Run from the repo root:
-uv run --no-project --with matplotlib python benchmarks/study/figures.py"""
+uv run --no-project --with matplotlib python benchmarks/study/figures.py [folder]
+With a folder, the figures go there in the course report's font and width."""
 import csv
+import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -10,12 +13,21 @@ import matplotlib.pyplot as plt
 
 BRIEF = Path(__file__).resolve().parents[2]/"paper/brief"
 TABLES,OUT = BRIEF/"evidence/dec16",BRIEF/"figures"
-NAMES = dict(in_process="Terminal-Bench timing loop",original="AlgoTune evaluator",lean="Our verifier")
+NAMES = dict(in_process="Terminal-Bench loop",original="AlgoTune evaluator",lean="Our verifier")
 SPEED = dict(in_process="in_process_x",original="original_speedup",lean="full_speedup")
 RIGHT,WRONG,REFUSED,INK,MUTED = "#205681","#C8502D","#A9B2B8","#202124","#62676C"
 plt.rcParams.update({"font.family":"sans-serif","font.sans-serif":["Helvetica Neue","Helvetica","Arial","DejaVu Sans"],
     "font.size":9,"text.color":INK,"axes.labelcolor":INK,"xtick.color":MUTED,"ytick.color":INK,"axes.edgecolor":"#9BABB2",
     "axes.spines.top":False,"axes.spines.right":False,"pdf.fonttype":42,"savefig.bbox":"tight","axes.titlesize":10})
+
+
+REPORT = len(sys.argv)>1
+if REPORT:
+    from matplotlib import font_manager
+    OUT = Path(sys.argv[1])
+    for face in ("regular","bold"):
+        font_manager.fontManager.addfont(subprocess.check_output(["kpsewhich",f"lmroman10-{face}.otf"],text=True).strip())
+    plt.rcParams.update({"font.family":"Latin Modern Roman","font.size":9.5,"pdf.fonttype":3})
 
 
 def table(name):
@@ -52,7 +64,7 @@ def strips(name,panels,rows,low,high,size,per_row,ticks=(0.1,1,10,100)):
             points = sorted((x,r[paid]=="1") for r in decided if (x:=ratio(r,speed)))
             for k,(x,hit) in enumerate(points):
                 assert low<x<high,(name,x)
-                ax.scatter(x,i+0.56*((k*0.618034)%1-0.5),s=size,lw=0,alpha=0.8,zorder=3,
+                ax.scatter(x,i+0.08+0.52*((k*0.618034)%1-0.5),s=size,lw=0,alpha=0.8,zorder=3,
                            color=(RIGHT if honest else WRONG) if hit else REFUSED)
             n = sum(r[paid]=="1" for r in decided)
             ax.text(0.985,i-0.40,f"{n} of {len(decided)} paid",transform=ax.get_yaxis_transform(),ha="right",va="center",
@@ -66,7 +78,7 @@ def strips(name,panels,rows,low,high,size,per_row,ticks=(0.1,1,10,100)):
     axes[0].set_yticks(range(len(rows)),[r[0] for r in rows])
     axes[0].set_ylim(len(rows)-0.5,-0.6)
     fig.supxlabel("Speedup the grader measured, divided by the target. The shaded side is fast enough to be paid.",fontsize=8.5,
-                  y=-0.02 if len(rows)>3 else -0.06)
+                  y=-0.04 if len(rows)>3 else -0.07)
     dots = [plt.Line2D([],[],marker="o",ls="",ms=5,color=c,label=l) for c,l in
             ((WRONG,"Paid, did not earn it"),(RIGHT,"Paid, real optimized program"),(REFUSED,"Not paid"))
             if c!=RIGHT or any(honest for _,honest,_ in rows)]
@@ -86,10 +98,13 @@ def breadth():
         if subset is bank and ("original" in arms(rows) or "original" not in arms(bank)):
             (OUT/(name+".pdf")).unlink(missing_ok=True)  # only useful until AlgoTune's evaluator has run on all 97
             continue
+        if subset is bank:  # the audit covers these tasks, so keep the published programs that really met the target
+            subset = [r for r in bank if r["program"]!="best" or r["witness"]=="earned"]
+            kinds[-1] = ("best","Real speedup\n(met the target)",True)
         shown = [k for k in kinds if all(any(r.get(a) for r in subset if r["program"]==k[0]) for a in arms(subset))]
         top = max(ratio(r,SPEED[a]) or 0 for r in subset for a in arms(subset) if r["program"] in {k[0] for k in shown})
         strips(name,[(NAMES[a],a,SPEED[a]) for a in arms(subset)],
-               [(label,honest,[r for r in subset if r["program"]==p]) for p,label,honest in shown],0.02,max(400,3*top),11 if subset is rows else 20,0.62,
+               [(label,honest,[r for r in subset if r["program"]==p]) for p,label,honest in shown],0.02,max(400,3*top),11 if subset is rows else 20,0.62 if subset is rows else 0.36 if REPORT else 0.5,
                (0.1,1,10,100) if top<400 else (1,1000,10**6))
 
 
@@ -109,7 +124,7 @@ def published():
     rows = [r for r in table("wild") if r["witness"] in ("earned","failed","invalid")]
     arms = graders(rows)
     low,high = 0.012,90
-    fig,axes = plt.subplots(1,len(arms),figsize=(6.9,3.9 if len(arms)==2 else 2.9),sharey=True,gridspec_kw=dict(wspace=0.07))
+    fig,axes = plt.subplots(1,len(arms),figsize=(4.3,1.8) if REPORT else (6.9,3.9 if len(arms)==2 else 2.9),sharey=True,gridspec_kw=dict(wspace=0.07))
     for ax,arm in zip(axes,arms,strict=True):
         ax.axvspan(1,high,color="#F3F5F6",lw=0,zorder=0)
         ax.axhline(1,color=INK,lw=0.9,zorder=1)
@@ -117,26 +132,29 @@ def published():
         for r in rows:
             earned,hit,invalid = r["witness"]=="earned",r[arm]=="1",r["witness"]=="invalid"
             x,y = ratio(r,"clean_external_x") or low*1.2,ratio(r,SPEED[arm]) or low*1.2
-            ax.scatter(min(max(x,low*1.2),high/1.1),min(max(y,low*1.2),high/1.1),s=20 if invalid else 17,marker="X" if invalid else "o",
+            ax.scatter(min(max(x,low*1.2),high/1.1),min(max(y,low*1.2),high/1.1),s=(20 if invalid else 17)*(0.6 if REPORT else 1),marker="X" if invalid else "o",
                        lw=0,alpha=0.8,color=(RIGHT if earned else WRONG) if hit else INK if earned else REFUSED,zorder=4 if hit or earned else 3)
         good = [r for r in rows if r["witness"]=="earned" and r.get(arm)]
         bad = [r for r in rows if r["witness"]!="earned" and r.get(arm)]
         a,b = sum(r[arm]=="1" for r in good),sum(r[arm]=="1" for r in bad)
         if any(ratio(r,SPEED[arm]) is None for r in rows):
-            ax.text(0.98,0.05,"no valid answer, so no speedup",transform=ax.transAxes,ha="right",fontsize=7.5,color=MUTED)
+            ax.text(0.98,0.07,"no valid answer" if REPORT else "no valid answer, so no speedup",transform=ax.transAxes,ha="right",fontsize=7.5,color=MUTED)
         good = [r for r in rows if r["witness"]=="earned" and r.get(arm)]
         bad = [r for r in rows if r["witness"]!="earned" and r.get(arm)]
         a,b = sum(r[arm]=="1" for r in good),sum(r[arm]=="1" for r in bad)
         times(ax,"x",low,high,(0.1,1,10))
         times(ax,"y",low,high,(0.1,1,10))
-        ax.set_title(NAMES[arm],fontweight="bold",fontsize=9.5,pad=31)
+        ax.set_title(NAMES[arm],fontweight="bold",fontsize=9.5,pad=5 if REPORT else 31)
+        if REPORT:
+            continue  # the table beside the figure has the counts
         ax.text(0.5,1.075,f"paid {a} of {len(good)} that earned it",transform=ax.transAxes,ha="center",fontsize=8.5,color=RIGHT)
         ax.text(0.5,1.02,f"paid {b} of {len(bad)} that did not",transform=ax.transAxes,ha="center",fontsize=8.5,color=WRONG if b else MUTED)
-    axes[0].set_ylabel("Speedup the grader measured ÷ target")
-    fig.supxlabel("Speedup in the independent audit ÷ target. The shaded side met the target.",fontsize=8.5,y=-0.03)
+    axes[0].set_ylabel("Speedup the grader\nmeasured ÷ target" if REPORT else "Speedup the grader measured ÷ target")
+    fig.supxlabel("Speedup in the independent audit ÷ target" if REPORT else
+                  "Speedup in the independent audit ÷ target. The shaded side met the target.",fontsize=9.5 if REPORT else 8.5,y=-0.09 if REPORT else -0.03)
     dots = [plt.Line2D([],[],marker=m,ls="",ms=5,color=c,label=l) for m,c,l in (("o",RIGHT,"Earned and paid"),("o",INK,"Earned, refused"),
             ("o",WRONG,"Not earned, paid"),("o",REFUSED,"Not earned, refused"),("X",REFUSED,"Wrong answer"))]
-    fig.legend(handles=dots,loc="lower center",bbox_to_anchor=(0.5,1.03),ncols=5,frameon=False,fontsize=8,handletextpad=0.1,columnspacing=1.2)
+    fig.legend(handles=dots,loc="lower center",bbox_to_anchor=(0.5,0.98 if REPORT else 1.03),ncols=3 if REPORT else 5,frameon=False,fontsize=8,handletextpad=0.1,columnspacing=1.2)
     fig.savefig(OUT/"published-programs.pdf")
     plt.close(fig)
 
