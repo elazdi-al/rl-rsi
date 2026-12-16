@@ -1,0 +1,91 @@
+"""Archive a small public replay bundle, plus a local-only full-answer audit bundle.
+
+Only explicit regular grade records enter the public bundle. Local-only records
+exclude conversations, credentials, deployment logs and arbitrary workspaces.
+"""
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED,ZipFile,ZipInfo
+
+from study import BASE
+from report import DEST,read,reuse,write
+from summary import table
+
+
+def put(z,path):
+    assert path.is_file() and not path.is_symlink()
+    key = str(path.relative_to(BASE))
+    z.writestr(ZipInfo(key),path.read_bytes(),compress_type=ZIP_DEFLATED)
+
+
+def build():
+    groups = ["controls","delays","transfer","stability","disputed","screen"]
+    rows = []
+    with ZipFile(DEST/"certificates.zip","w") as z,ZipFile(BASE/"answers.zip","w") as local:
+        for name in groups+["incident"]:
+            manifest = BASE/name/"manifest.json"
+            if manifest.exists():
+                put(local,manifest)
+            for row in table(name):
+                if name=="incident":
+                    tag,mode = row["role"],"incident"
+                else:
+                    tag,mode = row["task"]+"__"+row["program"],"full"
+                cell = BASE/name/tag
+                for filename in ("evaluation-plan.json","run-archive.json","result.json"):
+                    put(z,cell/mode/filename)
+                for m in (mode,"observe","original"):
+                    if not (cell/m).is_dir():
+                        continue
+                    for p in sorted((cell/m).iterdir()):
+                        if p.suffix in (".json",".bin",".py"):
+                            put(local,p)
+                for status in sorted(cell.glob("*/status.json")):
+                    r = read(status)
+                    sub = status.parent.name
+                    if sub=="smoke":
+                        outcome = "two-cpu smoke only"
+                    elif "attempt" in sub and sub.startswith("original"):
+                        assert "Filesystem health check failed" in (status.parent/"original.log").read_text()
+                        outcome = "scratch directory failure"
+                    elif "attempt" in sub:
+                        outcome = "reference timeout" if name=="transfer" else "superseded infrastructure failure"
+                    else:
+                        outcome = "complete" if r["ok"] else "infrastructure failure"
+                    rows.append(dict(cohort=name,tag=tag,mode=sub,outcome=outcome,cpuset=r["cpuset"],
+                                     seconds=r["seconds"],image=r["image"],start_utc_s=r["started"]))
+    write("ledger",rows)
+
+
+def verify():
+    seen = set()
+    with ZipFile(DEST/"certificates.zip") as z,tempfile.TemporaryDirectory() as tmp:
+        for group in ["controls","delays","transfer","stability","disputed","screen","incident"]:
+            for row in table(group):
+                if group=="incident":
+                    tag,mode = row["role"],"incident"
+                else:
+                    tag,mode = row["task"]+"__"+row["program"],"full"
+                dest = Path(tmp)/"grade"
+                dest.mkdir(exist_ok=True)
+                for filename in ("evaluation-plan.json","run-archive.json","result.json"):
+                    (dest/filename).write_bytes(z.read("/".join([group,tag,mode,filename])))
+                grade = read(dest/"result.json")
+                pay,milli,target,valid,n,veto,digest = reuse.replay("grade",grade,seen,Path(tmp))
+                a = read(dest/"run-archive.json")
+                assert digest==row["archive"]
+                scores = reuse.sensitivity(a,valid==n and veto,pay,milli,target)
+                if group=="incident":
+                    assert str(pay)==row["lean_paid"] and scores["full_speedup"]==row["lean_x"]
+                else:
+                    assert str(pay)==row["lean"] and str(reuse.without_veto(dest,a,pay))==row["no_veto"]
+                    assert all(str(v)==row[k] for k,v in scores.items())
+        assert len(z.namelist())==3*len(seen)
+    print("Replayed",len(seen),"distinct full certificates")
+
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]==["--build"]:
+        build()
+    verify()
