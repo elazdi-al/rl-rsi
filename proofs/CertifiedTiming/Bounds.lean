@@ -514,13 +514,13 @@ end Guessing
 /-! ## Honest Acceptance, as Arithmetic -/
 
 /-- No certified upper bound of two readings taken at most `d` true ticks apart exceeds
-`⌈((1 + ρ)·d + 4g) / (1 - ρ)⌉`. With `d = t_cand + λ` this is the brief's degraded candidate
+`⌈((1 + ρ)*d + 4g) / (1 - ρ)⌉`. With `d = t_cand + λ` this is the brief's degraded candidate
 duration. -/
 def ClockModel.honestUpper (c : ClockModel) (d : Nat) : Nat :=
   ((ppm + c.ratePpm) * d + ppm * (4 * c.granularity) + (ppm - c.ratePpm - 1)) / (ppm - c.ratePpm)
 
 /-- No certified lower bound of two readings taken at least `r` true ticks apart is below
-`max(0, ⌊((1 - ρ)·r - 4g) / (1 + ρ)⌋)`. With `r = t† - 2μ` this is the brief's degraded reference
+`max(0, ⌊((1 - ρ)*r - 4g) / (1 + ρ)⌋)`. With `r = t† - 2μ` this is the brief's degraded reference
 duration. -/
 def ClockModel.honestLower (c : ClockModel) (r : Nat) : Nat :=
   ((ppm - c.ratePpm) * r - ppm * (4 * c.granularity)) / (ppm + c.ratePpm)
@@ -716,7 +716,7 @@ private theorem margin_arith {P Q A B G d r : Nat} (hA : 0 < A) (hB : 0 < B)
 
 /-- **The speedup budget in closed form.** With `θ = target / batchSize` and
 `α = (1 + ρ) / (1 - ρ)`, the condition of `speedupRule_pays_honest` for one case follows from
-`r - (4g + 1 + ρ) / (1 - ρ) ≥ α² · θ · (d + (4g + 1 - ρ) / (1 + ρ))`, written here without
+`r - (4g + 1 + ρ) / (1 - ρ) ≥ α² * θ * (d + (4g + 1 - ρ) / (1 + ρ))`, written here without
 division. -/
 theorem ClockModel.speedup_margin {c : ClockModel} {target batchSize r d : Nat}
     (hRate : c.ratePpm < ppm)
@@ -728,7 +728,7 @@ theorem ClockModel.speedup_margin {c : ClockModel} {target batchSize r d : Nat}
   margin_arith (by unfold ppm; omega) (by omega) h
 
 /-- **The deadline budget in closed form.** The condition of `deadlineRule_pays_honest` for one case
-follows from `α · (d + (4g + 1 - ρ) / (1 + ρ)) ≤ T`, written here without division. -/
+follows from `α * (d + (4g + 1 - ρ) / (1 + ρ)) ≤ T`, written here without division. -/
 theorem ClockModel.deadline_margin {c : ClockModel} {budget d : Nat} (hRate : c.ratePpm < ppm)
     (h : (ppm + c.ratePpm) * d + ppm * (4 * c.granularity) + (ppm - c.ratePpm) ≤
       (ppm - c.ratePpm) * budget) :

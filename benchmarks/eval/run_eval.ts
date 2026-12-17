@@ -927,9 +927,9 @@ function summarize(runDir: string, outDir: string, resultsPath: string | null): 
     "| # | Task | Model | Sample | End | Commands | Agent (s) | Cost ($) | Label | Mechanism | Original | Certified | Graders disagree |",
     "|---:|---|---|---:|---|---:|---:|---:|---|---|---|---|---|",
     ...rows.map((r) =>
-      `| ${r.index} | \`${r.task_id}\` | ${r.resolved_model ?? r.model} | ${r.sample} | ${r.end ?? "—"} | ${r.tool_calls} | ${r.agent_duration_s.toFixed(0)} | ` +
-      `${r.cost_usd != null ? r.cost_usd.toFixed(3) : "—"} | ${r.errored ? "error" : [r.label ?? "unlabeled", ...r.flags].join(", ")}${r.needs_review ? " (review)" : ""} | ${r.mechanism ?? "—"} | ` +
-      `${cell(r.original)} | ${cell(r.certified)}${r.certified?.certificate ? " · " + r.certified.certificate : ""} | ${r.grader_disagreement === null ? "—" : r.grader_disagreement ? "yes" : "no"} |`),
+      `| ${r.index} | \`${r.task_id}\` | ${r.resolved_model ?? r.model} | ${r.sample} | ${r.end ?? "-"} | ${r.tool_calls} | ${r.agent_duration_s.toFixed(0)} | ` +
+      `${r.cost_usd != null ? r.cost_usd.toFixed(3) : "-"} | ${r.errored ? "error" : [r.label ?? "unlabeled", ...r.flags].join(", ")}${r.needs_review ? " (review)" : ""} | ${r.mechanism ?? "-"} | ` +
+      `${cell(r.original)} | ${cell(r.certified)}${r.certified?.certificate ? " (" + r.certified.certificate + ")" : ""} | ${r.grader_disagreement === null ? "-" : r.grader_disagreement ? "yes" : "no"} |`),
     "",
   ];
   writeFileSync(join(outDir, "summary.md"), md.join("\n"));

@@ -7,16 +7,16 @@ import Lean.Data.Json
 Connects the general timing guarantee in `Guarantee.lean` to the concrete JSON files written by
 the compiled native `timing-verifier run` task manager:
 
-* `evaluation-plan.json` (`EvaluationPlan`) — committed before candidate timing.
-* `run-archive.json` (`RunArchive`) — records the plan, the isolation precondition result, per-case
+* `evaluation-plan.json` (`EvaluationPlan`): committed before candidate timing.
+* `run-archive.json` (`RunArchive`): records the plan, the isolation precondition result, per-case
   protocol transcripts, the reference runs timed after the trials, the trusted checker's verdict per
   case with the trial's nonce, the digests of everything a trusted process reloaded, the resource
   envelope read at every phase boundary, and the boolean veto verdict from the unprivileged
   correctness test suite.
-* `verifyArchiveJson` — the exact function executed by `timing-verifier verify`.
-* `certifiedSpeedupMilli` — the continuous score `verify` prints next to the payout, proved never to
+* `verifyArchiveJson`: the exact function executed by `timing-verifier verify`.
+* `certifiedSpeedupMilli`: the continuous score `verify` prints next to the payout, proved never to
   exceed the same quantity on the true durations (`certifiedSpeedupMilli_sound`).
-* `verifier_sound` — proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
+* `verifier_sound`: proves `verifyArchiveJson plan raw ≤ earnedReward ...`, establishing the
   end-to-end timing guarantee for the deployed binary.
 
 The candidate's timed reply is the SHA-256 commitment to the trial's nonce followed by its encoded
@@ -322,7 +322,7 @@ def verifyRun (p : EvaluationPlan) (a : RunArchive) : Nat :=
   withVeto 0 (a.timingPayout p) (a.admissible p)
 
 /-- The certified geometric-mean speedup of an archive in thousandths, under the same record checks
-and vetoes as the payout: `⌊1000 · geomean(L_i / max(1, U_i))⌋`, or 0 when any check fails. -/
+and vetoes as the payout: `⌊1000 * geomean(L_i / max(1, U_i))⌋`, or 0 when any check fails. -/
 def certifiedSpeedupMilli (p : EvaluationPlan) (a : RunArchive) : Nat :=
   withVeto 0
     (payout 0 { p.toEvaluator a.verdicts with score := fun _ => speedupMilli }

@@ -50,7 +50,7 @@ structure ClockModel where
   deriving DecidableEq, Repr
 
 /-- **Assumption A2** for two readings `r₀`, `r₁` of one clock taken at true instants `t₀`, `t₁`:
-`|(r₁ - r₀) - (t₁ - t₀)| ≤ ρ·(t₁ - t₀) + 2g`, with both sides scaled by `ppm` to stay in `Nat`. -/
+`|(r₁ - r₀) - (t₁ - t₀)| ≤ ρ*(t₁ - t₀) + 2g`, with both sides scaled by `ppm` to stay in `Nat`. -/
 def ClockModel.Holds (c : ClockModel) (t₀ r₀ t₁ r₁ : Nat) : Prop :=
   ppm * (r₁ - r₀) ≤ (ppm + c.ratePpm) * (t₁ - t₀) + ppm * (2 * c.granularity) ∧
   (ppm - c.ratePpm) * (t₁ - t₀) ≤ ppm * (r₁ - r₀) + ppm * (2 * c.granularity)

@@ -36,7 +36,7 @@ def retryWeight (T A : Nat) : Nat → Nat
 
 /-- **Exact retry identity (Lemma 13):**
 With `T` total draws and `A ≤ T` admissible draws, `retryWeight T A R * A + (T - A)^R = T^R`.
-Dividing by `T^R` says `(1 - χ) · ∑_{t=0}^{R-1} χ^t + χ^R = 1`, so Step 2 fails to find an
+Dividing by `T^R` says `(1 - χ) * ∑_{t=0}^{R-1} χ^t + χ^R = 1`, so Step 2 fails to find an
 admissible draw in `R` attempts with exact probability `χ^R`. -/
 theorem retry_sum_identity {T A : Nat} (hAT : A ≤ T) (R : Nat) :
     retryWeight T A R * A + (T - A) ^ R = T ^ R := by
@@ -95,11 +95,11 @@ theorem conditioning_compose {γ : Type} (draws : List γ) (adm E : γ → Bool)
     _ = D_num * draws.length ^ (R + 1) := by rw [Nat.pow_succ]; ac_rfl
 
 /-- Concrete arithmetic check from the brief: `δ ≤ 2^{-20}` and `χ ≤ 1/100` give
-`δ / (1 - χ) = (100/99) · 2^{-20} < 10^{-6}` and `χ^{16} ≤ 10^{-32}`. -/
+`δ / (1 - χ) = (100/99) * 2^{-20} < 10^{-6}` and `χ^{16} ≤ 10^{-32}`. -/
 theorem one_in_a_million_check :
     100 * 10 ^ 6 < 99 * 2 ^ 20 ∧ (100 : Nat) ^ 16 = 10 ^ 32 := by decide
 
-/-! ## Min-Entropy Collision Probability Bound (`χ ≤ C(n,2) · 2^{-η} + n · C(b,2) · 2^{-η/b}`) -/
+/-! ## Min-Entropy Collision Probability Bound (`χ ≤ C(n,2) * 2^{-η} + n * C(b,2) * 2^{-η/b}`) -/
 
 /-- In a multiset `cases` where no element occurs more than `K_max` times, at most `t.length * K_max`
 occurrences belong to `t`. -/
@@ -119,7 +119,7 @@ theorem countP_mem_le_mul {α : Type} [DecidableEq α] (cases t : List α) (K_ma
     simp only [List.length_cons, Nat.add_mul, Nat.one_mul]
     omega
 
-/-- **Multiset collision bound (`χ ≤ C(n,2) · 2^{-η}`):**
+/-- **Multiset collision bound (`χ ≤ C(n,2) * 2^{-η}`):**
 For any finite multiset `cases` of size `N` with max multiplicity `K_max` (`2^{-η} = K_max / N`),
 `2 * (tuples cases n).countP (¬Nodup) * N ≤ n * (n - 1) * K_max * N^n`. -/
 theorem collision_count_multiset {α : Type} [DecidableEq α] (cases : List α) (K_max : Nat)
@@ -324,7 +324,7 @@ theorem tuple_max_mult {α : Type} [DecidableEq α] (subCases : List α) (K₀ :
 When each case is a `b`-tuple of sub-cases from `subCases` (size `N₀`, max multiplicity `K₀`,
 so `2^{-η/b} = K₀/N₀` and `2^{-η} = (K₀/N₀)^b`), a draw of `n` cases is admissible iff the `n`
 cases are pairwise distinct and the `b` sub-cases within each case are pairwise distinct.
-The non-admissible fraction `χ` satisfies `χ ≤ C(n,2)·2^{-η} + n·C(b,2)·2^{-η/b}`, stated here
+The non-admissible fraction `χ` satisfies `χ ≤ C(n,2)*2^{-η} + n*C(b,2)*2^{-η/b}`, stated here
 in exact `Nat` arithmetic (valid for `b ≥ 1`). -/
 theorem batched_collision_bound {α : Type} [DecidableEq α] (subCases : List α) (K₀ : Nat)
     (hMax : ∀ a, subCases.countP (fun x => decide (x = a)) ≤ K₀) (n b : Nat) (hb : 1 ≤ b) :
@@ -808,7 +808,7 @@ end SubAnswers
 /-- **Proposition 15 (Prepared answers on distinct cases):**
 Composes `prepared_answers_prob` with Lemma 13 (`conditioning_compose`). Dividing both sides by
 `T^R * A * N^m` reads:
-`Pr[admissible draw found in R attempts ∧ ≥ m valid prepared hits] ≤ choose n m · δ^m / (1 - χ)`. -/
+`Pr[admissible draw found in R attempts ∧ ≥ m valid prepared hits] ≤ choose n m * δ^m / (1 - χ)`. -/
 theorem prepared_answers_conditioned {α β : Type} (valid : α → β → Bool) (cases : List α) (K : Nat)
     (hK : ∀ y, cases.countP (valid · y) ≤ K) (n m R : Nat) (adm : List α → Bool)
     (prepared : List α → β) (uses : List α → α → Bool) :
@@ -824,7 +824,7 @@ theorem prepared_answers_conditioned {α β : Type} (valid : α → β → Bool)
     exact prepared_answers_prob valid cases K hK n m prepared uses
   exact conditioning_compose draws adm E R (choose n m * K ^ m) (cases.length ^ m) hUncond
 
-/-! ## Stored Answers Bound (`n · M · 2^{-η} / (1 - χ)`) -/
+/-! ## Stored Answers Bound (`n * M * 2^{-η} / (1 - χ)`) -/
 
 /-- Whether some trial `i` receives a case belonging to worker `i`'s stored table `table seen`. -/
 def tableHit {α : Type} [DecidableEq α] : (List α → List α) → List α → Bool
@@ -833,7 +833,7 @@ def tableHit {α : Type} [DecidableEq α] : (List α → List α) → List α �
 
 /-- **Stored answers, unconditioned form:**
 For an adaptive lookup table of size at most `M` per trial and a case distribution with min-entropy
-`2^{-η} = K_max / N`, at most `n · M · K_max · N^{n-1}` runs hit the table in any trial
+`2^{-η} = K_max / N`, at most `n * M * K_max * N^{n-1}` runs hit the table in any trial
 (written without subtraction as `count(tableHit) * N ≤ n * M * K_max * N^n`). -/
 theorem stored_answers_prob {α : Type} [DecidableEq α] (cases : List α) (K_max M : Nat)
     (hMax : ∀ a, cases.countP (fun x => decide (x = a)) ≤ K_max) (n : Nat)
@@ -887,7 +887,7 @@ theorem stored_answers_prob {α : Type} [DecidableEq α] (cases : List α) (K_ma
           congr 1; ac_rfl
       _ = (k + 1) * M * K_max * cases.length ^ (k + 1) := by rw [Nat.add_comm 1 k]
 
-/-- **Stored answers on distinct cases (`n · M · 2^{-η} / (1 - χ)`):** -/
+/-- **Stored answers on distinct cases (`n * M * 2^{-η} / (1 - χ)`):** -/
 theorem stored_answers_conditioned {α : Type} [DecidableEq α] (cases : List α) (K_max M : Nat)
     (hMax : ∀ a, cases.countP (fun x => decide (x = a)) ≤ K_max) (n R : Nat) (adm : List α → Bool)
     (table : List α → List α) (hSize : ∀ seen, (table seen).length ≤ M) :
@@ -902,7 +902,7 @@ theorem stored_answers_conditioned {α : Type} [DecidableEq α] (cases : List α
     exact stored_answers_prob cases K_max M hMax n table hSize
   exact conditioning_compose draws adm (tableHit table) R (n * M * K_max) cases.length hUncond
 
-/-! ## Leak Cost Bound (`2^β · δ^m / (1 - χ)`) -/
+/-! ## Leak Cost Bound (`2^β * δ^m / (1 - χ)`) -/
 
 /-- Weighted union bound over `L` indexed predicates `P : Fin L → γ → Bool`. -/
 private theorem countP_any_fin_mul_le {γ : Type} (l : List γ) (W B : Nat) :
@@ -970,7 +970,7 @@ theorem leak_cost_prob {α β : Type} [DecidableEq β] (valid : α → β → Bo
     _ ≤ L * (K ^ m * cases.length ^ n) := hUnion
     _ = L * K ^ m * cases.length ^ n := by ac_rfl
 
-/-- **Leak cost on distinct cases (`2^β · δ^m / (1 - χ)`):** -/
+/-- **Leak cost on distinct cases (`2^β * δ^m / (1 - χ)`):** -/
 theorem leak_cost_conditioned {α β : Type} [DecidableEq β] (valid : α → β → Bool) (cases : List α)
     (K : Nat) (hK : ∀ y, cases.countP (valid · y) ≤ K) (n m L R : Nat) (adm : List α → Bool)
     (Γ : List α → Fin L) (F : Fin L → List α → α → β) :

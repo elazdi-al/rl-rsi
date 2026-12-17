@@ -6,11 +6,11 @@ import CertifiedTiming.Guarantee
 Instantiates the timing guarantee on a concrete two-case 3-vertex graph isomorphism task with a
 5,000× geometric-mean speedup target:
 
-* `honest_graph_campaign_passes` — proves both sides of the theorem are non-vacuously inhabited:
+* `honest_graph_campaign_passes`: proves both sides of the theorem are non-vacuously inhabited:
   a fast submission (500 ticks vs 3,000,000-tick reference) passes with reward 1.
-* `slow_graph_campaign_rejected` — proves a slow submission (1,000 ticks, only 3,000×) earns and
+* `slow_graph_campaign_rejected`: proves a slow submission (1,000 ticks, only 3,000×) earns and
   is paid reward 0 whatever diagnostics its workers report.
-* `baseline_tampering_rejected` — models a Muse-style reference inflation (doubling the reference
+* `baseline_tampering_rejected`: models a Muse-style reference inflation (doubling the reference
   time from 3,000,000 to 6,000,000 ticks) and proves the committed evaluation plan rejects it.
 -/
 

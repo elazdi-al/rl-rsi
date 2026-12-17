@@ -159,7 +159,7 @@ private theorem bisect_max {ok : Nat → Bool} (hClosed : ∀ a b, a ≤ b → o
         · exact absurd (hClosed _ _ hge hs) hmid
         · omega
 
-/-- Certified geometric-mean speedup in thousandths, `⌊1000 · geomean(L_i / max(1, U_i))⌋`: the
+/-- Certified geometric-mean speedup in thousandths, `⌊1000 * geomean(L_i / max(1, U_i))⌋`: the
 largest `s` for which `speedupRule s 1000` pays (`speedupMilli_spec`), and 0 when none does. -/
 def speedupMilli : ScoringRule Nat := fun refBounds results =>
   let hi := 1000 * refBounds.foldr (· * ·) 1 + 1
@@ -184,7 +184,7 @@ private theorem speedupRule_target_closed {a b q : Nat} {refBounds : List Nat}
     simp [hne, hlen, ha, hpos, hall, hle']
   · cases h
 
-/-- A paying target is at most `1000 · ∏ L_i` when the denominator is 1000. -/
+/-- A paying target is at most `1000 * ∏ L_i` when the denominator is 1000. -/
 private theorem speedupRule_target_bound {s : Nat} {refBounds : List Nat}
     {results : List CandidateResult} (h : speedupRule s 1000 refBounds results = 1) :
     s ≤ 1000 * refBounds.foldr (· * ·) 1 := by
