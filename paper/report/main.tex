@@ -23,7 +23,7 @@
 
 \newcommand{\reporttitle}{Timing-Based Reward Hacking in Code Optimization}
 \newcommand{\reportsubtitle}{Certifying Speedups for Untrusted Code in Reinforcement Learning}
-\newcommand{\reportauthors}[1]{Ali El Azdi#1Nour Alaoui#1Omar Berrada}
+\newcommand{\reportauthors}[1]{Ali El Azdi#1Nour Alaoui Ismaili#1Omar Berrada}
 \hypersetup{
   colorlinks=true,linkcolor=black,urlcolor=accent,citecolor=black,
   pdftitle={\reporttitle},pdfsubject={\reportsubtitle},
@@ -37,7 +37,7 @@
   {\large \reportsubtitle\par}
   \vspace{4pt}
   {\reportauthors{\qquad}\par}
-  {\small Machine Learning, EPFL\par}
+  {\small CS-433 Machine Learning, EPFL\par}
 \end{center}
 
 \begin{multicols*}{2}
@@ -47,14 +47,18 @@
 \input{sections/method}
 \end{multicols*}
 \clearpage
-\begin{multicols*}{2}
+\input{sections/workflow-steps}
+\begingroup
+\small\fontsize{9.5}{11}\selectfont\setlength{\parskip}{2pt}
+\begin{multicols}{2}
 \raggedcolumns
 \setlength{\abovedisplayskip}{4pt}
 \setlength{\belowdisplayskip}{4pt}
 \setlength{\abovedisplayshortskip}{3pt}
 \setlength{\belowdisplayshortskip}{4pt}
 \input{sections/certification}
-\end{multicols*}
+\end{multicols}
+\endgroup
 \clearpage
 \begin{multicols*}{2}
 \raggedcolumns
@@ -62,35 +66,49 @@
 \setlength{\belowdisplayskip}{4pt}
 \setlength{\abovedisplayshortskip}{3pt}
 \setlength{\belowdisplayshortskip}{4pt}
+\small
+\setlength{\parskip}{2pt}
 \input{sections/manipulations}
 \end{multicols*}
 \clearpage
 \begin{multicols*}{2}
 \raggedcolumns
+\setlength{\abovedisplayskip}{5pt}
+\setlength{\belowdisplayskip}{5pt}
 \input{sections/improvements}
 \end{multicols*}
 \clearpage
-\appendix
-\newgeometry{left=23mm,right=23mm,top=22mm,bottom=23mm}
-\setlength{\parskip}{5pt}
-\titleformat{\section}{\Large\bfseries}{\thesection}{0.6em}{}
-\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.6em}{}
 \begingroup
 \setlength{\parskip}{4pt}
-\input{appendices/results}
-\endgroup
-\ifdefined\extendedreport
-\else
-\begingroup
-\small
-\titleformat{\section}{\normalsize\bfseries}{}{0pt}{}
-\setlength{\parskip}{1pt}
+\begin{multicols}{2}
+\raggedcolumns
+\input{sections/ethics}
+\columnbreak
+\input{sections/ai-usage}
 \input{references}
-\endgroup
-\fi
+\end{multicols}
 \clearpage
+\appendix
+\small
+\setlength{\parskip}{3pt}
+\begin{multicols}{2}
+\raggedcolumns
+\input{appendices/results}
+\end{multicols}
+\clearpage
+\begin{multicols}{2}
+\raggedcolumns
+\input{appendices/audit}
+\end{multicols}
+\clearpage
+\begin{multicols}{2}
+\raggedcolumns
 \input{appendices/disclosure}
+\end{multicols}
+\endgroup
 \ifdefined\extendedreport
+\clearpage
+\input{appendices/pilot-details}
 \input{appendices/reproduction}
 \clearpage
 \input{appendices/diagnostics}
@@ -101,7 +119,5 @@
 \input{appendices/commitments-and-guessing}
 \input{appendices/honest-acceptance}
 \input{appendices/policy}
-\clearpage
-\input{references}
 \fi
 \end{document}

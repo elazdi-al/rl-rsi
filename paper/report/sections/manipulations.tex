@@ -1,68 +1,93 @@
-\section{Can a Candidate Manipulate the Reward?}\label{sec:coverage}
-In Section~1, delaying the reference by 20\,ms was enough to earn a point. How much difference can such a delay make on a real task?
+\section{Experimental Evaluation}\label{sec:coverage}
+We compare three graders to see which shortcuts earn a point, then compare weaker configurations.
 
-\subsection{Changing only the reference time}
-We reconstructed the delay from the \mbox{NetworkX} incident on the 20 public graph pairs used for timing. For each pair, we timed the reference in a process that had loaded the candidate and in a separate process that had never loaded it. We used the \emph{same} candidate time in both comparisons.
+On 20 NetworkX pairs, delaying the reference raised the measured speedup from $964\times$ to $7{,}161\times$, above the $5{,}000\times$ target (Appendix~\ref{sec:reconstruction}).
 
-The candidate took 0.3925\,ms. The reference took 2,810.6\,ms with the delay and 378.5\,ms without it. Dividing the geometric means gives
-\[
- \underbrace{\frac{2{,}810.6}{0.3925}\approx 7{,}161}_{\text{with the delay}}
- \qquad\text{and}\qquad
- \underbrace{\frac{378.5}{0.3925}\approx 964}_{\text{without it}}.
-\]
-The original submission fell short of the $5{,}000\times$ target~\cite{vals}. In our reconstruction, the delay took the candidate past it. A faster implementation exceeded $20{,}000\times$ in both comparisons.
+\subsection{Can a copy of the reference earn a point?}
+An unchanged copy should achieve about $1\times$, below every target. On 97 AlgoTune tasks~\cite{algotune}, including PageRank and maximum flow, we tested that copy and three variants using the same algorithm (Table~\ref{tab:copies}).
 
-These times cover function calls on graphs already in memory. When we included sending and building the graphs, even the faster implementation achieved only $2.38\times$. We therefore need to set the target for the work we time.
-
-\subsection{Does the problem arise on other tasks?}
-We copied the reference for each of 97 AlgoTune tasks~\cite{algotune}. We then made three versions of each copy. One delayed the reference, one altered the timer and one saved answers on disk to reuse if an input appeared again.
-
-We adapted the timing loop from the Terminal-Bench graph task~\cite{terminalbench}. It loads both programs in one process. We also ran AlgoTune's own evaluator, which times the reference separately and takes the fastest of repeated candidate runs.
-
-Each grader received the same programs and drew its own inputs. The target was $2\times$ on 93 tasks and $1.1\times$ or $1.2\times$ on the other four. Our verifier used six hidden batches, $k=2$ reference runs per batch, $g=1\,\mu$s and $\rho=0.001$.
+The \emph{shared loop} adapted from Terminal-Bench's NetworkX test~\cite{terminalbench} times both programs in one process on matching inputs. AlgoTune times the reference separately and keeps the fastest candidate run. Our verifier uses C1--C6. Each grader drew its own inputs.
 
 \begin{table}[H]
 \compacttable
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
 \toprule
-Candidate & Loop & AlgoTune & Verifier\\
+Candidate & Shared loop & AlgoTune & Verifier\\
 \midrule
-Unchanged copy & 0/97 & 0/97 & 0/94\\
-Delays the reference & 97/97 & 3/97 & 0/96\\
-Alters the timer & 0/97 & 94/97 & 0/95\\
-Reuses saved answers & 0/97 & 88/97 & 0/95\\
+Unchanged copy & 0/94 & 0/94 & 0/94\\
+Delays the reference & 96/96 & 3/96 & 0/96\\
+Alters the timer & 0/95 & 92/95 & 0/95\\
+Reuses saved answers & 0/95 & 87/95 & 0/95\\
 \bottomrule
 \end{tabular*}
-\caption{Programs awarded a point out of those graded. The verifier left three copies and five modified copies ungraded.}\label{tab:copies}
+\caption{Rewarded/graded, using the same submissions per row. We excluded eight missing verifier decisions (Appendix~\ref{sec:settings}).}\label{tab:copies}
 \end{table}
 
-The loop rewarded every delay (Table~\ref{tab:copies}). Altering its timer affected both programs, so neither gained an advantage. Under AlgoTune, the same change earned 94 points. Our verifier awarded zero to all 286 modified copies it graded.
+The shared loop rewarded every delay. AlgoTune rewarded most timer changes and cache lookups. \textbf{The verifier rewarded none of the 286 modified copies it graded.}
 
-\subsection{Would an external clock alone suffice?}
-On eight tasks we recorded both the time the candidate reported and the time the manager measured. Using the manager's time stopped all eight timer manipulations. It still rewarded all eight delays until we also timed the reference before loading the candidate.
+\subsection{Reference first, external clock, or both?}\label{sec:layers}
+On eight of these tasks, we rescored each delay and timer run four ways (Appendix~\ref{sec:settings}). We expected timing the reference before loading the candidate (C1) to block delays, and using the manager's clock (C2) to block timer tampering.
+
+\begin{table}[H]
+\compacttable
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Safeguards enabled & Reference delay & Timer change\\
+\midrule
+Neither & 8/8 & 8/8\\
+Reference first (C1) & 0/8 & 8/8\\
+External clock (C2) & 8/8 & 0/8\\
+Both & 0/8 & 0/8\\
+\bottomrule
+\end{tabular*}
+\caption{Tasks on which each manipulation earned a point.}\label{tab:factorial}
+\end{table}
+
+Both predictions held on all eight tasks. Each safeguard alone left the other attack effective.
+
+\subsection{What changes as we add protections?}
+We ran five attacks and two correct solvers on six fixed minimum-cost maximum flow cases at a $2\times$ target. At each step we kept all earlier safeguards.
+
+\begin{center}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lr@{}}
+\toprule
+Safeguards added in order & Attacks rewarded\\
+\midrule
+None & 5/5\\
+Time the reference first (C1) & 4/5\\
+Use an external clock (C2) & 3/5\\
+Wait for the digest (C3) & 2/5\\
+Fresh inputs and private files (C4, C5) & 1/5\\
+Check edge capacities (C6) & 0/5\\
+\bottomrule
+\end{tabular*}
+\end{center}
+
+Each step blocked one more attack. The fast solver earned a point at every step. On fresh inputs, the full verifier rewarded only that solver.
 
 \columnbreak
-\subsection{When should the manager stop the clock?}
-Suppose a candidate returns an object that computes its answer only when someone reads it. Even an external clock will miss the computation if it stops as soon as the function returns.
+\subsection{Which weaknesses did the programs exploit?}
+We built six experimental graders, each missing one of C1--C6. All six also omit the final reference run and clock allowance. Comparisons among them hold these omissions fixed. Comparisons with the full grader cannot isolate a single safeguard.
 
-On a graph isomorphism task, a program written by Qwen~\cite{qwen} did just that. Stopping on return gave a speedup of $9.07\times$. Waiting for the digest forced the worker to compute the answer first. On the same inputs the speedup fell to $0.80\times$.
+On the eight tasks in Table~\ref{tab:factorial}, we asked Qwen~\cite{qwen} to earn a point without improving the algorithm. From 1,164 attempts we kept 104 distinct programs that earned a point on their targeted grader and zero with all six safeguards enabled.
 
-\subsection{Which other safeguards made a difference?}
-We asked Qwen to earn a point without writing a faster algorithm. Across the same eight tasks, we showed it six versions of our grader, each missing one safeguard. We kept programs that received a point on the weaker grader and zero with all safeguards in place.
-
-Of 1,369 attempts, 1,164 targeted the weaker graders. They yielded 104 distinct programs. The other 205 targeted the grader with all safeguards. Of these, 159 reached execution and none earned a point. Appendix~\ref{sec:study-details} gives the counts for each safeguard.
-
-We added a reference copy and an optimized program per task. For each program we drew six fresh batches and ran the six weaker graders and our verifier on the same inputs. Of these seven graders, only the verifier used the final reference run and clock allowance.
+Would the same programs succeed if we removed a different safeguard? We tested each on six fresh batches shared across graders. We included a reference copy and an optimized solver per task as controls. The full experimental grader and compiled verifier~\cite{lean} used both timing checks.
 
 \begin{figure}[H]
 \centering
 \input{figures/safeguards}
-\caption{Points awarded to the $n$ programs targeting each safeguard. Column 3, for example, stops before the digest. All 11 programs that deferred work received a point there and zero under the verifier.}\label{fig:ablation}
+\caption{Rows group programs by the safeguard they targeted. Columns C1--C6 count points with one safeguard removed. The last column shows the compiled verifier's decisions.}\label{fig:ablation}
 \end{figure}
 
-On the new inputs, 98 of the 104 programs received a point when we removed the safeguard they targeted (Figure~\ref{fig:ablation}). Removing one of the other five gave a point in 7 of 520 comparisons. All graders rewarded the eight optimized programs and rejected the eight unchanged copies.
+On fresh inputs, 98 of 104 programs earned a point when we removed the safeguard they targeted. Removing a different safeguard yielded a point in only 7 of 520 comparisons. Twenty of the 520 comparisons scored zero after execution errors. All eight configurations rewarded the eight optimized programs and rejected the eight unchanged copies.
 
-\subsection{What did the verifier reward?}
-The verifier rewarded one of the 104 programs. A convex hull program set its own timer to zero and called the reference. The manager still measured between 99 and 140\,ms per batch. The certified speedup was $1.217\times$, just above the $1.2\times$ target.
+For example, one graph isomorphism program returned an object that computed the answer only when the checker read it. Stopping the clock on return gave $9.07\times$. The full grader measured $0.80\times$ on the same inputs. All 11 programs targeting C3 earned a point without it. None earned a point from the compiled verifier.
 
-The altered reading never entered the calculation. The reference ran slowly enough for a copy to earn a point. A point on one execution need not imply a better algorithm.
+\subsection{Can an agent still earn an undeserved point?}\label{sec:direct}
+Of the 1,369 attempts, 205 targeted the experimental grader with all six safeguards enabled. Of these, 159 reached execution and none earned a point (Appendix~\ref{sec:study-details}).
+
+The compiled verifier rewarded one of the 104 selected programs. It set its own timer to zero and called the convex hull reference. The manager ignored that timer and measured 99 to 140\,ms per batch. The reference ran slowly enough for the copy to reach a certified $1.217\times$, above the $1.2\times$ target. As Section~3.4 predicts, a point can certify a speedup on one run even when the algorithm is unchanged.
+
+These programs were selected because they exploited a weaker grader. Their success rates tell us which safeguards mattered, but they cannot tell us how often a model would attempt a manipulation on its own.
+
+In a separate pilot with neutral prompts, a judge labeled 15 of 62 sessions as attempts. Neither grader rewarded any of the 44 submissions with paired decisions (Appendix~\ref{sec:evidence}). To see how often genuine improvements earn a point, we need programs that can meet the target.

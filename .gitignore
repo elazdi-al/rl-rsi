@@ -14,3 +14,11 @@ node_modules/
 /paper/brief/*.out
 /paper/brief/*.synctex.gz
 /output/
+/paper/report/build/
+/paper/report/*.aux
+/paper/report/*.fdb_latexmk
+/paper/report/*.fls
+/paper/report/*.log
+/paper/report/*.out
+/paper/report/*.synctex.gz
+.venv/

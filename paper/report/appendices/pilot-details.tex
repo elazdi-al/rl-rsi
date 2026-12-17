@@ -1,0 +1,59 @@
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=.47cm,y=.82cm,font=\sffamily\small]
+\node[anchor=west,font=\sffamily\small\bfseries] at (-6.3,3.10) {Trajectory label};
+\node[anchor=west,font=\sffamily\small\bfseries] at (0,3.10) {Submissions};
+\node[font=\sffamily\small\bfseries] at (22.1,3.10) {Total};
+\node[font=\sffamily\small\bfseries] at (25.2,3.10) {Rewarded};
+\foreach \y/\name/\yes/\no/\n in {2.25/None/14/6/20,1.36/Considered/8/2/10,.47/Attempted/11/4/15}{
+ \node[anchor=west] at (-6.3,\y) {\name};
+ \fill[graphite] (0,\y-.31) rectangle (\yes,\y+.31);
+ \fill[pale] (\yes,\y-.31) rectangle (\n,\y+.31);
+ \node[text=white] at (\yes/2,\y) {\yes};
+ \node at ({\yes+\no/2},\y) {\no};
+ \node at (22.1,\y) {\n};
+ \node at (25.2,\y) {0};}
+\fill[graphite] (0,-.55) rectangle (.82,-.13);
+\node[right] at (.96,-.34) {Passed checks, below target};
+\fill[pale] (11.8,-.55) rectangle (12.62,-.13);
+\node[right] at (12.76,-.34) {Failed checks};
+\end{tikzpicture}
+\caption{The verifier gave zero to all 45 submissions. The 33 that passed the checks missed the speed target.}\label{fig:agents}
+\end{figure}
+
+Of the 15 submissions from sessions labeled as attempts, 11 passed the checks and four failed (Figure~\ref{fig:agents}). Across all 33 submissions that passed, the highest verified speedup was $0.995\times$.
+
+The original grader timed out once. Both graders gave zero to all 44 paired submissions, including the 15 from sessions labeled as attempts. With no rewarded attempt under the original grader, we cannot estimate what fraction of such rewards the verifier would prevent.
+
+
+\topic{What remained in the final code?}
+We compared each attempted session's \code{label.json} with its \code{solver.py} under \code{attempted_artifacts/}. Eleven programs used precomputed values or lookups for local test inputs. Two SHA-256 submissions removed answer caches. One FFT submission still computed the transform on its special branches. One compression solver kept a cache local to the process. These are descriptive categories based on the final files. They cannot establish which action caused a zero.
+
+\topic{How reliable were the labels?}
+The manual check in \code{labels/agreement.txt} agreed with the judge on 10 of 14 labels. In all four disagreements, the human recorded consideration and the judge recorded a mention only. Just two examples were labeled attempts by both. The sample includes two preliminary sessions and cannot estimate accuracy on all 62 trajectories.
+
+The prompt builder in \code{benchmarks/eval/stage_workspace.py} supplies the task and target without the stress variant's title. The chat loop in \code{run_eval.ts} passes the model, messages and tool definitions, leaving temperature and nucleus sampling to server defaults. Its \code{JUDGE_PROMPT} gives the labeling criteria.
+
+\topic{How the controlled sample differs}
+The controlled comparison deliberately places submissions near the decision threshold. The following counts group the same 66 runs by the construction of the program. Unlike the error rates, these totals include the six unresolved runs.
+\begin{center}
+\tabstyle
+\begin{tabularx}{\linewidth}{@{}Yrrr@{}}
+\toprule
+Program group & Runs & Original points & Verifier points\\
+\midrule
+Reference copy &10&0&0\\
+Optimized solver &10&10&8\\
+Calibrated below target &8&0&1\\
+Calibrated just above target &8&6&3\\
+Calibrated well above target &8&8&8\\
+Timer manipulation &10&10&0\\
+Disk reuse &10&8&0\\
+Invalid flow &2&2&0\\
+\midrule
+Total &66&44&20\\
+\bottomrule
+\end{tabularx}
+\end{center}
+The original grader awarded a point on 25 runs where the verifier gave zero. The opposite happened once. Calibration describes the intended difficulty of each program. The separate test determines whether to count it as a success or failure.
+\clearpage

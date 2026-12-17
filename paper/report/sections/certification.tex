@@ -1,78 +1,75 @@
-\section{From Measured Speedup to Certified Reward}\label{sec:certification}
-Once the answers pass the checks, the verifier still has to decide whether the candidate was fast enough. We start with one test case and ask which speedups are consistent with the clock readings.
+\section{When Does a Candidate Deserve a Reward?}\label{sec:certification}
+In the NetworkX incident, even a perfect clock would have counted the delay. Timing the reference first prevents that manipulation. When do the recorded times justify a point?
 
-\subsection{How much error can two readings introduce?}\label{sec:bounds-example}
-In the example from Section~2, the grader records 100\,ms for the reference and 50\,ms for the candidate. Suppose, for illustration, that the clock runs at the correct rate but each reading can be off by up to 1\,ms.
+Let $P^\star$ be the reward we would assign if we knew the true execution times. The verifier has only the recorded measurements and verdicts. Our goal is to ensure that the reward $P$ it assigns satisfies $P\leq P^\star$ in every evaluation.
 
-A duration is the difference between two readings. If the clock reads 1\,ms too low at the start and 1\,ms too high at the end, the recorded duration is 2\,ms too long. Reversing the errors makes it 2\,ms too short.
+\subsection{What counts as a speedup?}\label{sec:intervals}
+The task must specify which work counts toward the target. For each hidden case $i$, we time the following intervals.
 
-Both errors can favor the candidate. The reference might have taken only 98\,ms, while the candidate might have taken as long as 52\,ms. This gives us two bounds on the true durations $\tref$ and $\tcand$.
+\textbf{Reference.} Before loading the candidate, the manager runs the reference $k\geq 2$ times. Each run includes decoding, preparation, computation and encoding. We take the fastest duration $\trefi$ so that one unusually slow run cannot inflate the speedup.
+
+\textbf{Candidate.} We measure $\tcandi$ from the start of input transmission until the manager receives the complete digest. This includes communication and hashing. Worker startup and transfer of the full answer fall outside the interval.
+
+For $n$ cases, we take the geometric mean of the speedups. Writing $\tref$ and $\tcand$ for the two lists of durations in ticks, we obtain
 \[
- \underbrace{98\,\mathrm{ms}}_{L}\leq\tref
- \qquad\text{and}\qquad
- \tcand\leq\underbrace{52\,\mathrm{ms}}_{U}.
+ G(\tref,\tcand)=\left(\prod_{i=1}^n
+ \frac{\trefi}{\max\{1,\tcandi\}}\right)^{1/n}.
 \]
-To obtain a lower bound on the speedup, we divide the lower bound $L$ on the reference time by the upper bound $U$ on the candidate time. We call this the \emph{certified speedup}.
-\[
- \underbrace{\frac{L}{U}=\frac{98}{52}\approx 1.88}_{\text{certified speedup}}
- \quad < \quad
- \underbrace{\frac{100}{50}=2}_{\text{measured speedup}}.
-\]
-The verifier awards zero because the readings leave open the possibility that the candidate missed the target.
+The one-tick minimum prevents division by zero. With the geometric mean, halving the running time on one case and doubling it on another cancel out ($\sqrt{2\cdot0.5}=1$). The arithmetic mean would give a speedup of $1.25\times$.
 
-What reading would suffice? With the same reference reading, a measured candidate time of 47\,ms leaves enough margin. Even after allowing for clock error, the speedup would be at least $98/(47+2)=2$.
+A submission earns $P^\star=1$ if it completes all trials within the resource limits, returns valid answers matching its commitments, and achieves $G(\tref,\tcand)\geq\tau$, where $\tau$ is the target. Otherwise $P^\star=0$.
 
-\subsection{What if the clock runs too fast or too slow?}
-Suppose the clock reads 200\,ms when we start timing and 300\,ms when we stop. Subtracting the two readings gives the \emph{measured time}, $\widehat{\Delta}=300-200=100$\,ms. If the clock runs fast, only 99\,ms may have passed. We call the time that actually passed the \emph{true time}, $\Delta$.
+\subsection{What can the candidate manipulate?}
+Figure~\ref{fig:ablation} compares six weakened graders. Appendix~\ref{sec:channel-tests} gives one recorded test per channel.
 
-If each reading can be off by $g$, the two readings can contribute up to $2g$ of error, regardless of duration.
-
-A clock that runs too fast or too slow also accumulates error over time. We call this \emph{clock drift}. For example, a clock running 1\% fast gains 1\,ms in 100\,ms and 10\,ms in one second. We write $\rho$ for the maximum rate error ($0.01$ for 1\%). For $0\leq\rho<1$, the clock can gain or lose up to $\rho\Delta$.
-
-Adding the two sources of error gives
-\[
- \underbrace{|\widehat{\Delta}-\Delta|}_{\text{measurement error}}
- \leq \underbrace{\rho\Delta}_{\text{drift}}+
- \underbrace{2g}_{\text{two readings}}.
-\]
-We know $\widehat{\Delta}$ but want to find the shortest and longest possible true times. Solving for $\Delta$ gives
-\[
- \frac{\widehat{\Delta}-2g}{1+\rho}
- \leq \Delta \leq
- \frac{\widehat{\Delta}+2g}{1-\rho}.
-\]
-With $\rho=0$ and $g=1$\,ms, we recover the 2\,ms margin from Section~3.1. The bounds rely on the clock staying within the assumed limits.
-
+\begingroup
+\fontsize{9}{10.2}\selectfont
+\begin{enumerate}[label=\textbf{C\arabic*},leftmargin=1.8em,itemsep=3pt,topsep=3pt]
+\item If both programs share a process, the candidate can modify the reference so that it waits on inputs used for timing.
+\newline The manager times the reference before loading the code.
+\item A worker can change its timer to report zero even if it runs the original algorithm in full.
+\newline The manager times the exchange outside the worker.
+\item A function can return an object that computes its answer only when the checker reads it.
+\newline The manager stops timing only after receiving the digest of the answer and nonce.
+\item On repeated inputs, the fastest run may measure only how long it takes to retrieve a cached answer.
+\newline The manager times each fresh input once.
 \columnbreak
-\subsection{Which intervals do the bounds cover?}\label{sec:intervals}
-For each hidden case $i$, we apply the two sides of the inequality to different measurements.
+\item Even a fresh process can reuse another worker’s answers if both can read the same files.
+\newline The manager restricts which files each worker can access.
+\item If the grader checks only the length of a list, a candidate can fill it with zeros and skip the computation.
+\newline The checker verifies the full answer against the task rules and checks that it matches the digest.
+\end{enumerate}
+\endgroup
 
-\textbf{Reference time.} Before loading the candidate, the manager runs the reference $k\geq 2$ times per case. Each run includes decoding, preparation, computation and encoding. We take the fastest time as $\trefi$ so that a temporary slowdown on one run does not inflate the candidate's speedup. The clock samples fall inside this interval, so the left endpoint gives a lower bound for each run.
-
-We round each lower bound down to whole clock ticks and clamp it at zero. We take the minimum over all runs, including one final reference run after the trials. This extra measurement can only decrease the bound $L_i$ or leave it unchanged.
-
-\textbf{Candidate time.} The interval $\tcandi$ begins when the manager starts sending the input and ends when it finishes receiving the digest. The manager samples its clock before and after this exchange. Rounding the right endpoint up gives an upper bound $U_i$ that includes communication and hashing. Worker startup and transfer of the full answer fall outside the interval.
-
-Thus, for every valid trial, $L_i\leq\trefi$ and $\tcandi\leq U_i$. Write $L$ and $U$ for the lists of bounds, and $\tref$ and $\tcand$ for the lists of true durations.
-
-\subsection{From several cases to one reward}
-Suppose a candidate halves the running time on one case ($2\times$) and doubles it on another ($0.5\times$). The arithmetic mean gives $(2+0.5)/2=1.25$. We use the geometric mean so these opposite factors cancel ($\sqrt{2\cdot0.5}=1$) and extreme speedups have less influence. For $n$ cases with times in ticks, the certified speedup is
+\subsection{How much speedup can we certify?}\label{sec:bounds-example}
+For case $i$, let $L_i$ be a lower bound on the reference time and $U_i$ an upper bound on the candidate time. The verifier rounds outward to whole ticks, keeping $L_i$ nonnegative. Using the lists $L$ and $U$, it computes the \emph{certified speedup}
 \[
- G(L,U)=\left(\prod_{i=1}^n
- \frac{L_i}{\max\{1,U_i\}}\right)^{1/n}.
+ G(L,U)=\left(\prod_{i=1}^{n}
+ \frac{L_i}{\max\{1,U_i\}}\right)^{1/n}
+ \leq G(\tref,\tcand).
 \]
-We set the denominator to at least one tick to avoid division by zero. The reward rule $S(L,U)$ gives one point if $G(L,U)$ reaches the target and zero otherwise.
+No ratio can increase when we use $L_i\leq\trefi$ in the numerator and $U_i\geq\tcandi$ in the denominator. For $L_i$ we take the smallest lower bound across the initial runs and one final reference run. The extra run can lower the bound but cannot raise it or change the original baseline.
 
-Both means satisfy the property our proof needs, \emph{monotonicity}. Shortening a reference time or lengthening a candidate time cannot increase the reward.
+For a measured gap $d$, we use a reading error $g=1\,\mu$s and a drift bound $\rho=0.001$. We round
+\[
+  \max\{0,(d-2g)/(1+\rho)\}\ \text{down},\quad
+  (d+2g)/(1-\rho)\ \text{up}
+\]
+for reference and candidate respectively. Two readings contribute error to each gap. We assume these limits for the host.
 
 \subsection{What does a point guarantee?}
-Let $P$ be the assigned reward and $P^\star$ the reward earned using the true durations. Invalid answers, incomplete trials or resource violations earn zero. We assume isolation protects the trusted components, records faithfully capture the timed events, and the checks reject invalid runs, including any mismatch between an answer and its digest.
+During training, rewarding a timing trick can teach the agent to repeat it. We require \emph{reward soundness} so that every point reflects valid answers and a speedup that met the target on the timed cases.
 
-If a check fails, $P=0\leq P^\star$ since rewards are nonnegative. If all checks pass, the verifier assigns $P=S(L,U)$. For any monotone rule, the bounds then give
+Let $P$ be the reward the verifier assigns and $P^\star$ the reward the same run would earn using its true durations. Let $\tau$ be the required speedup. The verifier awards one point only if all checks pass and the certified speedup reaches $\tau$.
+
+Assuming the workflow enforces its checks and the recorded timing bounds hold, we have
 \[
- \underbrace{P}_{\text{assigned}}
- = \underbrace{S(L,U)}_{\text{using bounds}}
- \leq \underbrace{S(\tref,\tcand)}_{\text{using true times}}
- =P^\star.
+ \boxed{P\leq P^\star}.
 \]
-Thus $P\leq P^\star$ for one evaluation. A point certifies the required speedup on the timed cases. It gives no guarantee about unseen inputs or total time including startup. As the 50\,ms example shows, a zero can also mean the evidence was insufficient.
+A failed check gives $P=0$. If the verifier awards a point, the checks establish validity and Section~3.3 gives
+\[
+ G(\tref,\tcand)\geq G(L,U)\geq\tau.
+\]
+The same run therefore earns $P^\star=1$ under the task rules. A genuinely fast program can still receive zero when the bounds are too conservative to certify its speedup.
+
+\textbf{Limitation.} A slow reference can make even a copy of the original program earn a point. The guarantee concerns the work timed on these inputs. It cannot establish that the algorithm improved, that it will run faster on unseen inputs or that the speedup survives when startup time is included.

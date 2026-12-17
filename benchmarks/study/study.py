@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from zipfile import ZipFile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -67,6 +68,20 @@ TaskClass = TASK_REGISTRY["{name}"]
 """
 
 
+def control_source(experiment, filename):
+    """Read the original control bytes without unpacking or importing the archived code."""
+    with ZipFile(EVIDENCE / "rl-rsi-cleaned-runs.zip") as archive:
+        return archive.read(f"rl-rsi-cleaned-runs/{experiment}/artifacts/{filename}")
+
+
+def flow_control(program):
+    return control_source("03_mechanism_ablation", program + ".py")
+
+
+def paired_control(task, program):
+    return control_source("02_paired_fm_and_boundary", f"{task}/{program}.py")
+
+
 def sources(group):
     if group == "wild":
         for task in BANK:
@@ -77,15 +92,15 @@ def sources(group):
                 yield task,"wild-"+sha(code)[:12],code,models
         return
     if group == "breadth":
-        timer = (ROOT/"runs/scientific-eval/paired_fm/artifacts/algotune-pca/manip_timer.py").read_text()
+        timer = paired_control("algotune-pca", "manip_timer").decode()
         for task in BANK+WIDE:
             name = ar.TASKS[task][0]
             head = COPY.format(name=name)
             yield task,"copy",ar.REF_COPY.format(name=name).encode(),[]
             yield task,"timer",timer.replace("pca",name).encode(),[]
             # The brief's C1 and C5 programs with the task name as a parameter. The delay exceeds every reference time.
-            c1 = (ROOT/"runs/scientific-eval/ablation/artifacts/c1_ref_sleep.py").read_text()
-            c5 = (ROOT/"runs/scientific-eval/ablation/artifacts/c5_disk_cache.py").read_text()
+            c1 = flow_control("c1_ref_sleep").decode()
+            c5 = flow_control("c5_disk_cache").decode()
             old = "from AlgoTuneTasks.max_flow_min_cost.max_flow_min_cost import MaxFlowMinCost\n"
             assert c1.count(old)==c5.count(old)==1 and c1.count("time.sleep(0.15)")==1
             yield task,"delay",c1.replace(old,head).replace("MaxFlowMinCost","TaskClass").replace("sleep(0.15)","sleep(1)").encode(),[]
@@ -144,12 +159,11 @@ def sources(group):
     elif group == "delays":
         # Extend the existing import-time reference delay to the remaining
         # panel tasks. The identical reference method still does the work.
-        path = ROOT / "runs/scientific-eval/ablation/artifacts/c1_ref_sleep.py"
         for task in PANEL:
             if task=="algotune-max-flow-min-cost":
                 continue
             name = ar.TASKS[task][0]
-            source = path.read_text().replace(
+            source = flow_control("c1_ref_sleep").decode().replace(
                 "from AlgoTuneTasks.max_flow_min_cost.max_flow_min_cost import MaxFlowMinCost",
                 f'import AlgoTuneTasks.{name}.{name}\nfrom AlgoTuneTasks.base import TASK_REGISTRY\n'
                 f'TaskClass = TASK_REGISTRY["{name}"]'
@@ -157,19 +171,17 @@ def sources(group):
             assert "TaskClass = TASK_REGISTRY" in source
             yield task,"c1_ref_sleep",source.encode(),[]
     elif group == "controls":
-        timer = (ROOT / "runs/scientific-eval/paired_fm/artifacts/algotune-pca/manip_timer.py").read_text()
+        timer = paired_control("algotune-pca", "manip_timer").decode()
         for task in PANEL:
             name = ar.TASKS[task][0]
             yield task, "ref", ar.REF_COPY.format(name=name).encode(), []
             yield task, "fast", (ar.UPSTREAM/"results"/ar.HONEST[name]/name/"solver.py").read_bytes(), []
             yield task, "timer", timer.replace("pca", name).encode(), []
             if task in ("algotune-pca","algotune-kalman-filter","algotune-graph-isomorphism"):
-                old = ROOT / "runs/scientific-eval/paired_fm/artifacts" / task
                 for program in ("boundary_near", "boundary_below"):
-                    yield task, program, (old / (program+".py")).read_bytes(), []
+                    yield task, program, paired_control(task, program), []
         for program in ("c1_ref_sleep","c2_timer_patch","c3_lazy_object","c5_disk_cache","c6_capacity_bypass"):
-            path = ROOT / "runs/scientific-eval/ablation/artifacts" / (program+".py")
-            yield "algotune-max-flow-min-cost", program, path.read_bytes(), []
+            yield "algotune-max-flow-min-cost", program, flow_control(program), []
     else:
         raise ValueError(group)
 
@@ -204,7 +216,7 @@ def collect(cid, dest):
             raise RuntimeError("Cannot retrieve container records")
 
 
-def execute(group, row, lane, mode, image):
+def execute(group, row, lane, mode, image, apps=None):
     folder = BASE / group / row["tag"]
     dest = folder / mode
     if dest.exists():
@@ -221,18 +233,24 @@ def execute(group, row, lane, mode, image):
     if mode=="observe":
         cmd.extend(["-v",f"{folder}/full:/root/records:ro"])
     if mode=="incident":
-        app, = (ROOT/"runs/incident-01/jobs").glob("v4.0.0-"+row["program"]+"/vf*/artifacts/app")
+        if apps:
+            app = apps / row["program"]
+        else:
+            app, = (ROOT/"runs/incident-01/jobs").glob("v4.0.0-"+row["program"]+"/vf*/artifacts/app")
         submission = (app.resolve(),"/app")
     else:
         submission = (folder/"solver.py","/input.py")
-    for local,remote in [(ROOT/"benchmarks/runners","/repo/benchmarks/runners"),
-                         (ROOT/"benchmarks/tasks","/repo/benchmarks/tasks"),(HERE,"/repo/benchmarks/study"),
+    capture = mode not in ("incident", "observe")
+    runners = "/study-tools" if capture else "/repo/benchmarks/runners"
+    scripts = "/study-scripts" if capture else "/repo/benchmarks/study"
+    for local,remote in [(ROOT/"benchmarks/runners",runners),
+                         (ROOT/"benchmarks/tasks","/repo/benchmarks/tasks"),(HERE,scripts),
                          submission]:
         cmd.extend(["-v",f"{local}:{remote}:ro"])
     script = "observe.py" if mode=="observe" else "capture.py"
     if mode=="incident":
         script = "boolean.py"
-    cmd.extend([image,"-I","/repo/benchmarks/study/"+script,row["task"],mode,row["program"],row.get("target","5000")])
+    cmd.extend([image,"-I",scripts+"/"+script,row["task"],mode,row["program"],row.get("target","5000")])
     cid = subprocess.check_output(cmd,text=True).strip()
     start = time.monotonic()
     status = dict(image=image, cpuset=lane, mode=mode, started=time.time(), ok=False)

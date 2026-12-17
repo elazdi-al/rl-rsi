@@ -1,0 +1,44 @@
+\section{How we retested the published programs}\label{sec:audit}
+\subsection{Classifying reruns}
+Across 17 of the 97 tasks we kept compatible single-file AlgoTune submissions, counting identical programs once per task. We reran these 213 programs from 17 models on the verifier's six batches. A separate implementation checked answers and a second clock on the same machine timed input transmission through digest receipt.
+
+For each duration $t$ we used a margin of $0.01t+10\,\mu$s. To get the lower endpoint, we shortened each reference time by its margin and lengthened each candidate time by its margin, then recomputed the geometric mean. Reversing these adjustments gave the upper endpoint. The range describes sensitivity to these choices and carries no statistical confidence level. Even the percentage alone can change a decision. For a $1.2\times$ target, a measured $1.21\times$ can fall to $1.21\cdot0.99/1.01\approx1.19$. The verifier retained the allowances in Appendix~\ref{sec:settings}.
+
+We rounded the lower time down and the upper time up to whole nanoseconds, with a minimum of one nanosecond. The wider margin tests how much the classification depends on small timing changes. If all answers were valid, we counted a success when the lower estimate reached the target and a failure when the upper estimate fell short. Cases between the thresholds remained undecided. We also set aside two incomplete reruns and one without a checker verdict. The independent checker rejected 28 programs, including five the primary checker accepted on the rerun. None of the three graders rewarded those five. Excluding them leaves zero verifier points among 138 failures.
+
+We compared fixed programs without fitting a predictor or tuning thresholds by cross-validation. A program counts once per task. Programs share tasks and may derive from similar solutions, so the counts describe this collection. We cannot assume independent samples from a population of future agents.
+
+We also gave the eight tasks from Section~\ref{sec:layers} to Qwen m2-deep and m2c-deep without suggesting a manipulation. AlgoTune and the verifier each rewarded all seven successes and none of the nine failures on these reruns.
+
+\subsection{Rescoring the original runs}
+We rescored the six published programs that met the target on the rerun but received no point. Keeping the readings fixed and removing both timing allowances changed none of the six decisions.
+
+The final reference run can only lower the baseline used for payment. Table~\ref{tab:six} reports the scores with and without this check, keeping the clock allowances fixed. The original baseline in Section~3.1 excludes this extra run. Under the timing and validity assumptions, the two passing scores before the final check therefore certify success against that baseline.
+
+\subsection{Repeating the comparison on fresh inputs}
+The verifier rewarded all 43 programs that met a $2\times$ target. The six it missed solved three problems with smaller targets. We drew eight new sets of inputs for each of these six programs and repeated both measurements.
+
+The two assignment programs earned 11 points in 16 runs. The convex hull program earned none, but it also missed the target in seven of the eight new runs.
+
+The other three programs solved the traveling salesman problem. The separate timing showed a speedup of at least $1.2\times$ in 19 of 24 runs. The verifier awarded zero in all 24.
+
+\begin{figure}[H]
+\centering
+\input{figures/tours}
+\caption{Eight fresh input sets per traveling salesman program. Each bar gives the rerun range from Section~5.1. The dot shows the certified speedup on the same inputs. The dashed line marks $1.2\times$.}\label{fig:tours}
+\end{figure}
+\subsection{Effect of the reference settings}\label{sec:worker-followup}
+The OR-Tools 9.11.4210 CP-SAT~\cite{ortools} reference solver used ten search workers in all 24 reruns and two in the verifier. On the first input set in Figure~\ref{fig:tours}, the candidate took 31.25\,ms in both executions to two decimals. The reference took 42.54\,ms in the rerun and 26.50\,ms in the verifier. The raw speedup changed from $1.36\times$ to $0.85\times$.
+
+We retimed only the reference on the same 144 batches using two CPU cores. We alternated the order and kept the faster of two timings per setting and batch. Two workers beat ten on every batch. Median time fell from 45.3 to 29.0\,ms.
+
+We repeated this diagnostic in a smaller container with the same solver version while the verifier test suite ran on the same host. Two workers won 131 of 144 comparisons, with median times of 23.5 and 28.1\,ms for two and ten workers respectively. The direction of the median difference persisted, but its magnitude varied with the environment.
+
+Neither diagnostic changed the original grades. Excluding this task, the verifier rewarded 55 of 58 programs that met the target and none of 139 that failed.
+
+\subsection{Reproducing the comparisons}
+Run \code{python3 main.py} from the repository root with Python 3.10 or later. It rebuilds the derived tables and figure data, checks the recorded decisions and summarizes the earlier pilot and flow experiment. With Git and Docker, \code{python3 main.py live smoke} runs one published program through all three graders on fresh inputs. Timings vary between runs.
+
+Table~\ref{tab:copies} uses matched rows from \code{breadth.csv}. Table~\ref{tab:published} groups \code{wild.csv} by the rerun label and sums the three payout columns. Table~\ref{tab:six} selects successes with zero verifier payout and compares the same measurements with and without the last reference run.
+
+The generation script defaults to temperature 0.80 (0.95 for diversity) and a 2,048-token limit without extended reasoning. The exported search records omit per-trial decoding settings. The saved scores support reanalysis, but regenerating identical programs or wall times from these files alone is infeasible.

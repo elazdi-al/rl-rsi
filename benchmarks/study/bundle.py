@@ -27,8 +27,21 @@ def put(z,path):
 
 
 def build():
+    """Stage both exports before replacing either existing archive."""
+    if not BASE.is_dir():
+        raise FileNotFoundError(f"Missing local study records at {BASE}. Run without --build for replay.")
+    with tempfile.TemporaryDirectory(dir=DEST) as public, tempfile.TemporaryDirectory(dir=BASE) as private:
+        certificates = Path(public) / "certificates.zip"
+        answers = Path(private) / "answers.zip"
+        rows = export_archives(certificates, answers)
+        certificates.replace(DEST / certificates.name)
+        answers.replace(BASE / answers.name)
+        write("ledger", rows)
+
+
+def export_archives(certificates, answers):
     rows = []
-    with ZipFile(DEST/"certificates.zip","w") as z,ZipFile(BASE/"answers.zip","w") as local:
+    with ZipFile(certificates, "w") as z, ZipFile(answers, "w") as local:
         for name in groups()+["incident"]:
             manifest = BASE/name/"manifest.json"
             if manifest.exists():
@@ -65,13 +78,26 @@ def build():
                         outcome = "complete" if r["ok"] else "infrastructure failure"
                     rows.append(dict(cohort=name,tag=tag,mode=sub,outcome=outcome,cpuset=r["cpuset"],
                                      seconds=r["seconds"],image=r["image"],start_utc_s=r["started"]))
-    write("ledger",rows)
+    return rows
 
 
 def verify():
     seen = set()
     with ZipFile(DEST/"certificates.zip") as z,tempfile.TemporaryDirectory() as tmp:
-        for group in groups()+["incident"]:
+        # The ledger was exported with the ZIP. Later CSV-only studies do
+        # not add certificates. Still require every cohort in the ledger.
+        recorded = {row["cohort"] for row in table("ledger")}
+        if not set(FIRST + ["incident"]) <= recorded:
+            raise ValueError("The ledger is missing original study cohorts.")
+        if recorded - set(FIRST + SECOND + ["incident"]):
+            raise ValueError("Unknown cohort in ledger.")
+        archived = {name.split("/", 1)[0] for name in z.namelist()}
+        if archived != recorded:
+            raise ValueError(f"Archive and ledger disagree on cohorts: {sorted(archived ^ recorded)}")
+        missing = sorted(set(groups()) - recorded)
+        if missing:
+            print("CSV only, no certificate replay:", ", ".join(missing))
+        for group in sorted(recorded):
             for row in table(group):
                 if group=="incident":
                     tag,mode = row["role"],"incident"

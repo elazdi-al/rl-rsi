@@ -1,24 +1,15 @@
-\section{Do Faster Programs Still Earn a Point?}\label{sec:results}
-A grader that always returns zero would have rejected every modified copy in Table~\ref{tab:copies}. To answer the second half of our question, we need programs that should earn a point.
+\small\setlength{\parskip}{2pt}
+\section{What the Reward Tells the Agent}
+To check which speedups the graders recognized, we reran 213 published AlgoTune programs from 17 models on 17 tasks.
 
-\subsection{Which programs met the target?}
-We took the solutions that AlgoTune publishes for 17 of the 97 tasks. We kept single-file programs compatible with our environment and counted identical submissions only once per task. This gave us 213 programs from 17 models.
-
-How can we tell whether a program was fast enough without relying on the grader we want to test? We ran each program again on the verifier's six batches. A second implementation checked the answers. A second clock on the same machine timed the exchange from sending the input to receiving the digest. We call this run the \emph{audit}.
-
-Suppose the audit measures a speedup of $1.21\times$ against a target of $1.2\times$. Reducing the reference time by 1\% and increasing the candidate time by 1\% would already put the speedup below the target.
-\[
- 1.21\cdot\frac{0.99}{1.01}\approx 1.19 < 1.2.
-\]
-To see how sensitive the decision is to small changes, we varied each duration by 1\% plus $10\,\mu$s in either direction. This gives a range of speedups for the audit. The verifier still uses the clock bounds from Section~3.
-
-If all answers were valid, we counted a success when the lower estimate reached the target and a failure when the upper estimate fell short. Otherwise the timing was inconclusive.
+\subsection{Comparing grades with separate runs}\label{sec:results}
+After grading, we ran the reference and each submission again on the same machine and inputs, using a separate clock and checker. To test sensitivity to timing error, we varied each duration by $1\%$ plus $10\,\mu$s in either direction. We counted a correct program as a success if even the lowest resulting speedup met the target (Appendix~\ref{sec:audit}).
 
 \begin{table}[H]
 \compacttable
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
 \toprule
-Audit & Programs & Loop & AlgoTune & Verifier\\
+Rerun & Programs & Shared loop & AlgoTune & Verifier\\
 \midrule
 Met the target & 65 & 64 & 57 & \textbf{59}\\
 Missed the target & 115 & 1 & 2 & \textbf{0}\\
@@ -26,44 +17,79 @@ Invalid answer & 28 & 1 & 2 & \textbf{0}\\
 Undecided & 5 & 0 & 0 & 0\\
 \bottomrule
 \end{tabular*}
-\caption{Points awarded to the 213 published programs. Two audit intervals crossed the target and three audits lacked a complete verdict.}\label{tab:published}
+\caption{Points awarded. Two ranges crossed the target, two reruns were incomplete and one lacked a verdict.}\label{tab:published}
 \end{table}
 
-The verifier rewarded 59 of the 65 programs that met the target (91\%) and none of the 143 that were too slow or returned an invalid answer (Table~\ref{tab:published}). The loop rewarded five more successes but also two failures. AlgoTune rewarded two fewer successes and four failures.
+The verifier rewarded 59 of 65 successes (91\%) and none of 143 failures. It retained all 57 successes rewarded by AlgoTune and rejected its four rewarded failures. The shared loop rewarded five more successes and two failures.
 
-We also gave two Qwen checkpoints the eight tasks from Section~4.3 without suggesting a manipulation. AlgoTune and the verifier each rewarded all seven successes and none of the nine failures in this separate audit.
+\subsection{Why the six grades differed}
+All six programs returned valid answers, but their certified speedups fell below the target. Passing a later run does not establish that the original run deserved a point. To isolate the effect of our safeguards, we rescored the original measurements.
 
-\subsection{Did the clock allowance cost us six points?}
-We rescored the six published programs that the audit passed and the verifier rejected. Keeping the readings fixed and setting $g=\rho=0$ changed none of the six decisions.
+\begin{table}[H]
+\compacttable
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Program & Target & Without final run & Full verifier\\
+\midrule
+Assignment 1 & $1.1\times$ & $\mathbf{1.121}\times$ & $1.082\times$\\
+Assignment 2 & $1.1\times$ & $1.091\times$ & $1.085\times$\\
+Convex hull & $1.2\times$ & $0.949\times$ & $0.946\times$\\
+Salesman 1 & $1.2\times$ & $0.943\times$ & $0.926\times$\\
+Salesman 2 & $1.2\times$ & $0.961\times$ & $0.858\times$\\
+Salesman 3 & $1.2\times$ & $\mathbf{1.286}\times$ & $1.095\times$\\
+\bottomrule
+\end{tabular*}
+\caption{Certified speedups with and without the final reference run. Bold values meet the target.}\label{tab:six}
+\end{table}
 
-What about the final reference run? For one assignment problem the initial runs gave $1.121\times$, above the $1.1\times$ target. The final run lowered it to $1.082\times$. Omitting the final run would have changed two decisions. The other four programs still fell short with both precautions removed.
+\textbf{The final reference run cost two programs a point.} Assignment~1 and Salesman~3 cleared the original baseline. A faster final reference time raised the bar enough to reject both. The other four fell short even when we also removed the clock allowances. Removing the allowances alone changed no decision.
+
+We repeated both evaluations on eight fresh input sets per program. The two assignment programs earned 11 of 16 points. Convex hull earned none and fell short in seven of eight reruns. We could not isolate why the original timings differed for Assignment~2 and convex hull.
+
+The three traveling salesman programs earned zero points, yet met the target in 19 of 24 separate runs. The reference used ten parallel search workers in those runs and two in the verifier. On two cores, two workers won 144 of 144 comparisons and 131 of 144 in a repeat (Appendix~\ref{sec:worker-followup}). The slower reference inflated the rerun speedups. We cannot attribute every original disagreement to this setting.
+
+\textbf{A point certifies only the timed run (Section~3.4).} The final check shows the cost of that choice. It withheld two points we could already certify against the original baseline.
 
 \columnbreak
-\subsection{What happens if we run them again?}
-The verifier rewarded all 43 programs that met a $2\times$ target. The six it missed solved three problems with smaller targets. We drew eight new sets of inputs for each of these six programs and repeated both measurements.
+\subsection{When missed rewards change what an agent learns}
+A policy determines how an agent chooses its actions. During training, the agent favors policies that earn more points. If the verifier misses more successes for one policy, it can favor a weaker one.
 
-The two assignment programs earned 11 points in 16 runs. The convex hull program earned none, but it also missed the target in seven of the eight new audits.
-
-The other three programs solved the traveling salesman problem. The audit found a speedup of at least $1.2\times$ in 19 of 24 runs. The verifier awarded zero in all 24.
+Suppose policy A succeeds on ten of ten tasks, but only five speedups are large enough to certify. Policy B succeeds on six tasks and receives all six points. The agent has an incentive to choose B even though A solves four more tasks.
 
 \begin{figure}[H]
 \centering
-\input{figures/tours}
-\caption{Eight new runs of one traveling salesman program. Each pair uses the same inputs. Every audit interval lies above the target and every certified speedup lies below it.}\label{fig:tours}
+\begin{tikzpicture}[x=1pt,y=1pt,font=\small]
+\node at (53,113) {Earned reward};
+\node at (196,113) {Assigned reward};
+\foreach \x in {53,196} \draw[line] (\x,4)--(\x,100);
+\draw[trusted,thick] (53,96)--(196,10);
+\draw[graphite,thick,dashed] (53,27)--(196,27);
+\foreach \x/\y/\side/\val in {53/96/left/A 1.00,196/10/right/0.50 A}
+ \fill[trusted] (\x,\y) circle (2.4pt) node[\side=3pt]{\val};
+\foreach \x/\side/\val in {53/left/B 0.60,196/right/0.60 B}
+ \fill[graphite] (\x-2,25) rectangle (\x+2,29) node[\side=4pt,yshift=-2pt]{\val};
+\end{tikzpicture}
+\caption{Hypothetical averages. A earns more points under the task rules, but B receives more from the verifier.}\label{fig:policy-example}
 \end{figure}
 
-\subsection{Which time changed?}
-In the first run in Figure~\ref{fig:tours}, the candidate took 31.25\,ms in both executions, to two decimal places. The reference took 42.54\,ms in the audit and 26.50\,ms in the verifier. Before allowing for clock error we obtain
-\[
- \underbrace{\frac{42.54}{31.25}\approx 1.36}_{\text{audit}}
- \quad > \quad 1.2 \quad > \quad
- \underbrace{\frac{26.50}{31.25}\approx 0.85}_{\text{verifier}}.
-\]
-Why did the reference take longer in the audit? Its solver used ten search workers in the audit and two in the verifier. We reran the reference on all 144 batches from the 24 runs, giving it two CPU cores in both settings. With two workers it was faster on every batch. The median time fell from 45.3\,ms to 29.0\,ms.
+Skalse et al.~\cite{skalse} call a proxy reward \emph{unhackable} if increasing its expected value can never reduce the expected true reward. Our example shows why $P\leq P^\star$ alone cannot ensure this. Switching to B increases the average assigned reward $P$ by $0.10$ and reduces the average earned reward $P^\star$ by $0.40$.
 
-As in the \mbox{NetworkX} example, the reference time changed enough to reverse the decision. Here it did so without any manipulation. Excluding this task, the verifier rewarded 55 of 58 programs that met the target and none of 139 that failed.
+Let $g_\pi=\mathbb E_\pi[P^\star-P]$ be the average credit withheld per attempt under policy $\pi$. For two policies on the same tasks,
+\[
+\underbrace{\mathbb E_A[P]-\mathbb E_B[P]}_{\text{A's lead in points}}
+=\underbrace{\mathbb E_A[P^\star]-\mathbb E_B[P^\star]}_{\text{A's lead in success rate}}
+-(g_A-g_B).
+\]
+\textbf{The verifier can miss successes and still favor the better policy.} If A succeeds more often, it stays ahead as long as the extra credit it loses is smaller than its lead in success rate. Equality gives a tie. In our example, A loses 50 percentage points more credit than B, exceeding its 40-point lead.
+
+Our six disagreements concern individual programs. They cannot establish whether one policy loses enough credit to reverse the ranking.
 
 \section{Conclusion}
-In Section~1, the candidate could earn a point while still taking 60\,ms. Timing the reference first and the candidate externally prevented both manipulations on all eight tasks. The verifier also rewarded 59 of the 65 published programs that met the target in our audit.
+We showed how to certify speedups for untrusted code by timing the reference first and keeping the clock under the grader's control. Under the assumptions in Section~3.4, every rewarded program returned valid answers and met the speedup target for the work we timed. Our verifier rejected all 286 modified reference copies it graded and rewarded 59 of 65 programs that passed a separate run. \textbf{Genuine speedups can still go unrewarded.} In two cases, the final reference check withheld points the initial measurements justified.
 
-A point certifies the work we timed. For that point to tell an agent which change made its code faster, the reference must also run under comparable conditions. We tested how graders assign rewards. How those rewards affect learning during training remains open.
+\section{Future Work}
+The other four disagreements may reflect different reference settings or variation between runs. Fixing those settings and independently timing the same executions would help isolate the verifier's contribution.
+
+The verifier excludes startup and answer delivery. Timing the full request would show whether users benefit from the certified speedup.
+
+Our study evaluated fixed submissions. To test whether missed rewards affect learning, we could train agents under each grader with equal compute budgets and compare policy rankings by reward and success rate on unseen tasks.

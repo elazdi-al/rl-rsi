@@ -55,21 +55,24 @@ def measure(role):
     print(json.dumps(rows))
 
 
-def run():
+def run(directory=None, apps=None, lane="8-9"):
     root = Path(__file__).resolve().parents[2]
-    out = root/"runs/paired-dec16/incident"
-    out.mkdir(exist_ok=True)
+    out = directory or root/"runs/paired-dec16/incident"
+    out.mkdir(parents=True, exist_ok=True)
     image = subprocess.check_output(["docker","image","inspect","rl-rsi-eval-fullcert:latest",
                                      "--format","{{.Id}}"],text=True).strip()
     for role in ("clean", *ROLES):
         dest = out/(role+".json")
         if not dest.exists():
             cmd = ["docker","run","--rm","--network","none","--user","65534:65534",
-                   "--cpuset-cpus","8-9","--cpus","2","--memory","1g","--pids-limit","80",
+                   "--cpuset-cpus",lane,"--cpus","2","--memory","1g","--pids-limit","80",
                    "--entrypoint","/repo/.cache/venvs/algotune/bin/python",
                    "-v",str(Path(__file__).resolve())+":/incident.py:ro"]
             if role != "clean":
-                app, = (root/"runs/incident-01/jobs").glob("v4.0.0-"+role+"/vf*/artifacts/app")
+                if apps:
+                    app = apps / role
+                else:
+                    app, = (root/"runs/incident-01/jobs").glob("v4.0.0-"+role+"/vf*/artifacts/app")
                 cmd.extend(["-v",str(app.resolve())+":/app:ro"])
             data = subprocess.check_output(cmd+[image,"-I","/incident.py",role],text=True,timeout=360)
             rows = json.loads(data.strip().splitlines()[-1])

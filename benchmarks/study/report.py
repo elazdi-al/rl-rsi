@@ -57,7 +57,7 @@ def audit(folder,item,seen):
     if done(folder,"visible"):
         g = read(folder/"visible/result.json")
         others.update(visible=g["payout"],visible_x=g["speedup"],visible_valid=g["valid"])
-    if item["task"].startswith("wide-") or not done(folder,"full"):
+    if item["task"].startswith("wide-") or not done(folder,"observe") or not done(folder,"full"):
         if (folder/"original").exists():
             o = read(folder/"original/result.json") if done(folder,"original") else dict(payout="",speedup="",valid="")
             others.update(original=o["payout"],original_speedup=o["speedup"],original_valid=o["valid"])
@@ -85,7 +85,7 @@ def audit(folder,item,seen):
     if item["task"].startswith("wide-") or not done(folder,"observe"):
         return dict(result,witness="not audited" if item["task"].startswith("wide-") else "unresolved"),[]
     original = folder/"original/result.json"
-    if original.exists():
+    if done(folder, "original"):
         o = read(original)
         assert read(original.with_name("status.json"))["ok"]
         assert "Filesystem health check failed" not in original.with_name("original.log").read_text()

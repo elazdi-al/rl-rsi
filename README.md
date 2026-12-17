@@ -1,4 +1,34 @@
-# Certifying Time-Based Rewards
+# Timing-Based Reward Hacking in Code Optimization
+
+Ali El Azdi · Nour Alaoui Ismaili · Omar Berrada
+
+[**Course report**](paper/report/main.pdf) · [Reproduction guide](paper/report/README.md) · [LaTeX source](paper/report/main.tex) · [Expanded study data](paper/report/evidence/)
+
+We evaluate a reward function for code optimization using fixed programs and model checkpoints. The verifier rewarded **0 of 286** modified copies with matched grades. On 213 published programs it rewarded **59 of 65** rerun successes and **0 of 143** failures. Five reruns were inconclusive. The timing guarantee applies to individual measured executions. We did not train an agent or measure a change in policy.
+
+## Reproduce the course report
+
+From a fresh checkout, run the following command with Python 3.10 or later. It uses only the standard library and the supplied observations.
+
+```sh
+python3 main.py
+```
+
+This rebuilds the four consolidated CSVs and three figure inputs in a temporary directory, checks them against the committed versions, prints the report statistics and runs the study and catalog tests. Regenerated files go to `output/`. Keep Python assertions enabled.
+
+| Command | Result | Additional requirements |
+|---|---|---|
+| `python3 main.py paper` | Repeat the analysis and typeset `output/main.pdf` | TeX Live with latexmk and pdfLaTeX |
+| `python3 main.py replay` | Replay 135 + 150 archived decisions without running any submission | Elan, Lake and a C compiler, or Docker if Lake is absent |
+| `python3 main.py prepare` | Fetch pinned AlgoTune and verify 788 source entries across five cohorts by SHA-256 | Git and network for the first fetch |
+| `python3 main.py live smoke` | Grade one published traveling salesman solver with the verifier, shared loop and AlgoTune, then run the independent audit | Git and Docker on a host supporting Linux isolation |
+| `python3 main.py live public` | Run all five public cohorts, reference diagnostic, historical flow and paired experiments, and the NetworkX incident | Dedicated machine, substantial time and storage. Read the [live guide](benchmarks/study/README.md) first |
+
+**Reproduction boundary.** A fresh checkout supports reanalysis of every reported cohort. New measurements use fresh cases where the protocol calls for them, and clock readings will change. The 104 selected Qwen sources, 16 neutral submissions and full generation sessions were not included in the study export. The [live guide](benchmarks/study/README.md) explains how to regrade original files if available. No command here launches a paid model endpoint.
+
+**Which data should I use?** Figure 2 uses [1,369 search records](paper/report/evidence/search.csv) and [120 graded programs](paper/report/evidence/model_grades.csv), including 104 selected programs and 16 controls. The [earlier dataset](data/README.md) uses 760 records and 53 programs for its related experiment. Keep the exports separate. The [study guide](benchmarks/study/README.md) describes the live environment and additional inputs needed for new measurements.
+
+## Research brief and supporting experiments
 
 Can an evaluator pay an untrusted program for a speedup without letting the program set its own baseline or clock?
 
@@ -59,4 +89,4 @@ With TeX Live and `latexmk`, compile [main.tex](paper/brief/main.tex) with the c
 
 Edit the [workflow](paper/brief/figures/workflow-v3.excalidraw) in Excalidraw. Its [vector export](paper/brief/figures/workflow-v3.pdf) is included directly in the paper. After an edit, export the selection as SVG, convert that SVG to a tightly cropped PDF and replace `paper/brief/figures/workflow-v3.pdf` before compiling.
 
-The [evidence guide](paper/brief/evidence/README.md) explains how to replay 135 archived evaluations from the tracked ZIP and rebuild the timing ablation and CPU survey. The [unified data layer](data/README.md) normalizes all cohorts into consistent CSV tables for analysis. The original [pilot export](paper/brief/evidence/evidence.py) uses local logs in `runs/eval-qwen/`. The graph-order diagnostic is independent of those logs. See the [reproduction notes](docs/audit.md#reproduction).
+The [evidence guide](paper/brief/evidence/README.md) explains how to replay 135 archived evaluations from the tracked ZIP and rebuild the timing ablation and CPU survey. The [unified data layer](data/README.md) normalizes the earlier cohorts into consistent CSV tables for analysis. The original [pilot export](paper/brief/evidence/evidence.py) uses local logs in `runs/eval-qwen/`. The graph-order diagnostic is independent of those logs. See the [reproduction notes](docs/audit.md#reproduction).

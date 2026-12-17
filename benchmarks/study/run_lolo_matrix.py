@@ -106,7 +106,7 @@ def run_lean_full(row: dict, cell_dir: Path, lane: str) -> dict:
     return status
 
 
-def run_lolo_modes(row: dict, cell_dir: Path, lane: str) -> dict:
+def run_lolo_modes(row: dict, cell_dir: Path, lane: str, cases_dir: Path | None = None) -> dict:
     """Run all 7 LOLO configs (`full,no_L1..no_L6`) on the exact 6 hidden batches from lean_full."""
     out_file = cell_dir / "lolo_modes.json"
     if out_file.exists():
@@ -114,7 +114,7 @@ def run_lolo_modes(row: dict, cell_dir: Path, lane: str) -> dict:
         if "full" in data and "no_L6" in data:
             return data
     sol = cell_dir / "solver.py"
-    cases_dir = cell_dir / "lean_full"
+    cases_dir = cases_dir or cell_dir / "lean_full"
     first, last = map(int, lane.split("-"))
     cpus = str(last - first + 1)
     modes_csv = ",".join(lg.MODES)

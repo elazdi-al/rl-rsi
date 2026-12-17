@@ -1,21 +1,19 @@
 \begin{tikzpicture}[x=1pt,y=1pt,font=\footnotesize,inner sep=0pt]
-\node[anchor=west] at (0,141) {Speedup};
-\draw[candidate,line width=2.8pt] (78,137)--(78,145);
-\node[anchor=west] at (85,141) {Audit interval};
-\fill[trusted] (160,141) circle (2.45pt);
-\node[anchor=west] at (167,141) {Certified speedup};
+\draw[candidate,line width=3pt] (29,132)--(29,139);
+\node[anchor=west] at (35,135) {Rerun range};
+\fill[trusted] (115,135) circle (2.25pt);
+\node[anchor=west] at (121,135) {Certified speedup};
 \foreach \val in {0.8,1.0,1.2,1.4,1.6,1.8}{
- \node[anchor=east] at (21,{100*\val-60}) {$\val\times$};
- \draw[pale,line width=.35pt] (26,{100*\val-60}) -- (249,{100*\val-60});
+ \node[anchor=east] at (21,{90*\val-47}) {$\val\times$};
+ \draw[pale,line width=.35pt] (26,{90*\val-47}) -- (249,{90*\val-47});
 }
-\draw[graphite,dashed,line width=.5pt] (26,60)--(249,60);
-\node[fill=white,inner xsep=1pt,anchor=east] at (249,60) {Target};
+\draw[graphite,dashed,line width=.6pt] (26,61)--(249,61);
+\foreach \x in {100,175} \draw[pale] (\x,13)--(\x,123);
+\foreach \x/\n in {62/1,137/2,212/3} \node at (\x,5) {Program \n};
 \newcommand{\tourpoint}[4]{%
- \pgfmathsetmacro{\x}{14+25.5*#1}
- \draw[candidate,line width=2.8pt] (\x,{100*#2-60}) -- (\x,{100*#3-60});
- \fill[trusted] (\x,{100*#4-60}) circle (2.45pt);
- \node at (\x,5) {#1};
+ \pgfmathsetmacro{\x}{33+8.3*(#1-1)+8.6*floor((#1-1)/8)}
+ \draw[candidate,line width=3pt] (\x,{90*#2-47}) -- (\x,{90*#3-47});
+ \fill[trusted] (\x,{90*#4-47}) circle (2.1pt);
 }
 \input{figures/tour-points}
-\node[anchor=west] at (0,5) {Run};
 \end{tikzpicture}

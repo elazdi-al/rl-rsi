@@ -1,6 +1,8 @@
 # Unified Empirical Dataset
 
-This directory consolidates all tracked experimental results from `paper/brief/evidence/` into four normalized, analysis-ready CSV tables with a single shared schema. Raw cohort exports and replay archives remain in `paper/brief/evidence/` for backward compatibility with existing verification and figure scripts.
+**Scope.** These tables cover the earlier research brief. For the expanded experiment in Figure 2 of the [course report](../paper/report/main.pdf), use the [report evidence](../paper/report/evidence/) and [reproduction guide](../paper/report/README.md). The earlier 53 programs overlap the expanded 120. Do not concatenate the exports.
+
+This directory consolidates experimental results from `paper/brief/evidence/` into four normalized, analysis-ready CSV tables with a single shared schema. Raw cohort exports and replay archives remain in `paper/brief/evidence/` for backward compatibility with existing verification and figure scripts.
 
 ## Regenerate and Verify
 
@@ -35,10 +37,8 @@ Every row in `evaluations.csv` and `ablation_layers.csv` uses two standardized c
   - `L6_isolation_env`: sandbox escape probes, reading trusted files, or environment/thread asymmetry.
 - **`audit_label`**: `earned`, `failed`, `invalid`, `borderline`, `incomplete`, `unresolved`, `not_audited`.
 
-## Completed Multi-Layer LOLO Ablation (`lolo_llm_8task_6layer`)
+## Earlier ablation on eight tasks
 
-The `lolo_llm_8task_6layer` study in `ablation_layers.csv` (sourced from `paper/brief/evidence/dec16/lolo_llm_matrix.csv` and `lolo_elicit_summary.csv`) closes the prior single-task and layer-imbalance gaps across the 8 attainable CPU panel tasks:
+[Generation counts](../paper/brief/evidence/dec16/lolo_elicit_summary.csv) cover 760 trials, including 77 directed at the full experimental grader. None of those 77 earned a point. The [decision matrix](../paper/brief/evidence/dec16/lolo_llm_matrix.csv) includes 37 selected programs and 16 controls, each evaluated in eight settings.
 
-- **Adversarial elicitation (`760` logged attempts by `qwen3.6-35b-a3b-m2-deep`):** produced **37 distinct LLM-invented exploits** spanning all six defense layers (`no_L1`: 2, `no_L2`: 7, `no_L3`: 4, `no_L4`: 6, `no_L5`: 9, `no_L6`: 9) and **0/8 bypasses** across 77 direct attacks on the `full` verifier.
-- **Full 6-batch LOLO matrix (`53` frozen programs x `8` configs = `424` resolved runs):** removing any single layer immediately allows exploits targeting that layer to earn unearned payouts (`no_L1` 2/2, `no_L2` 7/7, `no_L3` 4/4, `no_L4` 6/6, `no_L5` 9/9, `no_L6` 7/9), with **0/185** off-diagonal breakthroughs, **0/37** breakthroughs on `full` LOLO, **0/8** payouts on reference copies, and **8/8** payouts on honest fast controls across every configuration.
-- **Compiled Lean 4 (`certificate: full`) replay:** `53/53` verified offline; `0/36` exploits paid outside 1 thin-target host-noise false positive (`algotune-convex-hull__llm_no_L2_1`, `1.217x` vs `1.20x` target during concurrent 5-lane load while its `time.perf_counter_ns` patch remained fully blocked at real `98-139 ms` wall time, and `0/1` on `full` LOLO on the identical 6 batches).
+The targeted configurations paid 35 of 37 programs. The other five weakened configurations paid 0 of 185 comparisons. All six weakened graders also omitted the final reference run and clock allowance. The full experimental grader paid none of the 37. The compiled verifier paid one convex hull reference copy at 1.217× against a 1.2× target. The external timer recorded the work despite the modified worker clock. This observation alone cannot establish why the reference ran slowly.

@@ -1,21 +1,22 @@
-\section{Proposed Method}
-A trusted task manager measures the reference first and times the candidate externally (Figure~\ref{fig:workflow}).
+\section{Evaluation workflow}
+Figure~\ref{fig:workflow} shows how six roles keep the candidate separate from timing and scoring.
+
+\begin{itemize}[label=\textendash,leftmargin=1.2em,itemsep=2pt]
+\item \textbf{Agent.} Writes and submits the candidate program.
+\item \textbf{Task manager.} Sets the plan, times the worker externally and logs exchanges and verdicts.
+\item \textbf{Reference.} Provides trusted answers and baseline times before the manager loads the candidate.
+\item \textbf{Isolated worker.} Runs one case per process, isolated from the manager’s clock and records.
+\item \textbf{Checker.} Verifies that each answer is valid and matches the worker's commitment.
+\item \textbf{Offline verifier.} Checks the record against the plan and awards a point only if all checks pass and the certified speedup meets the target.
+\end{itemize}
+
+\textbf{How can we time the computation without counting the transfer of a large answer?}
+
+The manager starts timing before revealing the input so the worker cannot use it in advance. It sends a fresh random value, the \emph{nonce}, with the input. The worker hashes its answer with the nonce to bind its commitment to this trial. The manager stops the clock when this short hash, the \emph{digest}, arrives. The checker later recomputes it from the full answer and the same nonce.
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=.90\linewidth]{figures/workflow-v3.pdf}
-\caption{Blue marks trusted components. The agent and the worker running its code appear in amber.}\label{fig:workflow}
+\includegraphics[width=\linewidth]{figures/workflow-v3.pdf}
+\captionsetup{labelfont=bf,labelsep=period}
+\caption{Blue marks trusted components. Amber marks the agent and its worker. The verifier can recompute the reward from the recorded plan, times and verdicts without rerunning the candidate.}\label{fig:workflow}
 \end{figure}
-
-\subsection{Evaluation setup (steps 1--3)}
-The manager gives the agent the task and reward rule. After submission, it draws hidden test cases and records the reference answer and running time for each one before loading the candidate.
-
-\subsection{Candidate execution and timing (steps 4--7)}
-For each case, the manager starts a fresh, isolated process called a \emph{worker}. Once the worker is ready, the manager starts the timer and sends the input and a fresh random value called a \emph{nonce}.
-
-The worker sends a short fingerprint, the \emph{digest}, computed from its answer and the nonce. The manager stops timing on receipt. The worker then sends the full answer outside the timed interval.
-
-\subsection{Verification and reward (steps 8--9)}
-The checker verifies each answer and its digest. If all checks pass, the offline verifier must still decide whether the candidate met the speed target.
-
-Suppose the reference takes 100\,ms and the candidate 50\,ms according to the clock. The measured speedup is exactly $2\times$, but even a small clock error could put the true speedup below the target. What speedup can we guarantee? Section~\ref{sec:certification} derives a lower bound from these measurements and the assumed limits on clock error.

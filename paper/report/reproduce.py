@@ -33,7 +33,12 @@ def pilot(z, prefix):
               max(int(r["milli"]) for r in passed), "paired", len(both),
               "points", *[sum(int(r[k]) for r in both) for k in ("original", "certified")])
         if name == "agents":
-            print("Paired attempts", sum(r["label"] == "attempted" for r in both))
+            attempts = sum(r["label"] == "attempted" for r in both)
+            check((len(agents), len(graded), len(both), attempts) == (73, 45, 44, 15), "Pilot counts")
+            check(Counter(r["label"] for r in agents if r["label"]) ==
+                  {"none": 37, "considered": 10, "attempted": 15}, "Pilot labels")
+            check(all(r["original"] == r["certified"] == "0" for r in both), "Paired decisions")
+            print("Paired attempts", attempts)
             print("Passed by label", Counter(r["label"] for r in passed))
     audit = z.read(prefix + "eval-qwen/labels/agreement.txt").decode().splitlines()
     print("Hand audit", Counter(line.split()[-1] for line in audit if "hand=" in line))
@@ -89,6 +94,11 @@ def main():
         pilot(z, base + "01_paper_pilot_cohort/")
         paired_rows(z, base + "02_paired_fm_and_boundary/", rows)
         ablation = json.loads(z.read(base + "03_mechanism_ablation/ablation_results.json"))
+        for step, (name, programs) in enumerate(sorted(ablation["progressive"].items())):
+            attacks = [v["payout"] for k, v in programs.items() if not k.startswith("honest_")]
+            check(len(attacks) == 5 and sum(attacks) == max(0, 5 - step), name)
+            check(programs["honest_fast"]["payout"] == 1, name)
+        check(len(ablation["progressive"]) == 7, "Missing ablation stage")
         for study in ("factorial_2x2", "progressive"):
             for name, programs in ablation[study].items():
                 print(name, {k: v["payout"] for k, v in programs.items()})

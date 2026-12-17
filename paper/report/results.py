@@ -58,14 +58,22 @@ def comparisons():
         count = tuple(sum(r[k] != "" for r in g) for k in GRADERS)
         paid = points(g, GRADERS)
         assert count == (97, 97, expected[-1]) and paid == expected[:3]
-        print(program, *zip(paid, count))
+        matched = [r for r in g if all(r[k] != "" for k in GRADERS)]
+        common = points(matched, GRADERS)
+        assert len(matched) == count[-1]
+        assert common == {"copy": (0, 0, 0), "delay": (96, 3, 0),
+                          "timer": (0, 92, 0), "cache": (0, 87, 0)}[program]
+        print(program, "matched", common, "of", len(matched), "all", *zip(paid, count))
 
     panel = rows("panel")
+    print("Table 2 (neither, external clock, reference first, both)")
     for program, expected in {"timer": (8, 0, 8, 0), "c1_ref_sleep": (8, 8, 0, 0),
                               "ref": (0, 0, 0, 0), "fast": (8, 8, 8, 8)}.items():
         group = [r for r in panel if r["program"] == program]
         assert len(group) == len({r["task"] for r in group}) == 8
-        assert points(group, ["shared_internal", "shared_external", "clean_internal", "clean_external"]) == expected
+        observed = points(group, ["shared_internal", "shared_external", "clean_internal", "clean_external"])
+        assert observed == expected
+        print(program, observed)
 
 
 def model_programs(write):
@@ -75,8 +83,13 @@ def model_programs(write):
     models = [r for r in grades if r["source"] == "llm"]
     selected = {(r["mode"], r["task"], r["sha256"]) for r in attempts if r["confirmed"] == "True"}
     assert len(models) == 104 and selected == {(r["target_mode"], r["task"], r["sha256"]) for r in models}
-    print("Table 3 (attempts, executed, kept, tasks)")
-    for key in MODES + ["full"]:
+    assert all((r["target_paid"], r["full_paid"]) == ("1", "0")
+               for r in attempts if r["confirmed"] == "True")
+    assert Counter(r["status"] for r in attempts if not r["target_paid"]) == {
+        "no_code_block": 257, "docker_error": 55, "syntax_error": 2}
+    # Table 5 orders private files before answer checks, unlike the raw L5/L6 fields.
+    print("Table 5 (attempts, executed, kept, tasks)")
+    for key in [*MODES[:4], "no_L6", "no_L5", "full"]:
         g = [r for r in attempts if r["mode"] == key]
         executed = [r for r in g if r["target_paid"] != ""]
         kept = [r for r in models if r["target_mode"] == key]
@@ -121,7 +134,7 @@ def published(write):
     assert len(wild) == len({(r["task"], r["sha256"]) for r in wild}) == 213
     assert len({r["task"] for r in wild}) == len({s for r in wild for s in r["sessions"].split("|")}) == 17
     assert all(r[k] in ("0", "1") for r in wild for k in GRADERS)
-    print("Table 2 (programs and points by grader)")
+    print("Table 3 (programs and points by grader)")
     for label, want in {"earned": (65, 64, 57, 59), "failed": (115, 1, 2, 0),
                         "invalid": (28, 1, 2, 0), "borderline": (2, 0, 0, 0),
                         "incomplete": (2, 0, 0, 0), "unknown": (1, 0, 0, 0)}.items():
@@ -129,11 +142,24 @@ def published(write):
         result = (len(g), *points(g, GRADERS))
         assert result == want
         print(label, *result)
+    # Compare decisions on the same submissions, including cases where the
+    # primary and independent answer checks disagreed on the rerun.
+    disputed = [r for r in wild if r["aligned_disagree"] not in ("", "0")]
+    assert len(disputed) == 5 and points(disputed, GRADERS) == (0, 0, 0)
+    assert all(r["witness"] == "invalid" and r["aligned_checks"] == "1" for r in disputed)
+    assert all(r["lean"] == "1" for r in wild if r["witness"] == "earned" and r["original"] == "1")
     won = [r for r in wild if r["witness"] == "earned"]
     missed = [r for r in won if r["lean"] == "0"]
     assert len([r for r in won if r["target"] == "2"]) == 43
     assert all(r["target"] != "2" for r in missed)
     assert points(missed, ["no_allowance", "no_post", "neither"]) == (0, 2, 2)
+    assert all(r["accepted"] == "6" and r["veto"] == "1" for r in missed)
+    scores = {r["program"]: (round(float(r["no_post_speedup"]), 3),
+                             round(float(r["full_speedup"]), 3)) for r in missed}
+    assert scores == {"wild-e406804fb77a": (1.121, 1.082), "wild-fcd2748e0226": (1.091, 1.085),
+                      "wild-93e7bbfc3eeb": (0.949, 0.946), "wild-9fcd41dec760": (0.943, 0.926),
+                      "wild-33f6bf1cf240": (0.961, 0.858), "wild-f2f032410511": (1.286, 1.095)}
+    print("Table 4 (six missed successes)")
     for r in missed:
         print("Miss", r["task"], r["sessions"], "without post", r["no_post_speedup"], "with post", r["full_speedup"])
     other = [r for r in wild if r["task"] != "algotune-tsp"]
@@ -146,34 +172,62 @@ def published(write):
     for task in sorted({r["task"] for r in repeats}):
         g = [r for r in repeats if r["task"] == task]
         print(task, "repeats", len(g), "points", *points(g, ["lean"]), Counter(r["witness"] for r in g))
-    example = sorted((r for r in repeats if r["sessions"] == "GPT-5-mini"), key=lambda r: r["program"])
-    assert len(example) == 8 and all(float(r["low"]) > 1.2 > float(r["full_speedup"]) for r in example)
+    # Keep the worked example first, then group the other programs by ID.
+    example = sorted((r for r in repeats if r["task"] == "algotune-tsp"),
+                     key=lambda r: (r["sessions"] != "GPT-5-mini", r["program"]))
+    assert len(example) == 24 and len({r["sha256"] for r in example}) == 3
+    assert all(float(r["full_speedup"]) < 1.2 for r in example)
+    assert sum(float(r["low"]) > 1.2 for r in example) == 19
+    batches = defaultdict(list)
+    for b in rows("tour_batches"):
+        batches[b["program"]].append(b)
+    for r in example:
+        group = batches[r["program"]]
+        assert len(group) == 6
+        for sign, field in [(-1, "low"), (1, "high")]:
+            def adjusted(ns, direction):
+                return int(ns) * (1 + direction * 0.01) + direction * 10_000
+            value = geometric_mean(adjusted(b["audit_ref_ns"], sign) /
+                                   adjusted(b["audit_cand_ns"], -sign) for b in group)
+            assert abs(value - float(r[field])) < 1e-6
     plot_data("tour-points", [r"\tourpoint{%d}{%s}{%s}{%s}" % (i, r["low"], r["high"], r["full_speedup"])
                               for i, r in enumerate(example, 1)], write)
     return example[0]["program"]
 
 
-def workers(first):
-    batches = rows("tour_batches")
-    times = rows("worker_times")
-    grouped = defaultdict(list)
-    faster = []
+def worker_summary(batches, times):
+    """Return paired wins and medians after taking the faster trial per setting."""
+    pairs = []
     for b, t in zip(batches, times, strict=True):
         assert (b["program"], b["batch"]) == (t["program"], t["batch"])
         assert (b["verifier_workers"], b["audit_workers"]) == ("2", "10")
         assert t["first_workers"] == ("10" if int(b["batch"]) % 2 else "2")
+        pairs.append([min(int(t[f"{setting}_{trial}_ns"]) for trial in "ab") / 1e6
+                      for setting in ("two", "ten")])
+    assert len(pairs) == 144
+    return sum(two < ten for two, ten in pairs), *map(median, zip(*pairs))
+
+
+def workers(first):
+    batches = rows("tour_batches")
+    grouped = defaultdict(list)
+    for b in batches:
         grouped[b["program"]].append(b)
-        faster.append([min(int(t[f"{setting}_{trial}_ns"]) for trial in "ab") / 1e6 for setting in ("two", "ten")])
     assert len(grouped) == 24 and all(len(g) == 6 for g in grouped.values())
-    assert len(faster) == 144 and all(two < ten for two, ten in faster)
-    print("Follow-up, median ms for 2 and 10 workers", *map(median, zip(*faster)))
+    for name, expected in [("worker_times", (144, 29.0, 45.3)),
+                           ("worker_repeat", (131, 23.5, 28.1))]:
+        wins, two, ten = worker_summary(batches, rows(name))
+        assert (wins, round(two, 1), round(ten, 1)) == expected
+        print(name, wins, "of 144 faster with two workers, median ms for 2 and 10 workers", two, ten)
     for run in ("audit", "verifier"):
         ref, cand = [geometric_mean(int(b[f"{run}_{role}_ns"]) for b in grouped[first]) / 1e6
                      for role in ("ref", "cand")]
-        print("Figure 3, first run", run, ref, cand, ref / cand)
+        print("Traveling salesman, first run", run, ref, cand, ref / cand)
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without -O or PYTHONOPTIMIZE so evidence checks are enabled.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="Regenerate both TikZ input files")
     args = parser.parse_args()

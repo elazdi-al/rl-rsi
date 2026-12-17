@@ -3,20 +3,22 @@
 \node at (103,14) {$n$};
 \node at (166,0) {Safeguard removed};
 \draw[line,line width=.4pt] (114,7)--(218,7);
-\foreach \i in {1,...,6} \node at ({104+17.7*\i},14) {\i};
+\foreach \i in {1,...,6} \node at ({104+17.7*\i},14) {C\i};
 \node at (236,14) {Verifier};
 \draw (0,21)--(252,21);
-\foreach \i/\name in {1/Reference first,2/External clock,3/Digest before stop,4/Fresh inputs,5/Full answer check,6/Private files,7/Reference copy,8/Optimized solver}{
- \ifnum\i<7 \node[anchor=west] at (0,{14+14.2*\i}) {\i\enspace\name};
+\foreach \i/\name in {1/Reference first,2/External clock,3/Digest before stop,4/Fresh inputs,5/Private files,6/Full answer check,7/Reference copy,8/Optimized solver}{
+ \ifnum\i<7 \node[anchor=west] at (0,{14+14.2*\i}) {C\i\,\name};
  \else \node[anchor=west] at (0,{17+14.2*\i}) {\name};\fi
 }
 \draw[line] (0,108)--(252,108);
 \draw (0,138)--(252,138);
+% Source data put full checks before private files. Swap both axes for C5 and C6.
+\pgfmathdeclarefunction{channelindex}{1}{\pgfmathparse{#1==5 ? 6 : (#1==6 ? 5 : #1)}}
 \newcommand{\matrixrow}[3]{%
- \pgfmathsetmacro{\y}{14+14.2*#1+(#1>6 ? 3 : 0)}
+ \pgfmathsetmacro{\y}{14+14.2*channelindex(#1)+(#1>6 ? 3 : 0)}
  \node at (103,\y) {#2};
  \foreach \points [count=\j] in {#3}{
-  \pgfmathsetmacro{\x}{\j==7 ? 236 : 104+17.7*\j}
+  \pgfmathsetmacro{\x}{\j==7 ? 236 : 104+17.7*channelindex(\j)}
   \ifnum\points=0
     \node[text=muted] at (\x,\y) {0};
   \else

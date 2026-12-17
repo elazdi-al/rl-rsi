@@ -1,0 +1,28 @@
+\noindent\begin{minipage}[t]{.316\linewidth}
+\raggedright\small
+\textbf{Evaluation setup}
+\begin{steps}[itemsep=2pt,topsep=3pt]
+\item \textbf{Assignment.} The manager gives the agent the task and reward rule.
+\item \textbf{Submission.} The manager records the program, then draws hidden cases.
+\item \textbf{Baseline.} It saves the reference answers and times before the candidate can delay the reference.
+\end{steps}
+\end{minipage}\hfill
+\begin{minipage}[t]{.328\linewidth}
+\raggedright\small
+\textbf{Repeat steps 4--7 for each case}
+\begin{steps}[start=4,itemsep=2pt,topsep=3pt]
+\item \textbf{Isolation.} The manager loads the candidate in a fresh worker.
+\item \textbf{Start.} It starts timing before revealing the input and nonce.
+\item \textbf{Stop.} It stops timing when the worker's digest arrives.
+\item \textbf{Disclosure.} The worker sends its full answer outside the timed interval.
+\end{steps}
+\end{minipage}\hfill
+\begin{minipage}[t]{.316\linewidth}
+\raggedright\small
+\textbf{Verification and reward}
+\begin{steps}[start=8,itemsep=2pt,topsep=3pt]
+\item \textbf{Correctness.} The checker validates each answer against its input and rejects any mismatch with the earlier digest.
+\item \textbf{Scoring.} The offline verifier checks that the run followed the plan and uses the recorded times and verdicts to compute one reward for all cases.
+\end{steps}
+\end{minipage}
+\par\vspace{6pt}\hrule\vspace{5pt}

@@ -2,11 +2,19 @@
 import json
 import os
 import random
+import shutil
 import subprocess
 from fractions import Fraction
 from pathlib import Path
 import sys
 
+# The restricted veto process cannot traverse nested host bind mounts.
+# Stage trusted runner files on the container filesystem before isolation.
+if Path("/study-tools").is_dir():
+    shutil.copytree("/study-tools", "/repo/benchmarks/runners", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    Path("/repo/benchmarks/study").mkdir(exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("qualify.jsonl"), "/repo/benchmarks/study/qualify.jsonl")
 sys.path.insert(0, "/repo/benchmarks/runners")
 import algotune_runner as ar
 import run_task as rt

@@ -7,6 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Verify report evidence and study tables
+        run: python3 main.py
       - name: Install Lean toolchain
         run: |
           curl -sSfL -o "$RUNNER_TEMP/elan.tar.gz" \
@@ -47,8 +49,10 @@ jobs:
               sys.exit(f"Missing proof checks: {required - checks}")
           print(f"Checked the axiom dependencies of {len(checks)} declarations.")
           PY
-      - name: Validate 50-task benchmark bank
-        run: python3 benchmarks/validate.py
+      - name: Replay both archived studies
+        run: |
+          python3 paper/brief/evidence/reuse.py
+          python3 benchmarks/study/bundle.py
       - name: Run native Lean verifier tests
         run: python3 -m unittest -v verifier/test_verifier.py
       - name: Run containerized verifier tests
