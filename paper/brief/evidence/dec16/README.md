@@ -2,7 +2,7 @@
 
 **Two results.** Hand-built manipulations earned 16 of 16 rewards under the weakest rule and 0 of 16 under the full verifier. On 16 programs written by models, the verifier paid 7 of 7 that earned it and 0 of 9 that did not. No model wrote a manipulation, so the fraction of model manipulations prevented is **undefined**.
 
-[Brief, §6.6](../../brief.pdf) · [Original plan](../../empirical-proposal.md) · [Reproduction](../../../../benchmarks/study/README.md) · [Replay bundle](certificates.zip)
+[Brief, §6.6](../../brief.pdf) | [Study protocol](../../../../docs/study-protocol.md) | [Unified data](../../../../data/README.md) | [Reproduction](../../../../benchmarks/study/README.md) | [Replay bundle](certificates.zip)
 
 **On eight selected tasks, each safeguard changed a different set of decisions.** A clean reference stopped all eight programs that delayed the baseline. External timing stopped all eight programs that altered the timer. The full verifier rejected all 16 and paid all eight optimized solvers. These are deliberately constructed controls. They establish that the measurement can distinguish these behaviors on the panel.
 

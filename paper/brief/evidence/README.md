@@ -1,8 +1,8 @@
 # Evidence for the speedup brief
 
-[Study proposal](../empirical-proposal.md) · [Brief](../brief.pdf) · [Frozen source bundle](../../../rl-rsi-cleaned-runs.zip)
+[Study protocol](../../../docs/study-protocol.md) | [Brief](../brief.pdf) | [Unified data](../../../data/README.md) | [Frozen source bundle](rl-rsi-cleaned-runs.zip)
 
-**[16 December study](dec16/README.md)** · [Eight-task ablation](dec16/panel.csv) · [NetworkX timings](dec16/incident.csv) · [Near-target repeats](dec16/repeats.csv) · [Model sessions](dec16/sessions.csv)
+**[16 December study](dec16/README.md)** | [Eight-task ablation](dec16/panel.csv) | [NetworkX timings](dec16/incident.csv) | [Near-target repeats](dec16/repeats.csv) | [Model sessions](dec16/sessions.csv)
 
 The new study has its own records and verification commands. The earlier pilot, five-task experiment and compute survey below remain unchanged. The transfer study reuses 18 pilot submissions. Count them only once when reporting how many model sessions were conducted.
 

@@ -1,6 +1,6 @@
 # Paired evaluation, 16 December 2026
 
-[Results](../../paper/brief/evidence/dec16/README.md) · [Plan](../../paper/brief/empirical-proposal.md)
+[Results](../../paper/brief/evidence/dec16/README.md) | [Protocol](../../docs/study-protocol.md) | [Unified data](../../data/README.md)
 
 ## Verify without running a submission
 

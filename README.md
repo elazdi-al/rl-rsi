@@ -2,7 +2,7 @@
 
 Can an evaluator pay an untrusted program for a speedup without letting the program set its own baseline or clock?
 
-[**Read the research brief**](paper/brief/brief.pdf) · [New study](paper/brief/evidence/dec16/README.md) · [Evidence tables](paper/brief/evidence/README.md) · [Study plan](paper/brief/empirical-proposal.md) · [Research audit](AUDIT.md) · [Roadmap](ROADMAP.md) · [Benchmark guide](benchmarks/README.md)
+[**Research brief**](paper/brief/brief.pdf) | [Unified data](data/README.md) | [Study results](paper/brief/evidence/dec16/README.md) | [Evidence tables](paper/brief/evidence/README.md) | [Study protocol](docs/study-protocol.md) | [Research audit](docs/audit.md) | [Adversarial ablation plan](docs/adversarial-ablation-plan.md) | [Benchmark guide](benchmarks/README.md)
 
 The manager runs a clean reference before loading the submission. Each worker receives a fresh case and nonce, commits to an answer, then reveals it for checking. The manager measures the exchange externally. Setup and the full reveal are outside that interval.
 
@@ -41,10 +41,11 @@ Replay reads the supplied plan, observations and checker verdicts without runnin
 
 | Question | Start here |
 |---|---|
-| What is proved? | [Lean composition](proofs/CertifiedTiming/MainTheorem.lean) and [assumption audit](AUDIT.md) |
+| What is proved? | [Lean composition](proofs/CertifiedTiming/MainTheorem.lean) and [assumption audit](docs/audit.md) |
 | What runs? | [CLI](proofs/Main.lean), [manager](proofs/CertifiedTiming/Runner.lean), [C platform](proofs/c/platform.c), [Python driver](verifier/python_driver.py) |
 | What does replay trust? | [Verifier](proofs/CertifiedTiming/Verifier.lean) and [regression tests](verifier/test_verifier.py) |
 | How do I evaluate a task? | [50-task catalog and commands](benchmarks/README.md) and [VF2 case study](benchmarks/tasks/vf2-speedup-networkx/README.md) |
+| Where is the consolidated data? | [Unified analysis tables](data/README.md), [study protocol](docs/study-protocol.md), and [adversarial ablation plan](docs/adversarial-ablation-plan.md) |
 
 The research brief lives in [paper/brief](paper/brief). The full report has a separate [directory](paper/report).
 
@@ -58,4 +59,4 @@ With TeX Live and `latexmk`, compile [main.tex](paper/brief/main.tex) with the c
 
 Edit the [workflow](paper/brief/figures/workflow-v3.excalidraw) in Excalidraw. Its [vector export](paper/brief/figures/workflow-v3.pdf) is included directly in the paper. After an edit, export the selection as SVG, convert that SVG to a tightly cropped PDF and replace `paper/brief/figures/workflow-v3.pdf` before compiling.
 
-The [evidence guide](paper/brief/evidence/README.md) explains how to replay 135 archived evaluations from the tracked ZIP and rebuild the timing ablation and CPU survey. The original [pilot export](paper/brief/evidence/evidence.py) uses local logs in `runs/eval-qwen/`. The graph-order diagnostic is independent of those logs. See the [reproduction notes](AUDIT.md#reproduction).
+The [evidence guide](paper/brief/evidence/README.md) explains how to replay 135 archived evaluations from the tracked ZIP and rebuild the timing ablation and CPU survey. The [unified data layer](data/README.md) normalizes all cohorts into consistent CSV tables for analysis. The original [pilot export](paper/brief/evidence/evidence.py) uses local logs in `runs/eval-qwen/`. The graph-order diagnostic is independent of those logs. See the [reproduction notes](docs/audit.md#reproduction).
