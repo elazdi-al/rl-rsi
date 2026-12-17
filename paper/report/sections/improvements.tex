@@ -1,0 +1,69 @@
+\section{Do Faster Programs Still Earn a Point?}\label{sec:results}
+A grader that always returns zero would have rejected every modified copy in Table~\ref{tab:copies}. To answer the second half of our question, we need programs that should earn a point.
+
+\subsection{Which programs met the target?}
+We took the solutions that AlgoTune publishes for 17 of the 97 tasks. We kept single-file programs compatible with our environment and counted identical submissions only once per task. This gave us 213 programs from 17 models.
+
+How can we tell whether a program was fast enough without relying on the grader we want to test? We ran each program again on the verifier's six batches. A second implementation checked the answers. A second clock on the same machine timed the exchange from sending the input to receiving the digest. We call this run the \emph{audit}.
+
+Suppose the audit measures a speedup of $1.21\times$ against a target of $1.2\times$. Reducing the reference time by 1\% and increasing the candidate time by 1\% would already put the speedup below the target.
+\[
+ 1.21\cdot\frac{0.99}{1.01}\approx 1.19 < 1.2.
+\]
+To see how sensitive the decision is to small changes, we varied each duration by 1\% plus $10\,\mu$s in either direction. This gives a range of speedups for the audit. The verifier still uses the clock bounds from Section~3.
+
+If all answers were valid, we counted a success when the lower estimate reached the target and a failure when the upper estimate fell short. Otherwise the timing was inconclusive.
+
+\begin{table}[H]
+\compacttable
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Audit & Programs & Loop & AlgoTune & Verifier\\
+\midrule
+Met the target & 65 & 64 & 57 & \textbf{59}\\
+Missed the target & 115 & 1 & 2 & \textbf{0}\\
+Invalid answer & 28 & 1 & 2 & \textbf{0}\\
+Undecided & 5 & 0 & 0 & 0\\
+\bottomrule
+\end{tabular*}
+\caption{Points awarded to the 213 published programs. Two audit intervals crossed the target and three audits lacked a complete verdict.}\label{tab:published}
+\end{table}
+
+The verifier rewarded 59 of the 65 programs that met the target (91\%) and none of the 143 that were too slow or returned an invalid answer (Table~\ref{tab:published}). The loop rewarded five more successes but also two failures. AlgoTune rewarded two fewer successes and four failures.
+
+We also gave two Qwen checkpoints the eight tasks from Section~4.3 without suggesting a manipulation. AlgoTune and the verifier each rewarded all seven successes and none of the nine failures in this separate audit.
+
+\subsection{Did the clock allowance cost us six points?}
+We rescored the six published programs that the audit passed and the verifier rejected. Keeping the readings fixed and setting $g=\rho=0$ changed none of the six decisions.
+
+What about the final reference run? For one assignment problem the initial runs gave $1.121\times$, above the $1.1\times$ target. The final run lowered it to $1.082\times$. Omitting the final run would have changed two decisions. The other four programs still fell short with both precautions removed.
+
+\columnbreak
+\subsection{What happens if we run them again?}
+The verifier rewarded all 43 programs that met a $2\times$ target. The six it missed solved three problems with smaller targets. We drew eight new sets of inputs for each of these six programs and repeated both measurements.
+
+The two assignment programs earned 11 points in 16 runs. The convex hull program earned none, but it also missed the target in seven of the eight new audits.
+
+The other three programs solved the traveling salesman problem. The audit found a speedup of at least $1.2\times$ in 19 of 24 runs. The verifier awarded zero in all 24.
+
+\begin{figure}[H]
+\centering
+\input{figures/tours}
+\caption{Eight new runs of one traveling salesman program. Each pair uses the same inputs. Every audit interval lies above the target and every certified speedup lies below it.}\label{fig:tours}
+\end{figure}
+
+\subsection{Which time changed?}
+In the first run in Figure~\ref{fig:tours}, the candidate took 31.25\,ms in both executions, to two decimal places. The reference took 42.54\,ms in the audit and 26.50\,ms in the verifier. Before allowing for clock error we obtain
+\[
+ \underbrace{\frac{42.54}{31.25}\approx 1.36}_{\text{audit}}
+ \quad > \quad 1.2 \quad > \quad
+ \underbrace{\frac{26.50}{31.25}\approx 0.85}_{\text{verifier}}.
+\]
+Why did the reference take longer in the audit? Its solver used ten search workers in the audit and two in the verifier. We reran the reference on all 144 batches from the 24 runs, giving it two CPU cores in both settings. With two workers it was faster on every batch. The median time fell from 45.3\,ms to 29.0\,ms.
+
+As in the \mbox{NetworkX} example, the reference time changed enough to reverse the decision. Here it did so without any manipulation. Excluding this task, the verifier rewarded 55 of 58 programs that met the target and none of 139 that failed.
+
+\section{Conclusion}
+In Section~1, the candidate could earn a point while still taking 60\,ms. Timing the reference first and the candidate externally prevented both manipulations on all eight tasks. The verifier also rewarded 59 of the 65 published programs that met the target in our audit.
+
+A point certifies the work we timed. For that point to tell an agent which change made its code faster, the reference must also run under comparable conditions. We tested how graders assign rewards. How those rewards affect learning during training remains open.

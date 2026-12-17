@@ -1,0 +1,21 @@
+\begin{tikzpicture}[x=1pt,y=1pt,font=\footnotesize,inner sep=0pt]
+\node[anchor=west] at (0,141) {Speedup};
+\draw[candidate,line width=2.8pt] (78,137)--(78,145);
+\node[anchor=west] at (85,141) {Audit interval};
+\fill[trusted] (160,141) circle (2.45pt);
+\node[anchor=west] at (167,141) {Certified speedup};
+\foreach \val in {0.8,1.0,1.2,1.4,1.6,1.8}{
+ \node[anchor=east] at (21,{100*\val-60}) {$\val\times$};
+ \draw[pale,line width=.35pt] (26,{100*\val-60}) -- (249,{100*\val-60});
+}
+\draw[graphite,dashed,line width=.5pt] (26,60)--(249,60);
+\node[fill=white,inner xsep=1pt,anchor=east] at (249,60) {Target};
+\newcommand{\tourpoint}[4]{%
+ \pgfmathsetmacro{\x}{14+25.5*#1}
+ \draw[candidate,line width=2.8pt] (\x,{100*#2-60}) -- (\x,{100*#3-60});
+ \fill[trusted] (\x,{100*#4-60}) circle (2.45pt);
+ \node at (\x,5) {#1};
+}
+\input{figures/tour-points}
+\node[anchor=west] at (0,5) {Run};
+\end{tikzpicture}

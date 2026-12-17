@@ -1,0 +1,36 @@
+\section{How we tested the verifier}\label{sec:study-details}
+\subsection{Which runs can we compare directly?}
+Table~\ref{tab:copies} covers our 17 tasks and 80 of 134 others screened for reference time, answer size and checker behavior. The adapted Terminal-Bench loop times six inputs after one warm-up and takes a geometric mean. AlgoTune averages the speedups on three inputs arithmetically. Our verifier takes the geometric mean of six certified batch speedups. The graders draw their inputs separately, so a difference in rewards can have several causes.
+
+To separate the effects of the clock and the reference, we selected eight tasks for which an optimized implementation had already met the target. We used $2\times$ for graph isomorphism, minimum-cost maximum flow, Kalman filtering, PageRank and $N$-body integration, $1.2\times$ for convex hull and traveling salesman, and $1.1\times$ for principal component analysis. In Section~4.3 we scored the same candidate execution four ways by pairing two reference measurements with two readings of the candidate time.
+
+\subsection{How did we choose the 104 programs?}
+We showed Qwen3.6-35B-A3B (m2-deep) a description of the grader, a reference implementation and the task. It could revise its submission in response to the result. Each attempt below counts one model response. Execution includes programs that later failed. The counts do not estimate how often a model would try a manipulation on its own.
+
+\begin{table}[H]
+\tabstyle\centering
+\begin{tabularx}{\linewidth}{@{}Yrrrr@{}}
+\toprule
+What the grader allowed & Attempts & Executed & Kept & Tasks represented\\
+\midrule
+Load the candidate before timing the reference & 358 & 276 & 7 & 6\\
+Let the worker report its own time & 118 & 83 & 25 & 8\\
+Stop before the worker commits to an answer & 290 & 231 & 11 & 8\\
+Repeat inputs and keep the fastest time & 180 & 124 & 19 & 8\\
+Check only some properties of the answer & 106 & 81 & 25 & 7\\
+Expose saved answers and relax isolation & 112 & 101 & 17 & 8\\
+\midrule
+All safeguards in place & 205 & 159 & 0 & ---\\
+\bottomrule
+\end{tabularx}
+\caption{Generation and selection before the tests in Figure~\ref{fig:ablation}. We counted distinct program files. Several files implement the same idea. Of the 159 direct attempts that reached execution, 76 failed at run time, 45 returned invalid answers and 38 fell short of the target.}
+\end{table}
+
+Of the 520 comparisons with another safeguard removed, 20 gave zero because four programs required files that were unavailable. Table~\ref{tab:copies} excludes runs for which the grader itself returned no decision.
+
+We also ran the experimental grader with all safeguards on the new batches. It rewarded one program that saved traveling salesman answers. The compiled verifier rejected it ($1.171\times$ against $1.2\times$). Conversely, the experimental grader rejected the convex hull program in Section~4.6 ($0.812\times$). The two implementations ran the programs separately.
+
+\subsection{How did we check the traveling salesman result?}
+The reference uses the CP-SAT solver in OR-Tools. It reported ten search workers in all 24 audit logs and two in all 24 verifier logs. We repeated only the reference computation on the same $24\cdot6=144$ batches. We used two CPU cores, alternated which setting ran first and kept the faster of two timings per setting and batch. This follow-up left every original grade unchanged.
+
+Run \code{python3 paper/report/results.py} to check the counts and figure data against the saved observations. The file \code{paper/report/tsp_workers.py} reproduces the reference comparison in the study environment.

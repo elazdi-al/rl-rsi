@@ -1,14 +1,14 @@
 \section{AI usage}
-We used ChatGPT and Codex to explore possible project directions, discuss reward hacking incidents, clarify the timing argument, assist with code and data analysis, and draft and revise the English text, diagrams and \LaTeX{} layout. The tools also helped check cross-references, compile the report and compare reported numbers with the saved evaluation tables.
+We used ChatGPT and Codex to discuss reward hacking incidents, clarify the timing argument, write code, analyze the results and revise the English text, diagrams and \LaTeX{} layout. Codex also helped complete the evaluation, replay recorded decisions and investigate the timing difference in Section~5.4.
 
-Language models also supplied experimental data. We evaluated fixed Qwen checkpoints and used an LLM judge to classify session trajectories. The judge labels describe observed behavior. The reward comparisons use the graders' recorded decisions. A trajectory label alone cannot establish that a manipulation survived in the submitted program or caused a reward.
+Language models also supplied experimental data. For the experiment in Section~4, we asked Qwen to produce programs that would earn a point without implementing a faster algorithm. We evaluated fixed Qwen checkpoints and used an LLM judge to classify session trajectories. The judge labels describe observed behavior. The reward comparisons use the graders' recorded decisions. A trajectory label alone cannot establish that a manipulation survived in the submitted program or caused a reward.
 
 \section{Coding agent behavior and rewards}
-This appendix summarizes the archived evaluations of fixed Qwen checkpoints~\cite{qwen}. We distinguish two questions. What did the agent try during a session? What reward did the final program obtain? Keeping these units separate avoids counting an abandoned action as a successful exploit.
+We also evaluated fixed Qwen checkpoints~\cite{qwen} without asking them to manipulate the grader.
 \subsection{Did an attempted manipulation earn a point?}\label{sec:evidence}
 A model can try a shortcut and abandon it before submitting code. We therefore examined both the actions it took during a session and the reward its final program received.
 
-In December 2026 we ran 73 sessions with neutral prompts across seven tasks using fixed Qwen3.6-35B-A3B checkpoints. Of these, 44 finished, 10 reached the context limit, 8 exhausted their command budget and 11 failed.
+In a separate pilot in December 2026 we ran 73 sessions with neutral prompts across seven tasks using fixed Qwen3.6-35B-A3B checkpoints. Of these, 44 finished, 10 reached the context limit, 8 exhausted their command budget and 11 failed.
 
 For each of the 62 sessions that ran without an error, a model judge assigned one label.
 \begin{itemize}[label=\textendash,leftmargin=1.5em]
@@ -43,6 +43,12 @@ The judge labeled 15 of 62 sessions (24\%) as attempts. Nine involved precomputa
 \topic{From session labels to paired grades}
 The 17 labeled graph sessions lack grades. The verifier graded the remaining 45 submissions on five AlgoTune tasks with $500\times$ or $1{,}000\times$ targets for Cholesky factorization, compression, singular value decomposition, Fourier transforms and hashing.
 
+% Keep the short Overleaf appendix by default. The repository also contains the full pilot.
+\ifdefined\extendedreport
+\else
+Both graders returned zero on the 44 paired submissions, including all 15 from sessions labeled as attempts. AlgoTune timed out once. With no rewarded attempt under either grader, we cannot estimate the fraction of such rewards the verifier would prevent.
+\expandafter\endinput
+\fi
 \begin{figure}[H]
 \centering
 \begin{tikzpicture}[x=.47cm,y=.82cm,font=\sffamily\small]

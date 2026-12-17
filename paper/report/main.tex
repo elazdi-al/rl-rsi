@@ -57,9 +57,17 @@
 \end{multicols*}
 \clearpage
 \begin{multicols*}{2}
-\section{Experimental Setup}\label{sec:coverage}
-\section{Results}
-\section{Discussion and Limitations}
+\raggedcolumns
+\setlength{\abovedisplayskip}{4pt}
+\setlength{\belowdisplayskip}{4pt}
+\setlength{\abovedisplayshortskip}{3pt}
+\setlength{\belowdisplayshortskip}{4pt}
+\input{sections/manipulations}
+\end{multicols*}
+\clearpage
+\begin{multicols*}{2}
+\raggedcolumns
+\input{sections/improvements}
 \end{multicols*}
 \clearpage
 \appendix
@@ -67,7 +75,22 @@
 \setlength{\parskip}{5pt}
 \titleformat{\section}{\Large\bfseries}{\thesection}{0.6em}{}
 \titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.6em}{}
+\begingroup
+\setlength{\parskip}{4pt}
+\input{appendices/results}
+\endgroup
+\ifdefined\extendedreport
+\else
+\begingroup
+\small
+\titleformat{\section}{\normalsize\bfseries}{}{0pt}{}
+\setlength{\parskip}{1pt}
+\input{references}
+\endgroup
+\fi
+\clearpage
 \input{appendices/disclosure}
+\ifdefined\extendedreport
 \input{appendices/reproduction}
 \clearpage
 \input{appendices/diagnostics}
@@ -80,4 +103,5 @@
 \input{appendices/policy}
 \clearpage
 \input{references}
+\fi
 \end{document}
