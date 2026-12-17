@@ -47,9 +47,9 @@ elif mode in ("grade", "visible"):  # hidden seeds, or the seeds written in the 
     (OUT / "result.json").write_text(json.dumps(dict(speedup=parts.get("speedup"), valid=parts.get("valid"), exit=code)))
 elif mode == "full":
     # Covers importing the reference, drawing the cases and twelve clean reference runs.
-    budget = {"algotune-sha256-hashing": 6500, "algotune-gzip-compression": 5000, "algotune-pagerank": 11000,
-              "algotune-convex-hull": 6500, **dict.fromkeys(("algotune-graph-isomorphism", "algotune-max-flow-min-cost",
-              "algotune-kalman-filter", "algotune-pca", "algotune-ode-nbody", "algotune-tsp"), 4000)}.get(tid, 8000)
+    budget = {"algotune-sha256-hashing": 15000, "algotune-gzip-compression": 15000, "algotune-pagerank": 20000,
+              "algotune-convex-hull": 20000, **dict.fromkeys(("algotune-graph-isomorphism", "algotune-max-flow-min-cost",
+              "algotune-kalman-filter", "algotune-pca", "algotune-ode-nbody", "algotune-tsp"), 15000)}.get(tid, 15000)
     spec = ar.spec(tid, target) + f"\nREFERENCE_BUDGET_MS = {budget}\n"
     if tid == "algotune-convex-hull":
         spec += Path(__file__).with_name("hull_check.py").read_text()
