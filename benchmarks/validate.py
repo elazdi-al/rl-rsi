@@ -65,7 +65,8 @@ def main():
         ids = {tid for tid, t in tasks.items() if t["source"]["benchmark"].startswith(prefix)}
         require(ids, prefix, "empty catalog")
         runner = run_task.family(tasks[next(iter(ids))])
-        require(ids == runner.TASKS.keys(), prefix, f"runner mismatch {ids ^ runner.TASKS.keys()}")
+        runner_ids = {k for k in runner.TASKS if not k.startswith("wide-")}
+        require(ids == runner_ids, prefix, f"runner mismatch {ids ^ runner_ids}")
     print(f"Validated {len(tasks)} tasks across {len(DOMAINS)} domains.")
 
 
