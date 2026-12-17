@@ -84,7 +84,7 @@ def main():
 
     with (evidence / "paired.csv").open(newline="") as f:
         rows = list(csv.DictReader(f))
-    with ZipFile(root / "rl-rsi-cleaned-runs.zip") as z:
+    with ZipFile(root / "paper/brief/evidence/rl-rsi-cleaned-runs.zip") as z:
         base = "rl-rsi-cleaned-runs/"
         pilot(z, base + "01_paper_pilot_cohort/")
         paired_rows(z, base + "02_paired_fm_and_boundary/", rows)

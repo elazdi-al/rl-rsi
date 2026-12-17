@@ -10,7 +10,7 @@ import zipfile
 
 
 def main(root, output):
-    with zipfile.ZipFile(root / "rl-rsi-cleaned-runs.zip") as archive:
+    with zipfile.ZipFile(root / "paper/brief/evidence/rl-rsi-cleaned-runs.zip") as archive:
         name, = [p for p in archive.namelist()
                  if p.endswith("/02_paired_fm_and_boundary/paired_results.jsonl")]
         logs = [json.loads(line, parse_float=Decimal)

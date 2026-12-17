@@ -20,7 +20,7 @@ from evidence import ROOT, RUN, VERIFIER, replay
 from paired import label
 
 HERE = Path(__file__).resolve().parent
-BUNDLE = ROOT / "rl-rsi-cleaned-runs.zip"
+BUNDLE = HERE / "rl-rsi-cleaned-runs.zip"
 PREFIX = "rl-rsi-cleaned-runs/"
 PILOT = PREFIX + "01_paper_pilot_cohort/eval-qwen/"
 PAIRS = PREFIX + "02_paired_fm_and_boundary/"
