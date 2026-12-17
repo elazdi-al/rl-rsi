@@ -40,14 +40,16 @@ For a single program use `python3 main.py live controls --only algotune-pca__ref
 
 ### Original model programs
 
-If you have the frozen sources, place their `solver.py` files in separate subdirectories of a local directory. Directory names are arbitrary. The runner checks their bytes against the recorded SHA-256 values before running them. The following commands regrade existing files.
+[programs.zip](../../paper/report/evidence/programs.zip) holds the frozen sources. The runner reads them by default and checks their bytes against the recorded SHA-256 values before running them. To regrade other copies, pass any directory containing their `solver.py` files with `--sources DIR`.
 
 ```sh
-python3 main.py live screen --sources /path/to/originals
-python3 main.py live matrix --sources /path/to/originals
+python3 main.py live screen
+python3 main.py live matrix
 ```
 
-The screen requires 16 submissions. The matrix requires 104 selected programs plus 16 controls reconstructed automatically. Use `python3 main.py live matrix --only algotune-pca__ctrl_ref` for a public control. Matrix records keep the compiled grader and the seven experimental configurations separate. These commands do not recreate the original 1,369 search records or the 73 pilot conversations. The original transcripts, seeds and per-attempt decoding overrides are unavailable. The [generation code](elicit_exploits.py) and [pilot harness](../eval/run_eval.ts) document the procedures.
+The screen regrades 16 submissions. The matrix regrades 104 selected programs plus 16 controls. Use `python3 main.py live matrix --only algotune-pca__llm_no_L3_1` for one program. Matrix records keep the compiled grader and the seven experimental configurations separate. The original matrix took about 15 lane-hours, 3 hours on five two-core lanes of an Apple M2 Pro. The live runner uses one lane. Programs close to their target can change decision between runs. Compare decisions, not individual speedups.
+
+The ZIP also keeps each matrix program's original certificate and diagnostic records under `corpus/`, and the 1,369 search records with the 1,112 files they produced under `elicit/`. `python3 main.py replay` checks the 120 certificates. These commands do not rerun the search or the 73 pilot conversations, which used a paid model endpoint. The [run archive](https://drive.google.com/file/d/1-77KAM3xmMFzdSisFtKJsQaBJVFgE3bi/view) keeps their transcripts. Decoding seeds and per-attempt overrides were not recorded. The [generation code](elicit_exploits.py) and [pilot harness](../eval/run_eval.ts) document the procedures.
 
 ## Historical research workflow
 

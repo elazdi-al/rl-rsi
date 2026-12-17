@@ -80,6 +80,7 @@ def main():
                 run("docker", "run", "--rm", "--network", "none",
                     "-v", f"{ROOT}/benchmarks:/repo/benchmarks:ro",
                     "-v", f"{ROOT}/paper/brief/evidence:/repo/paper/brief/evidence:ro",
+                    "-v", f"{ROOT}/paper/report/evidence:/repo/paper/report/evidence:ro",
                     fresh.IMAGE, "python3", "-B", script)
     else:
         sys.path.insert(0, str(ROOT / "benchmarks/study"))

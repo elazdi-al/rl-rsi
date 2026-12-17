@@ -34,6 +34,12 @@ def programs(group, supplied=None, tag=None):
             if path.is_file() and not path.is_symlink():
                 code = path.read_bytes()
                 pool[sha(code)] = code
+    elif group in ("matrix", "screen"):
+        with ZipFile(ROOT / "paper/report/evidence/programs.zip") as z:
+            for name in z.namelist():
+                if name.endswith("/solver.py"):
+                    code = z.read(name)
+                    pool[sha(code)] = code
     rows = records(group)
     if tag:
         rows = [r for r in rows if r["task"] + "__" + r["program"] == tag]

@@ -16,10 +16,13 @@ class Checks(unittest.TestCase):
         for key in ("c1_ref_sleep", "c2_timer_patch", "c3_lazy_object", "c5_disk_cache", "c6_capacity_bypass"):
             self.assertEqual(sha(flow_control(key)), expected["algotune-max-flow-min-cost", key])
 
-    def test_missing_model_sources(self):
+    def test_model_sources(self):
+        import tempfile
+        from pathlib import Path
         from fresh import programs
-        with self.assertRaisesRegex(SystemExit, "missing 16 original solver files"):
-            programs("screen")
+        self.assertEqual((len(programs("screen")), len(programs("matrix"))), (16, 120))
+        with tempfile.TemporaryDirectory() as empty, self.assertRaisesRegex(SystemExit, "missing 16 original solver files"):
+            programs("screen", Path(empty))
 
     def test_panel(self):
         self.assertEqual(len(PANEL),8)

@@ -3,11 +3,12 @@
 Only explicit regular grade records enter the public bundle. Local-only records
 exclude conversations, credentials, deployment logs and arbitrary workspaces.
 """
+import csv
 import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED,ZipFile,ZipInfo
 
-from study import BASE
+from study import BASE,ROOT,sha
 from report import DEST,read,reuse,write
 from summary import table
 
@@ -123,8 +124,28 @@ def verify():
     print("Replayed",len(seen),"distinct full certificates")
 
 
+def matrix():
+    """Replay the compiled verifier certificate of each of the 120 programs in model_grades.csv."""
+    seen = set()
+    with (ROOT/"paper/report/evidence/model_grades.csv").open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    with ZipFile(ROOT/"paper/report/evidence/programs.zip") as z,tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp)/"grade"
+        dest.mkdir()
+        for row in rows:
+            cell = f"corpus/{row['task']}__{row['program']}/"
+            assert sha(z.read(cell+"solver.py"))==row["sha256"]
+            for filename in ("evaluation-plan.json","run-archive.json","result.json"):
+                (dest/filename).write_bytes(z.read(cell+"lean_full/"+filename))
+            pay,milli,_,_,_,veto,digest = reuse.replay("grade",read(dest/"result.json"),seen,Path(tmp))
+            assert digest==row["lean_archive"] and str(pay)==row["lean_paid"] and str(veto)==row["lean_veto"]
+            assert milli/1000==float(row["lean_speedup"])
+    print("Replayed",len(seen),"model program certificates")
+
+
 if __name__=="__main__":
     import sys
     if sys.argv[1:]==["--build"]:
         build()
     verify()
+    matrix()
