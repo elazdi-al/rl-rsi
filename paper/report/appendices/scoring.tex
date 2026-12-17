@@ -1,0 +1,36 @@
+\section{Reward definitions and proof scope}
+Section~\ref{sec:certification} uses a binary speedup target. The same reasoning applies to other reward rules if making the candidate slower or the reference faster cannot improve the score.
+
+\subsection{What counts as an earned reward?}
+For $n$ cases, let $\tref$ and $\tcand$ denote the lists of true durations defined in Section~\ref{sec:intervals}. Treat a missing, invalid or inconsistent answer as an infinite candidate time. The speedup rule gives zero if any such time occurs.
+
+\begin{definition}[Monotone reward rule]\label{def:rule}
+A nonnegative rule $S$ is monotone if, for any two pairs of timing lists compared case by case,
+\[
+ r\le r',\quad c\ge c' \quad\Longrightarrow\quad S(r,c)\le S(r',c').
+\]
+Here $r$ denotes reference times and $c$ denotes candidate times.
+\end{definition}
+
+\begin{definition}[Earned reward]\label{def:earned}
+An evaluation is uniform if it reaches the candidate trials and the agreed resource limits hold throughout every initial reference run and candidate trial. The earned reward is
+\[
+ P^\star=\begin{cases}
+ S(\tref,\tcand)&\text{if the evaluation is uniform},\\
+ 0&\text{otherwise}.
+ \end{cases}
+\]
+\end{definition}
+
+The final reference pass can lower the score the verifier assigns. It cannot change the initial reference times used to define $P^\star$.
+
+\subsection{What does Lean check?}
+The offline verifier uses Lean~\cite{lean} to check a saved evaluation against its plan. For example, a plan with six cases requires six recorded trials. The verifier cannot award a point on the basis of five successful trials and a missing sixth record.
+
+The theorem \code{timing_guarantee} in \code{proofs/CertifiedTiming/Guarantee.lean} proves that the assigned reward cannot exceed the earned reward under the stated monotonicity and execution assumptions. The following appendices describe the timing, validity and isolation conditions behind the argument.
+
+\subsection{What must we trust?}
+The proof assumes that recorded events correspond to actual execution. It relies on the native clock calls, the operating system, the Python driver and the task checker. Linux Landlock~\cite{landlock} restricts file access, but this alone cannot establish that the worker learned nothing about a hidden case.
+
+For example, a faulty checker might compare only vector lengths and accept $(-3,-4)$ when the task requires $(3,4)$. Replay could reproduce the same reward because it uses the recorded verdict. A consistent archive cannot repair a faulty definition of correctness.
+\clearpage

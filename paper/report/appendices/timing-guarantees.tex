@@ -1,0 +1,112 @@
+\section{Timing guarantees}\label{sec:clock}
+Appendix~\ref{sec:protocol} computes $L_i$ and $U_i$ from clock readings. To prove these bounds, we first recover the possible gap between clock samples. We then locate those samples relative to the work timed in Section~\ref{sec:intervals}.
+
+\begin{lemma}[Clock inversion]\label{lem:clock}
+Under A2, if two readings differ by $\widehat\Delta$, the true gap $\Delta$ satisfies
+\begin{equation}\label{eq:invert}
+ \frac{\widehat\Delta-2g}{1+\rho}\ \le\ \Delta\ \le\
+ \frac{\widehat\Delta+2g}{1-\rho}.
+\end{equation}
+\end{lemma}
+\begin{proof}
+Expanding the absolute value in \eqref{eq:clock} gives
+\[
+ (1-\rho)\Delta-2g\le\widehat\Delta\le(1+\rho)\Delta+2g.
+\]
+Solve the right inequality for a lower bound and the left for an upper bound. Both divisors are positive because $0\le\rho<1$.
+\end{proof}
+
+\subsection{Where the clock samples fall}
+On the reference side, a shorter interval is safe. We use samples $s^0_{ij},s^1_{ij}$ \emph{inside} the run. On the candidate side, a longer interval is safe. We use samples $\sigma_i^0,\sigma_i^1$ \emph{outside} the exchange.
+
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\sffamily\small,>=Stealth]
+\foreach \y/\name/\role in {0/Reference/trusted,-1.67/Candidate/candidate}{
+ \node[anchor=west,font=\sffamily\bfseries\small,text=\role] at (0,\y){\name};
+ \draw[->,muted] (2.35,\y)--(15,\y);}
+\draw[line width=5pt,trusted] (3,0)--(14,0);
+\draw[line width=5pt,candidate] (4.55,-1.67)--(12.45,-1.67);
+\foreach \x/\lab/\labb in {3/{a_{ij}}/{\sigma_i^0},4.55/{s^0_{ij}}/{d_i},12.45/{s^1_{ij}}/{e_i},14/{b_{ij}}/{\sigma_i^1}} {
+ \draw[ink] (\x,.16)--(\x,-.16) node[below] {$\lab$};
+ \draw[ink] (\x,-1.51)--(\x,-1.83) node[below] {$\labb$};}
+\draw[<->,trusted] (4.55,.39)--node[above]{Time between samples} (12.45,.39);
+\draw[<->,candidate] (3,-1.28)--node[above]{Time between samples} (14,-1.28);
+\end{tikzpicture}
+\caption{Thick lines show the true durations. Double arrows show the intervals between clock samples.}\label{fig:samples}
+\end{figure}
+
+The order of instructions in the program tells us when events occurred on the machine only if the platform satisfies the following five requirements.
+\begin{enumerate}[label=\textbf{K\arabic*},leftmargin=2.45em]
+\item Trusted operations run sequentially. Only the manager can invoke the runner and checker.
+\item Each clock sample falls between the call to read the clock and its return.
+\item No byte reaches the worker before the manager starts sending it.
+\item Each receive operation returns the next bytes in order or reports failure.
+\item Each load returns the last value the manager stored.
+\end{enumerate}
+
+\begin{theorem}[Event order and faithful records]\label{thm:refine}
+Under K1--K5, completed reference runs and trials reaching the stop reading satisfy
+\[
+ a_{ij}\le s^0_{ij}\le s^1_{ij}\le b_{ij},
+ \qquad \sigma^0_i\le d_i\le e_i\le\sigma^1_i .
+\]
+The record matches the execution. No case byte reaches the worker before $d_i$. During the exchange the manager only sends and receives. No other trusted stage runs.
+\end{theorem}
+\begin{proof}
+The reference calls enclose decoding through encoding. K1 orders the calls and K2 places each sample inside its call. This gives the first chain.
+
+The manager finishes its first reading before sending. It finishes receiving before the second reading. K1 and K2 give the second chain. K3 fixes the earliest disclosure. K4 and K5 preserve replies and stored results. The sequence in Figure~\ref{fig:exchange} and K1 exclude other trusted stages.
+\end{proof}
+
+\clearpage
+\subsection{Reference independence and reward guarantees}\label{sec:sound}
+
+We first establish which observations the submission can affect. We then bound the assigned reward.
+
+\topic{Can a submission change the baseline?}
+Fix a plan $\pi$ including the pre-trial reference record. Let $\Pi$ collect the final reference readings, trial messages and times, verdicts, configuration readings and external test result. Let $I$ be one if the isolation, plan equality, filesystem, reload and schedule checks pass, and zero otherwise.
+
+\begin{theorem}[Factorization and reference independence]\label{thm:factor}
+For a fixed plan $\pi$, we have $P=I\,\Phi_\pi(\Pi)$ for some deterministic function $\Phi_\pi$. Thus the checks $I$ and observations $\Pi$ determine the reward.
+
+Under A1, A3 and A5(a), compare admitted artifacts at the same fixed budget $B$ using identical random choices. They produce the same cases, pre-trial reference answers, relative timings and decision to start trials.
+
+A refused artifact receives zero reward. During trials A1(b) restricts worker influence to replies, their timing and permitted resource use.
+\end{theorem}
+\begin{proof}
+If $I=0$, a required check fails. Otherwise the remaining calculation uses only $\pi$ and $\Pi$.
+
+Run the two evaluations with the same random choices. The reference starts in the same relevant state by A5(a) and reads no candidate code. With a common budget, its inputs and decisions coincide. Averaging over the common random choices gives equality in distribution. Refusal stops the evaluation before trials.
+\end{proof}
+
+The same calibrated budget can arise from different machine states. Extending this result to calibration requires a common conditional distribution of those states or a separate argument.
+
+\topic{Can clock error inflate the reward?}
+\begin{lemma}[Monotonicity]\label{lem:rules}
+The rule in Appendix~\ref{sec:geometric-score} satisfies Definition~\ref{def:rule}.
+\end{lemma}
+\begin{proof}
+A shorter candidate time preserves finiteness and cannot increase $\max\{1,u_i\}$. A longer reference time preserves positivity and cannot decrease the reference product.
+\end{proof}
+
+\begin{theorem}[Measurement soundness]\label{thm:sound}
+Assume trusted execution, A1(b,c), A2, A6, K1--K5 and a monotone reward rule $S$. For faithful records with all trials accepted,
+\[
+ L_i\le \trefi,\qquad \tcandi\le U_i,\qquad
+ P\le S(L,U)\le S(\tref,\tcand).
+\]
+The final bound $P\le S(\tref,\tcand)$ also holds for rejected runs with defined durations.
+\end{theorem}
+\begin{proof}
+For the reference, Lemma~\ref{lem:clock} and Theorem~\ref{thm:refine} give $L_{ij}\le s^1_{ij}-s^0_{ij}\le t_{ij}$. Taking the minimum over $k+1$ lower bounds gives $L_i\le\min_{j\le k}t_{ij}$.
+
+For the candidate, acceptance and A6 give $\tcandi=e_i-d_i\le\sigma^1_i-\sigma^0_i\le U_i$. Apply monotonicity and \eqref{eq:reward}. A rejection gives zero reward and $S$ is nonnegative.
+\end{proof}
+
+\begin{corollary}[Certified speedup]\label{cor:rules}
+For the rule in Appendix~\ref{sec:geometric-score}, if $P=1$, the true durations meet the speedup target $G(\tref,\tcand)\ge\theta$, since $1=P\le S(\tref,\tcand)\le1$ [Lemma~\ref{lem:rules}, Theorem~\ref{thm:sound}].
+\end{corollary}
+When $P>0$, every case satisfies $L_i/\max\{1,U_i\}\le\trefi/\max\{1,\tcandi\}$. This bounds the time to commitment.
+
+\clearpage

@@ -1,0 +1,8 @@
+\section*{Abstract}
+Reinforcement learning can teach a language model to make code run faster while preserving its behavior. To decide whether the model earns a reward, a grader compares the running time of the submitted code with that of a reference program. Whenever a reward depends on measured speedup, the grader must ensure that the agent cannot influence how either program is timed.
+
+If the agent can slow down the reference or interfere with the timer, it can make its own code appear faster without improving it. This form of reward hacking can arise in any code optimization task that gives the agent such access. For example, Vals AI~\cite{vals} documented a case in which a coding agent delayed a call to \mbox{NetworkX}, a Python library for working with graphs. This slowed down the reference program and inflated the agent's measured speedup, but the agent still fell short of the reward threshold.
+
+To address this risk, we propose a verifier that times the reference before loading the submitted code and keeps the timer outside the program's control. Under explicit assumptions about process isolation, clock accuracy and correctness checks, we prove that every rewarded program meets the required speedup for the work we measure.
+
+\textbf{TODO:} Summarize the experimental findings once all results are available.

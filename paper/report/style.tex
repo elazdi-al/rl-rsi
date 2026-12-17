@@ -1,0 +1,54 @@
+\definecolor{ink}{HTML}{202124}
+\definecolor{link}{HTML}{20556D}
+% Protocol figures use blue for trusted components and amber for the submission side.
+\definecolor{trusted}{HTML}{205681}
+\definecolor{trustedfill}{HTML}{C7E2FA}
+\definecolor{candidate}{HTML}{70491E}
+\definecolor{candidatefill}{HTML}{FAD7B7}
+\definecolor{graphite}{HTML}{464B50}
+\definecolor{muted}{HTML}{62676C}
+\definecolor{pale}{HTML}{D4D8DB}
+\definecolor{line}{HTML}{9BABB2}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\tabstyle}{\small\renewcommand{\arraystretch}{1.22}\setlength{\tabcolsep}{5pt}}
+\newcommand{\code}[1]{\texttt{\small\detokenize{#1}}}
+\newtheoremstyle{formal}{6pt}{4pt}{\normalfont}{}{\bfseries}{.}{.55em}%
+  {\thmname{#1}\thmnumber{ #2}\thmnote{ (#3)}}
+\theoremstyle{formal}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{definition}[theorem]{Definition}
+\newcommand{\tref}{t_{\mathrm{ref}}}
+\newcommand{\tcand}{t_{\mathrm{cand}}}
+\newcommand{\trefi}{t_{\mathrm{ref},i}}
+\newcommand{\tcandi}{t_{\mathrm{cand},i}}
+\newcommand{\tmini}{t_{\min,i}}
+\newcommand{\Lhon}{L_{\mathrm{hon}}}
+\newcommand{\Uhon}{U_{\mathrm{hon}}}
+\newcommand{\Lhoni}{L_{\mathrm{hon},i}}
+\newcommand{\Uhoni}{U_{\mathrm{hon},i}}
+\newcommand{\eps}{\varepsilon_H}
+\newcommand{\cat}{\mathbin{\Vert}}
+\newcommand{\wanc}{w_{\mathrm{anc}}}
+\newcommand{\zrec}{z_{\mathrm{rec}}}
+\newcommand{\zenv}{z_{\mathrm{env}}}
+\newcommand{\ztest}{z_{\mathrm{test}}}
+\newcommand{\blindi}{O_{\mathrm{com},i}}
+\newcommand{\E}{\mathbb E}
+\newcommand{\ind}{\mathbf 1}
+
+\newcommand{\proofref}[1]{[\hyperref[#1]{proof in Theorem~\ref*{#1}}]}
+\newlist{steps}{enumerate}{1}
+\setlist[steps]{label=\textbf{\arabic*.},leftmargin=1.65em,itemsep=6pt}
+\newcommand{\topic}[1]{\subsection*{#1}}
+\newcommand{\stage}[2]{\par\addvspace{8pt}\noindent{\sffamily\bfseries #1\quad #2}\par\nobreak}
+
+\setlength{\emergencystretch}{1.5em}
+\setlength{\multicolsep}{4pt}
+\setlength{\intextsep}{6pt}
+\setlist{leftmargin=1.6em,topsep=3pt,itemsep=2pt,parsep=0pt,partopsep=0pt}
+\setlist[itemize]{label=\textendash}
+\raggedbottom
+\newcommand{\compacttable}{\centering\small\renewcommand{\arraystretch}{1.15}\setlength{\tabcolsep}{3pt}}
