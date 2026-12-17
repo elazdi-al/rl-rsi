@@ -24,10 +24,9 @@ def records(group):
 
 def programs(group, supplied=None, tag=None):
     """Join by exact source digest. Never import a submission on the host."""
-    source_group = {"refused": "wild", "matrix": "controls"}.get(group, group)
     pool = {}
-    if source_group != "screen":
-        for _, _, code, _ in study.sources(source_group):
+    if group not in ("matrix", "screen"):
+        for _, _, code, _ in study.sources({"refused": "wild"}.get(group, group)):
             pool[sha(code)] = code
     if supplied and group in ("matrix", "screen"):
         for path in supplied.rglob("solver.py"):
